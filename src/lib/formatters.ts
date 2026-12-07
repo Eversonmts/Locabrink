@@ -1,0 +1,293 @@
+import type { PaymentStatus, RentalStatus, ToyStatus } from '../types/database';
+
+const brlFormatter = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+});
+
+export function formatBRL(value: number): string {
+  return brlFormatter.format(value);
+}
+
+export function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  return date.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+export function formatTimeRange(startIso: string, endIso: string): string {
+  const start = new Date(startIso);
+  const end = new Date(endIso);
+  const startTime = start.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const endTime = end.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `${startTime} – ${endTime}`;
+}
+
+export const TOY_STATUS_META: Record<
+  ToyStatus,
+  { label: string; colorClass: string }
+> = {
+  available: { label: 'Disponível', colorClass: 'text-emerald-700' },
+  rented: { label: 'Em locação', colorClass: 'text-[#2563eb]' },
+  maintenance: { label: 'Manutenção', colorClass: 'text-amber-700' },
+  inactive: { label: 'Inativo', colorClass: 'text-slate-500' },
+};
+
+export const RENTAL_STATUS_META: Record<
+  RentalStatus,
+  { label: string; colorClass: string }
+> = {
+  pending: { label: 'Contrato liberado', colorClass: 'text-amber-700' },
+  pendente_analise: { label: 'Em análise', colorClass: 'text-amber-700' },
+  confirmed: { label: 'Confirmada', colorClass: 'text-[#2563eb]' },
+  in_progress: { label: 'Em andamento', colorClass: 'text-emerald-700' },
+  completed: { label: 'Concluída', colorClass: 'text-slate-600' },
+  cancelled: { label: 'Cancelada', colorClass: 'text-[#ef4444]' },
+};
+
+export const PAYMENT_STATUS_META: Record<
+  PaymentStatus,
+  { label: string; colorClass: string }
+> = {
+  paid: { label: 'Pago', colorClass: 'text-emerald-700' },
+  partial: { label: 'Sinal pago', colorClass: 'text-amber-700' },
+  unpaid: { label: 'Em aberto', colorClass: 'text-[#ef4444]' },
+  refunded: { label: 'Estornado', colorClass: 'text-slate-500' },
+};
+
+export function maskWhatsAppPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export function maskCpfCnpj(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 14);
+  if (digits.length <= 11) {
+    return digits
+      .replace(/^(\d{3})(\d)/, '$1.$2')
+      .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+      .replace(/\.(\d{3})(\d)/, '.$1-$2');
+  }
+  return digits
+    .replace(/^(\d{2})(\d)/, '$1.$2')
+    .replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
+    .replace(/\.(\d{3})(\d)/, '.$1/$2')
+    .replace(/(\d{4})(\d)/, '$1-$2');
+}
+
+export function isValidCpfCnpjLength(value: string): boolean {
+  const digits = value.replace(/\D/g, '');
+  return digits.length === 11 || digits.length === 14;
+}
+
+export function isValidWhatsAppPhone(value: string): boolean {
+  const digits = value.replace(/\D/g, '');
+  return digits.length === 10 || digits.length === 11;
+}
+
+export function buildWhatsAppHref(phone: string): string | null {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  const withCountry = digits.startsWith('55') ? digits : `55${digits}`;
+  return `https://wa.me/${withCountry}`;
+}
+
+export function slugifyToyName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function getPublicCatalogToyUrl(toyNameOrSlug?: string): string {
+  const path = toyNameOrSlug
+    ? `/catalogo/${encodeURIComponent(slugifyToyName(toyNameOrSlug))}`
+    : '/catalogo';
+  if (typeof window !== 'undefined' && window.location.origin) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
+}
+
+function formatEmvField(id: string, value: string): string {
+  const len = String(value.length).padStart(2, '0');
+  return `${id}${len}${value}`;
+}
+
+function crc16Ccitt(payload: string): string {
+  let crc = 0xffff;
+  for (let i = 0; i < payload.length; i += 1) {
+    crc ^= payload.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j += 1) {
+      crc = (crc & 0x8000) !== 0 ? (crc << 1) ^ 0x1021 : crc << 1;
+      crc &= 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+export function buildPixCopyPastePayload(params: {
+  pixKey: string;
+  merchantName: string;
+  amount: number;
+  referenceId: string;
+}): string {
+  const cleanKey = params.pixKey.trim() || 'financeiro@locabrink.com.br';
+  const cleanName = params.merchantName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9 ]/g, '')
+    .trim()
+    .slice(0, 25) || 'LOCABRINK';
+  const cleanTxId =
+    params.referenceId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 25) || 'LOCABRINK';
+  const amountStr = Math.max(0.01, params.amount).toFixed(2);
+
+  const merchantAccountInfo =
+    formatEmvField('00', 'br.gov.bcb.pix') + formatEmvField('01', cleanKey);
+  const additionalData = formatEmvField('05', cleanTxId);
+
+  const body =
+    formatEmvField('00', '01') +
+    formatEmvField('26', merchantAccountInfo) +
+    formatEmvField('52', '0000') +
+    formatEmvField('53', '986') +
+    formatEmvField('54', amountStr) +
+    formatEmvField('58', 'BR') +
+    formatEmvField('59', cleanName) +
+    formatEmvField('60', 'SAO PAULO') +
+    formatEmvField('62', additionalData) +
+    '6304';
+
+  return `${body}${crc16Ccitt(body)}`;
+}
+
+export function extractToyDimensions(toy: {
+  name: string;
+  description: string | null;
+  category: string;
+}): string {
+  const combined = `${toy.name} ${toy.description ?? ''}`;
+  const rectMatch = /\b(\d+(?:[.,]\d+)?\s*x\s*\d+(?:[.,]\d+)?\s*m)\b/i.exec(
+    combined,
+  );
+  if (rectMatch) return rectMatch[1].replace(/\s+/g, '');
+
+  const singleDimMatch = /\b(\d+(?:[.,]\d+)?\s*m)\b/i.exec(combined);
+  if (singleDimMatch) return singleDimMatch[1].replace(/\s+/g, '');
+
+  if (toy.category === 'Cama Elástica') return 'Diâmetro padrão 3,0m–4,27m';
+  if (toy.category === 'Piscina de Bolinhas') return '2,0m x 2,0m (área livre)';
+  return '4,0m x 3,5m (área mínima recomendada)';
+}
+
+export function normalizePrimaryColor(color?: string | null): string {
+  const trimmed = (color ?? '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return '#2563eb';
+}
+
+export function hexToRgbTuple(hex: string): [number, number, number] {
+  const normalized = normalizePrimaryColor(hex).slice(1);
+  const r = Number.parseInt(normalized.slice(0, 2), 16);
+  const g = Number.parseInt(normalized.slice(2, 4), 16);
+  const b = Number.parseInt(normalized.slice(4, 6), 16);
+  return [r, g, b];
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgbTuple(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function darkenHexColor(hex: string, factor = 0.84): string {
+  const [r, g, b] = hexToRgbTuple(hex);
+  const next = [r, g, b].map((c) =>
+    Math.max(0, Math.min(255, Math.round(c * factor)))
+      .toString(16)
+      .padStart(2, '0'),
+  );
+  return `#${next.join('')}`;
+}
+
+export function getContrastTextColor(hex: string): '#ffffff' | '#0f172a' {
+  const [r, g, b] = hexToRgbTuple(hex);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.68 ? '#0f172a' : '#ffffff';
+}
+
+export function parseInstagramLink(
+  raw?: string | null,
+): { handle: string; url: string } | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    const match = /instagram\.com\/([^/?#]+)/i.exec(trimmed);
+    const username = match?.[1]?.replace(/^@+/, '') || '';
+    return {
+      handle: username ? `@${username}` : 'Instagram',
+      url: trimmed,
+    };
+  }
+
+  const clean = trimmed.replace(/^@+/, '').replace(/^instagram\.com\//i, '').replace(/\/+$/, '');
+  if (!clean) return null;
+  return {
+    handle: `@${clean}`,
+    url: `https://instagram.com/${encodeURIComponent(clean)}`,
+  };
+}
+
+export function formatRelativeTimePtBR(isoDate: string): string {
+  const timestamp = new Date(isoDate).getTime();
+  if (Number.isNaN(timestamp)) return '';
+
+  const diffSeconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSeconds < 60) {
+    return 'agora mesmo';
+  }
+
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) {
+    return diffMinutes === 1 ? 'há 1 minuto' : `há ${diffMinutes} minutos`;
+  }
+
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) {
+    return diffHours === 1 ? 'há 1 hora' : `há ${diffHours} horas`;
+  }
+
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) {
+    return diffDays === 1 ? 'há 1 dia' : `há ${diffDays} dias`;
+  }
+
+  return formatShortDate(isoDate);
+}
+

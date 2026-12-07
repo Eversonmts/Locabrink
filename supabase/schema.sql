@@ -1,0 +1,477 @@
+-- ============================================================================
+-- LocaBrink - Schema SQL Completo para Supabase (PostgreSQL)
+-- Etapa 1: Estrutura inicial de Inventário, Clientes, Reservas e Configurações
+-- Execute este script diretamente no SQL Editor do painel Supabase.
+-- ============================================================================
+
+-- Extensões necessárias
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- ----------------------------------------------------------------------------
+-- 1. TABELA: toys (Inventário de Brinquedos Infláveis e Equipamentos)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.toys (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  description text,
+  category text NOT NULL,
+  price_weekday numeric(10, 2) NOT NULL CHECK (price_weekday >= 0),
+  price_weekend numeric(10, 2) NOT NULL CHECK (price_weekend >= 0),
+  status text NOT NULL DEFAULT 'available'
+    CHECK (status IN ('available', 'rented', 'maintenance', 'inactive')),
+  default_duration_hours integer NOT NULL DEFAULT 4 CHECK (default_duration_hours > 0),
+  photos text[] NOT NULL DEFAULT '{}'::text[],
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS default_duration_hours integer NOT NULL DEFAULT 4;
+
+COMMENT ON TABLE public.toys IS 'Catálogo e disponibilidade de brinquedos infláveis e itens de festa.';
+CREATE INDEX IF NOT EXISTS idx_toys_status ON public.toys (status);
+CREATE INDEX IF NOT EXISTS idx_toys_category ON public.toys (category);
+
+-- ----------------------------------------------------------------------------
+-- 2. TABELA: customers (Cadastro CRM de Clientes)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.customers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  full_name text NOT NULL,
+  cpf_cnpj text NOT NULL UNIQUE,
+  phone text NOT NULL,
+  email text,
+  address text,
+  event_address text,
+  notes text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.customers IS 'Clientes contratantes (PF/PJ) com endereço residencial e de evento.';
+CREATE INDEX IF NOT EXISTS idx_customers_cpf_cnpj ON public.customers (cpf_cnpj);
+CREATE INDEX IF NOT EXISTS idx_customers_full_name ON public.customers (full_name);
+
+-- ----------------------------------------------------------------------------
+-- 3. TABELA: rentals (Reservas, Locações, Status Financeiro e Assinatura)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.rentals (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  customer_id uuid NOT NULL REFERENCES public.customers(id) ON DELETE RESTRICT,
+  toy_ids uuid[] NOT NULL CHECK (cardinality(toy_ids) > 0),
+  start_date timestamptz NOT NULL,
+  end_date timestamptz NOT NULL,
+  total_price numeric(10, 2) NOT NULL CHECK (total_price >= 0),
+  extra_hours numeric(5, 2) NOT NULL DEFAULT 0 CHECK (extra_hours >= 0),
+  extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0 CHECK (extra_hour_rate >= 0),
+  discount_amount numeric(10, 2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+  status text NOT NULL DEFAULT 'pendente_analise'
+    CHECK (status IN ('pending', 'pendente_analise', 'confirmed', 'in_progress', 'completed', 'cancelled')),
+  payment_status text NOT NULL DEFAULT 'unpaid'
+    CHECK (payment_status IN ('unpaid', 'partial', 'paid', 'refunded')),
+  signature_url text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT chk_rentals_date_range CHECK (end_date > start_date)
+);
+
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hours numeric(5, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS discount_amount numeric(10, 2) NOT NULL DEFAULT 0;
+
+COMMENT ON TABLE public.rentals IS 'Reservas vinculadas a clientes e lista de brinquedos locados.';
+CREATE INDEX IF NOT EXISTS idx_rentals_customer_id ON public.rentals (customer_id);
+CREATE INDEX IF NOT EXISTS idx_rentals_dates ON public.rentals (start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_rentals_status ON public.rentals (status);
+CREATE INDEX IF NOT EXISTS idx_rentals_payment_status ON public.rentals (payment_status);
+CREATE INDEX IF NOT EXISTS idx_rentals_toy_ids_gin ON public.rentals USING GIN (toy_ids);
+
+-- ----------------------------------------------------------------------------
+-- 4. TABELA: settings (Configurações Gerais da Locadora e Gateways)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.settings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_name text NOT NULL DEFAULT 'LocaBrink Festas & Eventos',
+  domain text,
+  whatsapp_number text,
+  logo_url text,
+  responsible_signature_url text,
+  primary_color text NOT NULL DEFAULT '#2563eb',
+  instagram_url text,
+  default_contract_clause text NOT NULL DEFAULT
+    'O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos infláveis durante todo o período da locação, respeitando a capacidade máxima de peso, idade recomendada e supervisão contínua de um adulto responsável.',
+  payment_gateways_config jsonb NOT NULL DEFAULT '{
+    "pix": { "enabled": true, "discount_percent": 5 },
+    "credit_card": { "enabled": true, "max_installments": 6 },
+    "boleto": { "enabled": false },
+    "mercadopago": { "enabled": false, "sandbox": true, "public_key": "", "access_token": "" },
+    "infinitepay": { "enabled": false, "infinite_tap_handle": "", "api_key": "" }
+  }'::jsonb
+);
+
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS logo_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS responsible_signature_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS primary_color text NOT NULL DEFAULT '#2563eb';
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS instagram_url text;
+
+COMMENT ON TABLE public.settings IS 'Parâmetros globais da empresa, identidade visual, redes sociais, contrato padrão e gateways.';
+
+-- ----------------------------------------------------------------------------
+-- 5. FUNÇÕES E TRIGGERS DE INTEGRIDADE RELACIONAL
+-- ----------------------------------------------------------------------------
+
+-- Garante que todos os UUIDs informados em rentals.toy_ids existam em public.toys
+CREATE OR REPLACE FUNCTION public.validate_rental_toy_ids()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_missing_count integer;
+BEGIN
+  SELECT count(*)
+    INTO v_missing_count
+  FROM unnest(NEW.toy_ids) AS req(toy_id)
+  LEFT JOIN public.toys t ON t.id = req.toy_id
+  WHERE t.id IS NULL;
+
+  IF v_missing_count > 0 THEN
+    RAISE EXCEPTION 'Um ou mais brinquedos em toy_ids não existem na tabela toys.';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_rental_toy_ids ON public.rentals;
+CREATE TRIGGER trg_validate_rental_toy_ids
+  BEFORE INSERT OR UPDATE OF toy_ids ON public.rentals
+  FOR EACH ROW
+  EXECUTE FUNCTION public.validate_rental_toy_ids();
+
+-- Função auxiliar RPC para verificar conflito de agenda entre brinquedos
+CREATE OR REPLACE FUNCTION public.check_toys_availability(
+  p_toy_ids uuid[],
+  p_start_date timestamptz,
+  p_end_date timestamptz,
+  p_exclude_rental_id uuid DEFAULT NULL
+)
+RETURNS TABLE (
+  conflicting_rental_id uuid,
+  conflicting_toy_id uuid,
+  start_date timestamptz,
+  end_date timestamptz
+)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT
+    r.id AS conflicting_rental_id,
+    tid AS conflicting_toy_id,
+    r.start_date,
+    r.end_date
+  FROM public.rentals r
+  CROSS JOIN LATERAL unnest(r.toy_ids) AS tid
+  WHERE r.status IN ('pending', 'pendente_analise', 'confirmed', 'in_progress')
+    AND (p_exclude_rental_id IS NULL OR r.id <> p_exclude_rental_id)
+    AND tid = ANY(p_toy_ids)
+    AND tstzrange(r.start_date, r.end_date, '[)') && tstzrange(p_start_date, p_end_date, '[)');
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 6. ROW LEVEL SECURITY (RLS) E POLÍTICAS DE ACESSO
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.toys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rentals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
+
+-- Leitura e gestão completa para operadores autenticados no painel administrativo
+DROP POLICY IF EXISTS "Admin full access on toys" ON public.toys;
+CREATE POLICY "Admin full access on toys"
+  ON public.toys
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Admin full access on customers" ON public.customers;
+CREATE POLICY "Admin full access on customers"
+  ON public.customers
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Admin full access on rentals" ON public.rentals;
+CREATE POLICY "Admin full access on rentals"
+  ON public.rentals
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Admin full access on settings" ON public.settings;
+CREATE POLICY "Admin full access on settings"
+  ON public.settings
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+-- ----------------------------------------------------------------------------
+-- 7. SEED INICIAL DE CONFIGURAÇÕES
+-- ----------------------------------------------------------------------------
+INSERT INTO public.settings (
+  company_name,
+  domain,
+  whatsapp_number,
+  default_contract_clause
+)
+SELECT
+  'LocaBrink Festas & Eventos',
+  'locabrink.com.br',
+  '5511999990000',
+  'O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos infláveis durante todo o período da locação, respeitando a capacidade máxima de peso, idade recomendada, desligamento imediato em caso de chuva forte ou ventos acima de 35 km/h e supervisão contínua de um adulto responsável.'
+WHERE NOT EXISTS (SELECT 1 FROM public.settings);
+
+-- ----------------------------------------------------------------------------
+-- 8. SUPABASE STORAGE: BUCKET toy-photos (ETAPA 2 - INVENTÁRIO)
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'toy-photos',
+  'toy-photos',
+  true,
+  5242880,
+  ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/avif']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for toy-photos" ON storage.objects;
+CREATE POLICY "Public read access for toy-photos"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'toy-photos');
+
+DROP POLICY IF EXISTS "Authenticated upload for toy-photos" ON storage.objects;
+CREATE POLICY "Authenticated upload for toy-photos"
+  ON storage.objects
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (bucket_id = 'toy-photos');
+
+DROP POLICY IF EXISTS "Authenticated update for toy-photos" ON storage.objects;
+CREATE POLICY "Authenticated update for toy-photos"
+  ON storage.objects
+  FOR UPDATE
+  TO authenticated
+  USING (bucket_id = 'toy-photos');
+
+DROP POLICY IF EXISTS "Authenticated delete for toy-photos" ON storage.objects;
+CREATE POLICY "Authenticated delete for toy-photos"
+  ON storage.objects
+  FOR DELETE
+  TO authenticated
+  USING (bucket_id = 'toy-photos');
+
+-- ----------------------------------------------------------------------------
+-- 9. SUPABASE STORAGE: BUCKET signatures (ETAPA 5 - ASSINATURA DIGITAL)
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'signatures',
+  'signatures',
+  true,
+  2097152,
+  ARRAY['image/png']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for signatures" ON storage.objects;
+CREATE POLICY "Public read access for signatures"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'signatures');
+
+DROP POLICY IF EXISTS "Public insert for signatures" ON storage.objects;
+CREATE POLICY "Public insert for signatures"
+  ON storage.objects
+  FOR INSERT
+  TO public
+  WITH CHECK (bucket_id = 'signatures');
+
+-- ----------------------------------------------------------------------------
+-- 10. POLÍTICAS PÚBLICAS DA VITRINE (/catalogo) (ETAPA 6)
+-- ----------------------------------------------------------------------------
+DROP POLICY IF EXISTS "Public catalog read active toys" ON public.toys;
+CREATE POLICY "Public catalog read active toys"
+  ON public.toys
+  FOR SELECT
+  TO anon
+  USING (status IN ('available', 'rented', 'maintenance'));
+
+DROP POLICY IF EXISTS "Public catalog read settings" ON public.settings;
+CREATE POLICY "Public catalog read settings"
+  ON public.settings
+  FOR SELECT
+  TO anon
+  USING (true);
+
+DROP POLICY IF EXISTS "Public catalog read rental dates" ON public.rentals;
+CREATE POLICY "Public catalog read rental dates"
+  ON public.rentals
+  FOR SELECT
+  TO anon
+  USING (status IN ('pending', 'pendente_analise', 'confirmed', 'in_progress'));
+
+DROP POLICY IF EXISTS "Public catalog insert customer" ON public.customers;
+CREATE POLICY "Public catalog insert customer"
+  ON public.customers
+  FOR INSERT
+  TO anon
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public catalog insert pending rental" ON public.rentals;
+CREATE POLICY "Public catalog insert pending rental"
+  ON public.rentals
+  FOR INSERT
+  TO anon
+  WITH CHECK (status IN ('pending', 'pendente_analise') AND payment_status = 'unpaid');
+
+DROP POLICY IF EXISTS "Public portal update signature and pix" ON public.rentals;
+CREATE POLICY "Public portal update signature and pix"
+  ON public.rentals
+  FOR UPDATE
+  TO anon
+  USING (status IN ('pending', 'pendente_analise', 'confirmed'))
+  WITH CHECK (status IN ('pending', 'pendente_analise', 'confirmed'));
+
+-- ----------------------------------------------------------------------------
+-- 11. PORTAL DO CLIENTE (/cliente/contratos) - CONSULTA SEGURA POR CPF + TELEFONE
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.get_customer_portal_contracts(
+  p_cpf_cnpj text,
+  p_phone text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_doc text := regexp_replace(coalesce(p_cpf_cnpj, ''), '\D', '', 'g');
+  v_phone text := regexp_replace(coalesce(p_phone, ''), '\D', '', 'g');
+  v_customer public.customers%ROWTYPE;
+  v_rentals jsonb;
+BEGIN
+  IF length(v_doc) < 11 OR length(v_phone) < 8 THEN
+    RETURN jsonb_build_object('customer', null, 'rentals', '[]'::jsonb);
+  END IF;
+
+  SELECT *
+    INTO v_customer
+  FROM public.customers c
+  WHERE regexp_replace(c.cpf_cnpj, '\D', '', 'g') = v_doc
+    AND right(regexp_replace(c.phone, '\D', '', 'g'), 8) = right(v_phone, 8)
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('customer', null, 'rentals', '[]'::jsonb);
+  END IF;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.start_date DESC), '[]'::jsonb)
+    INTO v_rentals
+  FROM public.rentals r
+  WHERE r.customer_id = v_customer.id;
+
+  RETURN jsonb_build_object(
+    'customer', to_jsonb(v_customer),
+    'rentals', v_rentals
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_customer_portal_contracts(text, text) TO anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 12. SUPABASE STORAGE: BUCKET brand-assets (LOGOTIPO E ASSINATURA DA EMPRESA)
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'brand-assets',
+  'brand-assets',
+  true,
+  5242880,
+  ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for brand-assets" ON storage.objects;
+CREATE POLICY "Public read access for brand-assets"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'brand-assets');
+
+DROP POLICY IF EXISTS "Authenticated upload for brand-assets" ON storage.objects;
+CREATE POLICY "Authenticated upload for brand-assets"
+  ON storage.objects
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (bucket_id = 'brand-assets');
+
+DROP POLICY IF EXISTS "Authenticated update for brand-assets" ON storage.objects;
+CREATE POLICY "Authenticated update for brand-assets"
+  ON storage.objects
+  FOR UPDATE
+  TO authenticated
+  USING (bucket_id = 'brand-assets');
+
+DROP POLICY IF EXISTS "Authenticated delete for brand-assets" ON storage.objects;
+CREATE POLICY "Authenticated delete for brand-assets"
+  ON storage.objects
+  FOR DELETE
+  TO authenticated
+  USING (bucket_id = 'brand-assets');
+
+-- ----------------------------------------------------------------------------
+-- 13. TABELA: notifications (Central de Notificações em Tempo Real - Admin)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.notifications (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  type text NOT NULL DEFAULT 'system'
+    CHECK (type IN ('pre_booking', 'contract_signed', 'pix_paid', 'rental_updated', 'system')),
+  title text NOT NULL,
+  message text NOT NULL,
+  link text NOT NULL DEFAULT '/admin/rentals',
+  rental_id uuid REFERENCES public.rentals(id) ON DELETE CASCADE,
+  read boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.notifications IS 'Notificações operacionais em tempo real para o painel administrativo LocaBrink.';
+CREATE INDEX IF NOT EXISTS idx_notifications_read_created
+  ON public.notifications (read, created_at DESC);
+
+ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Admin full access on notifications" ON public.notifications;
+CREATE POLICY "Admin full access on notifications"
+  ON public.notifications
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Public catalog insert notifications" ON public.notifications;
+CREATE POLICY "Public catalog insert notifications"
+  ON public.notifications
+  FOR INSERT
+  TO anon
+  WITH CHECK (type IN ('pre_booking', 'contract_signed', 'pix_paid') AND read = false);
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN undefined_object THEN NULL;
+END $$;

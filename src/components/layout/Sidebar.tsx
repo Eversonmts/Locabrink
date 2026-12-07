@@ -1,0 +1,165 @@
+import {
+  Boxes,
+  CalendarDays,
+  FileSignature,
+  LayoutDashboard,
+  Settings,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type { ComponentType } from 'react';
+import { OPERATOR_PROFILE } from '../../data/stage1Data';
+import type { AdminSection } from '../../types/database';
+
+export interface NavItem {
+  id: AdminSection;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+}
+
+export const NAV_ITEMS: NavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'inventario', label: 'Inventário', icon: Boxes },
+  { id: 'clientes', label: 'Clientes', icon: Users },
+  { id: 'reservas', label: 'Reservas/Calendário', icon: CalendarDays },
+  { id: 'contratos', label: 'Contratos', icon: FileSignature },
+  { id: 'financeiro', label: 'Financeiro', icon: Wallet },
+  { id: 'configuracoes', label: 'Configurações', icon: Settings },
+];
+
+interface SidebarProps {
+  activeSection: AdminSection;
+  onSelectSection: (section: AdminSection) => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  companyName: string;
+}
+
+function BrandLogoMark() {
+  return (
+    <svg
+      width="32"
+      height="32"
+      viewBox="0 0 32 32"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect width="32" height="32" rx="8" fill="#2563eb" />
+      <path
+        d="M8 21V13.5C8 10.7386 10.2386 8.5 13 8.5H19C21.7614 8.5 24 10.7386 24 13.5V21"
+        stroke="#ffffff"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+      <circle cx="12.5" cy="17.5" r="2.5" fill="#f59e0b" />
+      <circle cx="19.5" cy="17.5" r="2.5" fill="#ef4444" />
+      <path
+        d="M7 22.5H25"
+        stroke="#ffffff"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function Sidebar({
+  activeSection,
+  onSelectSection,
+  mobileOpen,
+  onCloseMobile,
+  companyName,
+}: SidebarProps) {
+  const handleNavigate = (section: AdminSection) => {
+    onSelectSection(section);
+    onCloseMobile();
+  };
+
+  return (
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] lg:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        aria-label="Navegação principal"
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
+          <button
+            type="button"
+            onClick={() => handleNavigate('dashboard')}
+            className="flex items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]"
+          >
+            <BrandLogoMark />
+            <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+              LocaBrink
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Fechar menu"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavigate(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex min-h-[42px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb] ${
+                  isActive
+                    ? 'bg-[#2563eb]/10 text-[#2563eb] font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon
+                  className={`h-[18px] w-[18px] shrink-0 ${
+                    isActive ? 'text-[#2563eb]' : 'text-slate-400'
+                  }`}
+                />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-200 p-4">
+          <div className="flex items-center gap-3">
+            <img
+              src={OPERATOR_PROFILE.avatarUrl}
+              alt={OPERATOR_PROFILE.name}
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 shrink-0 rounded-lg object-cover border border-slate-200 bg-slate-100"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-slate-900">
+                {OPERATOR_PROFILE.name}
+              </p>
+              <p className="truncate text-xs text-slate-500">{companyName}</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}
