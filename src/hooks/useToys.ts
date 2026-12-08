@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { INITIAL_TOYS } from '../data/stage1Data';
+import { slugifyToyName } from '../lib/formatters';
 import {
+  ensureSupabaseClient,
   getSupabaseClient,
   uploadToyPhotoToStorage,
 } from '../lib/supabase';
@@ -50,7 +52,7 @@ export function useToys(): UseToysReturn {
   const isUsingSupabase = Boolean(client);
 
   const refreshToys = useCallback(async () => {
-    const supabase = getSupabaseClient();
+    const supabase = await ensureSupabaseClient();
     if (!supabase) return;
 
     setIsLoading(true);
@@ -107,6 +109,7 @@ export function useToys(): UseToysReturn {
             .insert({
               id: targetId,
               name: values.name.trim(),
+              slug: slugifyToyName(values.name),
               description: values.description.trim() || null,
               category: values.category,
               price_weekday: values.price_weekday,
@@ -178,6 +181,7 @@ export function useToys(): UseToysReturn {
             .from('toys')
             .update({
               name: values.name.trim(),
+              slug: slugifyToyName(values.name),
               description: values.description.trim() || null,
               category: values.category,
               price_weekday: values.price_weekday,

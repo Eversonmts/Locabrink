@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_NOTIFICATIONS } from '../data/stage1Data';
-import { getSupabaseClient } from '../lib/supabase';
+import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { AdminNotification, NotificationType } from '../types/database';
 
 const NOTIFICATIONS_STORAGE_KEY = 'locabrink_notifications_v1';
@@ -120,7 +120,7 @@ export function useNotifications(options?: { enableRealtime?: boolean }) {
   }, []);
 
   const refreshNotifications = useCallback(async () => {
-    const supabase = getSupabaseClient();
+    const supabase = await ensureSupabaseClient();
     if (!supabase) return;
 
     try {
@@ -143,55 +143,66 @@ export function useNotifications(options?: { enableRealtime?: boolean }) {
 
   useEffect(() => {
     if (!enableRealtime) return;
-    void refreshNotifications();
+    let active = true;
+    let activeChannel: ReturnType<
+      NonNullable<ReturnType<typeof getSupabaseClient>>['channel']
+    > | null = null;
+    let activeClient: ReturnType<typeof getSupabaseClient> = null;
 
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
+    void (async () => {
+      await refreshNotifications();
+      const supabase = await ensureSupabaseClient();
+      if (!active || !supabase) return;
 
-    const channel = supabase
-      .channel('notifications')
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'notifications' },
-        (payload) => {
-          const incoming = normalizeNotificationRow(
-            payload.new as AdminNotification,
-          );
-          let insertedNew = false;
-          setNotifications((prev) => {
-            if (prev.some((item) => item.id === incoming.id)) {
-              return prev;
-            }
-            insertedNew = true;
-            const next = [incoming, ...prev].slice(0, 40);
-            persistCachedNotifications(next);
-            return next;
-          });
-          if (insertedNew && !incoming.read) {
-            triggerAlertSignal();
-          }
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'notifications' },
-        (payload) => {
-          const updated = normalizeNotificationRow(
-            payload.new as AdminNotification,
-          );
-          setNotifications((prev) => {
-            const next = prev.map((item) =>
-              item.id === updated.id ? updated : item,
+      activeClient = supabase;
+      activeChannel = supabase
+        .channel('notifications')
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'notifications' },
+          (payload) => {
+            const incoming = normalizeNotificationRow(
+              payload.new as AdminNotification,
             );
-            persistCachedNotifications(next);
-            return next;
-          });
-        },
-      )
-      .subscribe();
+            let insertedNew = false;
+            setNotifications((prev) => {
+              if (prev.some((item) => item.id === incoming.id)) {
+                return prev;
+              }
+              insertedNew = true;
+              const next = [incoming, ...prev].slice(0, 40);
+              persistCachedNotifications(next);
+              return next;
+            });
+            if (insertedNew && !incoming.read) {
+              triggerAlertSignal();
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'notifications' },
+          (payload) => {
+            const updated = normalizeNotificationRow(
+              payload.new as AdminNotification,
+            );
+            setNotifications((prev) => {
+              const next = prev.map((item) =>
+                item.id === updated.id ? updated : item,
+              );
+              persistCachedNotifications(next);
+              return next;
+            });
+          },
+        )
+        .subscribe();
+    })();
 
     return () => {
-      void supabase.removeChannel(channel);
+      active = false;
+      if (activeClient && activeChannel) {
+        void activeClient.removeChannel(activeChannel);
+      }
     };
   }, [enableRealtime, refreshNotifications, triggerAlertSignal]);
 

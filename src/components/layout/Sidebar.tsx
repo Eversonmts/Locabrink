@@ -4,6 +4,7 @@ import {
   FileSignature,
   LayoutDashboard,
   Settings,
+  ShieldCheck,
   Users,
   Wallet,
   X,
@@ -25,6 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'reservas', label: 'Reservas/Calendário', icon: CalendarDays },
   { id: 'contratos', label: 'Contratos', icon: FileSignature },
   { id: 'financeiro', label: 'Financeiro', icon: Wallet },
+  { id: 'equipe', label: 'Equipe', icon: ShieldCheck },
   { id: 'configuracoes', label: 'Configurações', icon: Settings },
 ];
 

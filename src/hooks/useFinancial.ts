@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { INITIAL_RENTALS, INITIAL_SETTINGS } from '../data/stage1Data';
 import { preloadBrandPdfImages } from '../lib/pdfGenerator';
 import {
+  ensureSupabaseClient,
   getSupabaseClient,
   uploadSignatureToStorage,
 } from '../lib/supabase';
@@ -51,11 +52,15 @@ function persistCachedSettings(next: Settings) {
 }
 
 function normalizeRentalRow(row: Rental): Rental {
+  const rate = Number(row.extra_hour_rate ?? row.extra_hour_price ?? 0);
   return {
     ...row,
-    total_price: Number(row.total_price),
+    toy_ids: Array.isArray(row.toy_ids) ? row.toy_ids : [],
+    total_price: Number(row.total_price ?? 0),
+    down_payment: Number(row.down_payment ?? 0),
     extra_hours: Number(row.extra_hours ?? 0),
-    extra_hour_rate: Number(row.extra_hour_rate ?? 0),
+    extra_hour_rate: rate,
+    extra_hour_price: rate,
     discount_amount: Number(row.discount_amount ?? 0),
   };
 }
@@ -67,7 +72,7 @@ export function useFinancialData() {
   const [error, setError] = useState<string | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const supabase = getSupabaseClient();
+    const supabase = await ensureSupabaseClient();
     if (!supabase) return;
 
     try {
@@ -87,9 +92,17 @@ export function useFinancialData() {
 
       if (!settingsRes.error && settingsRes.data && settingsRes.data[0]) {
         const remote = settingsRes.data[0];
+        const mergedSignature =
+          remote.responsible_signature_url ?? remote.signature_url ?? null;
+        const mergedInstagram =
+          remote.instagram_url ?? remote.instagram_handle ?? null;
         const merged: Settings = {
           ...INITIAL_SETTINGS,
           ...remote,
+          responsible_signature_url: mergedSignature,
+          signature_url: remote.signature_url ?? mergedSignature,
+          instagram_url: mergedInstagram,
+          instagram_handle: remote.instagram_handle ?? mergedInstagram,
           primary_color: remote.primary_color || INITIAL_SETTINGS.primary_color,
           payment_gateways_config: {
             ...INITIAL_SETTINGS.payment_gateways_config,
@@ -119,10 +132,12 @@ export function useFinancialData() {
   const createRental = useCallback(
     async (payload: Omit<Rental, 'id' | 'created_at'>): Promise<Rental> => {
       const targetId = generateLocalId();
+      const extraRate = Number(payload.extra_hour_rate ?? payload.extra_hour_price ?? 0);
       const normalizedPayload = {
         ...payload,
         extra_hours: Number(payload.extra_hours ?? 0),
-        extra_hour_rate: Number(payload.extra_hour_rate ?? 0),
+        extra_hour_rate: extraRate,
+        extra_hour_price: extraRate,
         discount_amount: Number(payload.discount_amount ?? 0),
       };
       const supabase = getSupabaseClient();
@@ -156,10 +171,12 @@ export function useFinancialData() {
       rentalId: string,
       payload: Omit<Rental, 'id' | 'created_at'>,
     ) => {
+      const extraRate = Number(payload.extra_hour_rate ?? payload.extra_hour_price ?? 0);
       const normalizedPayload = {
         ...payload,
         extra_hours: Number(payload.extra_hours ?? 0),
-        extra_hour_rate: Number(payload.extra_hour_rate ?? 0),
+        extra_hour_rate: extraRate,
+        extra_hour_price: extraRate,
         discount_amount: Number(payload.discount_amount ?? 0),
       };
       const supabase = getSupabaseClient();
@@ -235,12 +252,13 @@ export function useFinancialData() {
       const sigUrl = signatureDataUrl
         ? await uploadSignatureToStorage(signatureDataUrl, rentalId)
         : `signed://locabrink-${rentalId.slice(0, 8)}`;
+      const signedAt = new Date().toISOString();
 
       const supabase = getSupabaseClient();
       if (supabase) {
         const { error: updateError } = await supabase
           .from('rentals')
-          .update({ signature_url: sigUrl })
+          .update({ signature_url: sigUrl, signed_at: signedAt })
           .eq('id', rentalId);
         if (updateError) {
           setError(updateError.message);
@@ -249,7 +267,9 @@ export function useFinancialData() {
       }
       setRentals((prev) =>
         prev.map((r) =>
-          r.id === rentalId ? { ...r, signature_url: sigUrl } : r,
+          r.id === rentalId
+            ? { ...r, signature_url: sigUrl, signed_at: signedAt }
+            : r,
         ),
       );
     },
@@ -301,8 +321,10 @@ export function useFinancialData() {
               domain: updated.domain,
               whatsapp_number: updated.whatsapp_number,
               logo_url: updated.logo_url,
+              signature_url: updated.responsible_signature_url,
               responsible_signature_url: updated.responsible_signature_url,
               primary_color: updated.primary_color,
+              instagram_handle: updated.instagram_url,
               instagram_url: updated.instagram_url,
               default_contract_clause: updated.default_contract_clause,
               payment_gateways_config: updated.payment_gateways_config,
@@ -343,6 +365,7 @@ export function useFinancialData() {
     settings,
     isSavingGateways,
     error,
+    refreshFinancial: refreshAll,
     createRental,
     updateRental,
     updateRentalStatus,
@@ -354,3 +377,4 @@ export function useFinancialData() {
     clearError: () => setError(null),
   };
 }
+

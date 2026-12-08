@@ -475,3 +475,84 @@ EXCEPTION
   WHEN duplicate_object THEN NULL;
   WHEN undefined_object THEN NULL;
 END $$;
+
+-- ----------------------------------------------------------------------------
+-- 14. TABELA: profiles (Equipe Administrativa e Controle de Perfis)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  full_name text NOT NULL,
+  email text NOT NULL UNIQUE,
+  phone text,
+  role text NOT NULL DEFAULT 'vendedor'
+    CHECK (role IN ('admin', 'vendedor', 'gerente', 'operador', 'entregador')),
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.profiles IS 'Perfis da equipe administrativa vinculados ao Supabase Auth.';
+CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles (email);
+CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles (role);
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Authenticated read access on profiles" ON public.profiles;
+CREATE POLICY "Authenticated read access on profiles"
+  ON public.profiles
+  FOR SELECT
+  TO authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "Admin manage profiles" ON public.profiles;
+CREATE POLICY "Admin manage profiles"
+  ON public.profiles
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+-- Colunas adicionais opcionais de compatibilidade (alinhadas ao banco Supabase)
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS slug text;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS dimensions text;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS tenant_id uuid;
+
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS name text;
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS billing_address text;
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS tenant_id uuid;
+
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS event_start_time text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS event_end_time text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS down_payment numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hour_price numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS contract_number text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS signed_at timestamptz;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS payment_link_url text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS payment_gateway_id text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS payment_provider text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS event_address text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS delivery_notes text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS seller_id uuid;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS driver_id uuid;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS tenant_id uuid;
+
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS signature_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS owner_name text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS owner_title text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS owner_photo_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS instagram_handle text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS enable_whatsapp_float boolean NOT NULL DEFAULT true;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS use_mock_data boolean NOT NULL DEFAULT false;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS infinitepay_handle text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS infinitepay_api_key text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS enable_infinitepay boolean NOT NULL DEFAULT false;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS tenant_id uuid;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS tenant_id uuid;
+
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS avatar_url text;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS tenant_id uuid;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
+
+
+

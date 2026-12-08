@@ -7,6 +7,7 @@ import {
   Instagram,
   MessageCircle,
   Palette,
+  PlugZap,
   Save,
 } from 'lucide-react';
 import schemaSql from '../../../supabase/schema.sql?raw';
@@ -18,10 +19,12 @@ import {
 import { getSupabaseConfig } from '../../lib/supabase';
 import type { Settings } from '../../types/database';
 import { BrandAssetUploader } from '../settings/BrandAssetUploader';
+import { SupabaseConnectionPanel } from '../settings/SupabaseConnectionPanel';
 
 interface SettingsViewProps {
   settings: Settings;
   onSaveSettings: (updated: Settings) => void | Promise<void>;
+  onSyncAllData?: () => Promise<void>;
 }
 
 const PRESET_COLORS = [
@@ -33,8 +36,14 @@ const PRESET_COLORS = [
   { label: 'Grafite Premium', hex: '#0f172a' },
 ];
 
-export function SettingsView({ settings, onSaveSettings }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<'company' | 'sql'>('company');
+export function SettingsView({
+  settings,
+  onSaveSettings,
+  onSyncAllData,
+}: SettingsViewProps) {
+  const [activeTab, setActiveTab] = useState<'company' | 'supabase' | 'sql'>(
+    'company',
+  );
   const [formState, setFormState] = useState<Settings>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -96,11 +105,11 @@ export function SettingsView({ settings, onSaveSettings }: SettingsViewProps) {
             Configurações da Marca & Sistema
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Logotipo, assinatura nos contratos, cor primária do catálogo público, redes sociais e gateways de pagamento.
+            Logotipo, assinatura nos contratos, cor primária do catálogo público, conexão Supabase e gestão de equipe.
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 self-start rounded-lg border border-slate-200 bg-white p-1">
+        <div className="inline-flex flex-wrap items-center gap-1 self-start rounded-lg border border-slate-200 bg-white p-1">
           <button
             type="button"
             onClick={() => setActiveTab('company')}
@@ -111,6 +120,18 @@ export function SettingsView({ settings, onSaveSettings }: SettingsViewProps) {
             }`}
           >
             Marca, Empresa & Gateways
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('supabase')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'supabase'
+                ? 'bg-[#2563eb] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <PlugZap className="h-3.5 w-3.5" />
+            <span>Conexão & Equipe</span>
           </button>
           <button
             type="button"
@@ -127,7 +148,12 @@ export function SettingsView({ settings, onSaveSettings }: SettingsViewProps) {
         </div>
       </div>
 
-      {activeTab === 'company' ? (
+      {activeTab === 'supabase' ? (
+        <SupabaseConnectionPanel
+          onOpenSqlTab={() => setActiveTab('sql')}
+          onSyncAllData={onSyncAllData}
+        />
+      ) : activeTab === 'company' ? (
         <form
           onSubmit={handleSubmit}
           className="space-y-6 rounded-xl border border-slate-200 bg-white p-6"

@@ -33,25 +33,31 @@ export type PaymentStatus = 'unpaid' | 'partial' | 'paid' | 'refunded';
 export interface Toy {
   id: string;
   name: string;
+  slug?: string | null;
   description: string | null;
   category: string;
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
+  dimensions?: string | null;
   status: ToyStatus;
   photos: string[];
+  tenant_id?: string | null;
   created_at: string;
 }
 
 export interface Customer {
   id: string;
   full_name: string;
+  name?: string | null;
   cpf_cnpj: string;
   phone: string;
   email: string | null;
   address: string | null;
+  billing_address?: string | null;
   event_address: string | null;
   notes: string | null;
+  tenant_id?: string | null;
   created_at: string;
 }
 
@@ -61,13 +67,27 @@ export interface Rental {
   toy_ids: string[];
   start_date: string;
   end_date: string;
+  event_start_time?: string | null;
+  event_end_time?: string | null;
   total_price: number;
+  down_payment?: number;
   extra_hours?: number;
   extra_hour_rate?: number;
+  extra_hour_price?: number;
   discount_amount?: number;
   status: RentalStatus;
   payment_status: PaymentStatus;
+  contract_number?: string | null;
+  payment_link_url?: string | null;
+  payment_gateway_id?: string | null;
+  payment_provider?: string | null;
   signature_url: string | null;
+  signed_at?: string | null;
+  event_address?: string | null;
+  delivery_notes?: string | null;
+  seller_id?: string | null;
+  driver_id?: string | null;
+  tenant_id?: string | null;
   created_at: string;
 }
 
@@ -118,12 +138,26 @@ export interface Settings {
   domain: string | null;
   whatsapp_number: string | null;
   logo_url: string | null;
+  signature_url?: string | null;
   responsible_signature_url: string | null;
+  owner_name?: string | null;
+  owner_title?: string | null;
+  owner_photo_url?: string | null;
   primary_color: string;
+  instagram_handle?: string | null;
   instagram_url: string | null;
   default_contract_clause: string;
+  enable_whatsapp_float?: boolean;
+  use_mock_data?: boolean;
+  infinitepay_handle?: string | null;
+  infinitepay_api_key?: string | null;
+  enable_infinitepay?: boolean;
   payment_gateways_config: PaymentGatewaysConfig;
+  tenant_id?: string | null;
+  created_at?: string;
 }
+
+export type CompanySettings = Settings;
 
 export type NotificationType =
   | 'pre_booking'
@@ -140,8 +174,33 @@ export interface AdminNotification {
   link: string;
   rental_id?: string | null;
   read: boolean;
+  tenant_id?: string | null;
   created_at: string;
 }
+
+export type NotificationItem = AdminNotification;
+
+export type TeamRole =
+  | 'admin'
+  | 'vendedor'
+  | 'gerente'
+  | 'operador'
+  | 'entregador';
+
+export interface TeamProfile {
+  id: string;
+  full_name: string;
+  email: string;
+  phone: string | null;
+  role: TeamRole;
+  active: boolean;
+  avatar_url?: string | null;
+  tenant_id?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export type Profile = TeamProfile;
 
 export type AdminSection =
   | 'dashboard'
@@ -150,6 +209,7 @@ export type AdminSection =
   | 'reservas'
   | 'contratos'
   | 'financeiro'
+  | 'equipe'
   | 'configuracoes';
 
 export interface Database {
@@ -205,6 +265,14 @@ export interface Database {
         Update: Partial<Omit<AdminNotification, 'id'>>;
         Relationships: [];
       };
+      profiles: {
+        Row: TeamProfile;
+        Insert: Omit<TeamProfile, 'created_at'> & {
+          created_at?: string;
+        };
+        Update: Partial<Omit<TeamProfile, 'id'>>;
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: Record<string, never>;
@@ -212,3 +280,4 @@ export interface Database {
     CompositeTypes: Record<string, never>;
   };
 }
+

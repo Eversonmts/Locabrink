@@ -13,6 +13,7 @@ import { PublicSignView } from './components/views/PublicSignView';
 import { PublicToyDetailView } from './components/views/PublicToyDetailView';
 import { RentalsCalendarView } from './components/views/RentalsCalendarView';
 import { SettingsView } from './components/views/SettingsView';
+import { TeamView } from './components/views/TeamView';
 import { CartProvider } from './context/CartContext';
 import { useCustomers } from './hooks/useCustomers';
 import { useFinancialData } from './hooks/useFinancial';
@@ -28,6 +29,7 @@ const SECTION_PATH_MAP: Record<AdminSection, string> = {
   reservas: '/admin/rentals',
   contratos: '/admin/contracts',
   financeiro: '/admin/financial',
+  equipe: '/admin/team',
   configuracoes: '/admin/settings',
 };
 
@@ -48,6 +50,9 @@ function resolveSectionFromPath(pathname: string): AdminSection {
     pathname.startsWith('/admin/finance')
   ) {
     return 'financeiro';
+  }
+  if (pathname.startsWith('/admin/team') || pathname.startsWith('/admin/equipe')) {
+    return 'equipe';
   }
   if (pathname.startsWith('/admin/settings')) return 'configuracoes';
   return 'dashboard';
@@ -122,6 +127,7 @@ export default function App() {
     isLoading: isToysLoading,
     isSaving: isToysSaving,
     error: toysError,
+    refreshToys,
     createToy,
     updateToy,
     updateToyStatus,
@@ -134,6 +140,7 @@ export default function App() {
     isLoading: isCustomersLoading,
     isSaving: isCustomersSaving,
     error: customersError,
+    refreshCustomers,
     createCustomer,
     updateCustomer,
     deleteCustomer,
@@ -144,6 +151,7 @@ export default function App() {
     rentals,
     settings,
     isSavingGateways,
+    refreshFinancial,
     createRental,
     updateRental,
     updateRentalStatus,
@@ -159,6 +167,7 @@ export default function App() {
     notifications,
     unreadCount,
     hasNewAlert,
+    refreshNotifications,
     emitNotification,
     markAsRead,
     markAllAsRead,
@@ -544,10 +553,24 @@ export default function App() {
           />
         )}
 
+        {activeSection === 'equipe' && (
+          <TeamView
+            onOpenSupabaseSettings={() => handleSelectSection('configuracoes')}
+          />
+        )}
+
         {activeSection === 'configuracoes' && (
           <SettingsView
             settings={settings}
             onSaveSettings={saveSettings}
+            onSyncAllData={async () => {
+              await Promise.all([
+                refreshToys(),
+                refreshCustomers(),
+                refreshFinancial(),
+                refreshNotifications(),
+              ]);
+            }}
           />
         )}
       </AdminShell>

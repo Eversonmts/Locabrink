@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { INITIAL_CUSTOMERS } from '../data/stage1Data';
-import { getSupabaseClient } from '../lib/supabase';
+import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { Customer, CustomerFormValues } from '../types/database';
 
 function generateLocalId(): string {
@@ -8,6 +8,19 @@ function generateLocalId(): string {
     return crypto.randomUUID();
   }
   return `cust-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function normalizeCustomerRow(row: Customer): Customer {
+  const resolvedName = (row.full_name || row.name || '').trim();
+  const resolvedAddress = row.address ?? row.billing_address ?? null;
+  return {
+    ...row,
+    full_name: resolvedName,
+    name: row.name ?? resolvedName,
+    cpf_cnpj: row.cpf_cnpj ?? '',
+    address: resolvedAddress,
+    billing_address: row.billing_address ?? resolvedAddress,
+  };
 }
 
 export interface UseCustomersReturn {
@@ -29,7 +42,7 @@ export function useCustomers(): UseCustomersReturn {
   const [error, setError] = useState<string | null>(null);
 
   const refreshCustomers = useCallback(async () => {
-    const supabase = getSupabaseClient();
+    const supabase = await ensureSupabaseClient();
     if (!supabase) return;
 
     setIsLoading(true);
@@ -42,7 +55,7 @@ export function useCustomers(): UseCustomersReturn {
         .returns<Customer[]>();
 
       if (fetchError) throw fetchError;
-      if (data) setCustomers(data);
+      if (data) setCustomers(data.map(normalizeCustomerRow));
     } catch (err) {
       setError(
         err instanceof Error
@@ -64,13 +77,17 @@ export function useCustomers(): UseCustomersReturn {
       setError(null);
       try {
         const targetId = generateLocalId();
+        const trimmedName = values.full_name.trim();
+        const trimmedAddress = values.address.trim() || null;
         const payload = {
           id: targetId,
-          full_name: values.full_name.trim(),
+          full_name: trimmedName,
+          name: trimmedName,
           cpf_cnpj: values.cpf_cnpj.trim(),
           phone: values.phone.trim(),
           email: values.email.trim() || null,
-          address: values.address.trim() || null,
+          address: trimmedAddress,
+          billing_address: trimmedAddress,
           event_address: values.event_address.trim() || null,
           notes: values.notes.trim() || null,
         };
@@ -85,14 +102,15 @@ export function useCustomers(): UseCustomersReturn {
             .single();
 
           if (insertError) throw insertError;
-          setCustomers((prev) => [data, ...prev]);
-          return data;
+          const normalized = normalizeCustomerRow(data);
+          setCustomers((prev) => [normalized, ...prev]);
+          return normalized;
         }
 
-        const localCustomer: Customer = {
+        const localCustomer = normalizeCustomerRow({
           ...payload,
           created_at: new Date().toISOString(),
-        };
+        });
         setCustomers((prev) => [localCustomer, ...prev]);
         return localCustomer;
       } catch (err) {
@@ -112,12 +130,16 @@ export function useCustomers(): UseCustomersReturn {
       setIsSaving(true);
       setError(null);
       try {
+        const trimmedName = values.full_name.trim();
+        const trimmedAddress = values.address.trim() || null;
         const payload = {
-          full_name: values.full_name.trim(),
+          full_name: trimmedName,
+          name: trimmedName,
           cpf_cnpj: values.cpf_cnpj.trim(),
           phone: values.phone.trim(),
           email: values.email.trim() || null,
-          address: values.address.trim() || null,
+          address: trimmedAddress,
+          billing_address: trimmedAddress,
           event_address: values.event_address.trim() || null,
           notes: values.notes.trim() || null,
         };
@@ -133,8 +155,9 @@ export function useCustomers(): UseCustomersReturn {
             .single();
 
           if (updateError) throw updateError;
-          setCustomers((prev) => prev.map((c) => (c.id === id ? data : c)));
-          return data;
+          const normalized = normalizeCustomerRow(data);
+          setCustomers((prev) => prev.map((c) => (c.id === id ? normalized : c)));
+          return normalized;
         }
 
         let updatedLocal: Customer | null = null;
