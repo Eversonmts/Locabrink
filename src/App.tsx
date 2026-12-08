@@ -160,6 +160,8 @@ export default function App() {
     confirmRentalPixPayment,
     saveSettings,
     savePaymentGateways,
+    generateInfinitePayLink,
+    verifyInfinitePayReturn,
   } = useFinancialData();
 
   const isAdminViewport = publicRoute.kind === 'none';
@@ -348,6 +350,48 @@ export default function App() {
     });
   };
 
+  const handleGenerateInfinitePayLink = async (
+    rentalId: string,
+    mode: 'deposit' | 'full',
+  ): Promise<string> => {
+    const rental = rentals.find((r) => r.id === rentalId);
+    if (!rental) {
+      throw new Error('Reserva não encontrada.');
+    }
+    const customer = customers.find((c) => c.id === rental.customer_id) ?? null;
+    const rentalToys = toys.filter((t) => rental.toy_ids.includes(t.id));
+    const result = await generateInfinitePayLink({
+      rental,
+      customer,
+      toys: rentalToys,
+      mode,
+    });
+    return result.url;
+  };
+
+  const handleVerifyInfinitePayReturn = async (params: {
+    rentalId: string;
+    orderNsu: string;
+    transactionNsu: string;
+    slug: string;
+  }) => {
+    const result = await verifyInfinitePayReturn(params);
+    if (result.paid) {
+      const customerName = resolveCustomerNameForRental(params.rentalId);
+      void emitNotification({
+        type: 'pix_paid',
+        title:
+          result.mode === 'full'
+            ? 'Pagamento Integral InfinitePay'
+            : 'Sinal InfinitePay Confirmado',
+        message: `${customerName} concluiu o pagamento online via InfinitePay para a reserva #${params.rentalId.slice(0, 8)}.`,
+        link: `/admin/rentals/${params.rentalId}/edit`,
+        rental_id: params.rentalId,
+      });
+    }
+    return result;
+  };
+
   /* --------------------------------------------------------------------------
    * ROTAS PÚBLICAS ISOLADAS (Zero componentes/rotas /admin/* expostos aqui)
    * -------------------------------------------------------------------------- */
@@ -361,6 +405,8 @@ export default function App() {
         settings={settings}
         onSaveSignature={handleSaveSignatureWithNotification}
         onConfirmPixPayment={handleConfirmPixWithNotification}
+        onCreateInfinitePayLink={handleGenerateInfinitePayLink}
+        onVerifyInfinitePayReturn={handleVerifyInfinitePayReturn}
         onOpenClientPortal={() => handleOpenClientPortal()}
         onOpenCatalog={handleOpenCatalog}
       />
@@ -378,6 +424,7 @@ export default function App() {
         initialPhone={portalPrefill.phone}
         onSaveSignature={handleSaveSignatureWithNotification}
         onConfirmPixPayment={handleConfirmPixWithNotification}
+        onCreateInfinitePayLink={handleGenerateInfinitePayLink}
         onOpenCatalog={handleOpenCatalog}
         onOpenSignRoute={handleOpenPublicSign}
       />
@@ -550,6 +597,7 @@ export default function App() {
               void updatePaymentStatus(id, status);
             }}
             onSaveGatewaysConfig={savePaymentGateways}
+            onGenerateInfinitePayLink={handleGenerateInfinitePayLink}
           />
         )}
 

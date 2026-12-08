@@ -357,7 +357,7 @@ export const INITIAL_SETTINGS: Settings = {
     pix: {
       enabled: true,
       discount_percent: 5,
-      key_label: 'financeiro@locabrink.com.br',
+      key_label: '41996284825',
     },
     credit_card: {
       enabled: true,

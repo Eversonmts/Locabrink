@@ -143,13 +143,41 @@ function crc16Ccitt(payload: string): string {
   return crc.toString(16).toUpperCase().padStart(4, '0');
 }
 
+function isValidCpfDigits(digits: string): boolean {
+  if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) sum += Number(digits[i]) * (10 - i);
+  let d1 = (sum * 10) % 11;
+  if (d1 === 10) d1 = 0;
+  if (d1 !== Number(digits[9])) return false;
+  sum = 0;
+  for (let i = 0; i < 10; i += 1) sum += Number(digits[i]) * (11 - i);
+  let d2 = (sum * 10) % 11;
+  if (d2 === 10) d2 = 0;
+  return d2 === Number(digits[10]);
+}
+
+function normalizePixKeyForEmv(rawKey: string): string {
+  const trimmed = rawKey.trim() || '41996284825';
+  const digits = trimmed.replace(/\D/g, '');
+  if (
+    !trimmed.includes('@') &&
+    digits.length === 11 &&
+    digits[2] === '9' &&
+    !isValidCpfDigits(digits)
+  ) {
+    return `+55${digits}`;
+  }
+  return trimmed;
+}
+
 export function buildPixCopyPastePayload(params: {
   pixKey: string;
   merchantName: string;
   amount: number;
   referenceId: string;
 }): string {
-  const cleanKey = params.pixKey.trim() || 'financeiro@locabrink.com.br';
+  const cleanKey = normalizePixKeyForEmv(params.pixKey);
   const cleanName = params.merchantName
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')

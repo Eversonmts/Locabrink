@@ -127,6 +127,204 @@ async function getCallerProfile(
   };
 }
 
+const INFINITEPAY_LINKS_URL = 'https://api.checkout.infinitepay.io/links';
+const INFINITEPAY_CHECK_URL = 'https://api.checkout.infinitepay.io/payment_check';
+
+interface PendingInfinitePayOrder {
+  rentalId: string;
+  mode: 'deposit' | 'full';
+  amountCents: number;
+  createdAt: number;
+}
+
+const pendingInfinitePayOrders = new Map<string, PendingInfinitePayOrder>();
+
+function normalizeInfinitePayHandle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^\$+/, '');
+}
+
+function isValidInfinitePayHandle(handle: string): boolean {
+  return /^[a-zA-Z0-9._-]{2,80}$/.test(handle);
+}
+
+function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{3,100}$/.test(value.trim());
+}
+
+function formatE164BrazilPhone(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 13) return undefined;
+  if (digits.startsWith('55') && digits.length >= 12) {
+    return `+${digits}`;
+  }
+  return `+55${digits}`;
+}
+
+function getSafeRequestOrigin(req: Request): string {
+  const rawProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+      : req.protocol;
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+  const rawHost =
+    (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : req.get('host')?.trim()) || 'localhost:3000';
+  const safeHost = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : 'localhost:3000';
+  return `${proto}://${safeHost}`;
+}
+
+interface ResolvedInfinitePayCredentials {
+  enabled: boolean;
+  handle: string;
+  apiKey: string;
+  source: 'env' | 'supabase' | 'client' | 'none';
+}
+
+async function resolveInfinitePayCredentials(
+  supabaseAdmin: SupabaseClient | null,
+  fallback?: { enabled?: boolean; handle?: string; apiKey?: string },
+): Promise<ResolvedInfinitePayCredentials> {
+  const envHandle = normalizeInfinitePayHandle(process.env.INFINITEPAY_HANDLE);
+  const envApiKey = (process.env.INFINITEPAY_API_KEY || '').trim();
+
+  if (envHandle || envApiKey) {
+    return {
+      enabled: true,
+      handle: envHandle,
+      apiKey: envApiKey,
+      source: 'env',
+    };
+  }
+
+  if (supabaseAdmin) {
+    try {
+      const { data } = await supabaseAdmin
+        .from('settings')
+        .select(
+          'payment_gateways_config, infinitepay_handle, infinitepay_api_key, enable_infinitepay',
+        )
+        .limit(1)
+        .maybeSingle();
+
+      if (data) {
+        const ipCfg = (
+          data.payment_gateways_config as
+            | {
+                infinitepay?: {
+                  enabled?: boolean;
+                  infinite_tap_handle?: string;
+                  api_key?: string;
+                };
+              }
+            | null
+        )?.infinitepay;
+
+        const handle = normalizeInfinitePayHandle(
+          ipCfg?.infinite_tap_handle || data.infinitepay_handle || '',
+        );
+        const apiKey = String(
+          ipCfg?.api_key || data.infinitepay_api_key || '',
+        ).trim();
+        const enabled = Boolean(ipCfg?.enabled ?? data.enable_infinitepay);
+
+        if (handle || apiKey || enabled) {
+          return {
+            enabled,
+            handle,
+            apiKey,
+            source: 'supabase',
+          };
+        }
+      }
+    } catch {
+      // ignore settings lookup failure and check fallback
+    }
+  }
+
+  const fbHandle = normalizeInfinitePayHandle(fallback?.handle);
+  const fbApiKey = typeof fallback?.apiKey === 'string' ? fallback.apiKey.trim() : '';
+  const fbEnabled = Boolean(fallback?.enabled);
+
+  if (fbHandle || fbApiKey) {
+    return {
+      enabled: fbEnabled,
+      handle: fbHandle,
+      apiKey: fbApiKey,
+      source: 'client',
+    };
+  }
+
+  return {
+    enabled: false,
+    handle: '',
+    apiKey: '',
+    source: 'none',
+  };
+}
+
+function resolveModeFromOrderNsu(orderNsu: string): 'deposit' | 'full' {
+  const cached = pendingInfinitePayOrders.get(orderNsu);
+  if (cached) return cached.mode;
+  return orderNsu.includes('_full_') ? 'full' : 'deposit';
+}
+
+function resolveRentalIdFromOrderNsu(orderNsu: string): string | null {
+  const cached = pendingInfinitePayOrders.get(orderNsu);
+  return cached?.rentalId ?? null;
+}
+
+async function fetchInfinitePay(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  creds: ResolvedInfinitePayCredentials,
+  timeoutMs = 10000,
+): Promise<globalThis.Response> {
+  const cleanPayload: Record<string, unknown> = {
+    ...payload,
+    ...(creds.handle ? { handle: creds.handle } : {}),
+  };
+
+  const hasNonPlaceholderKey =
+    Boolean(creds.apiKey) && !/^inf_live_0+$/.test(creds.apiKey);
+
+  if (hasNonPlaceholderKey) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Api-Key': creds.apiKey,
+      },
+      body: JSON.stringify(cleanPayload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if ((res.status === 401 || res.status === 403) && creds.handle) {
+      return fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(cleanPayload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
+
+    return res;
+  }
+
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(cleanPayload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -528,6 +726,556 @@ async function startServer() {
         error:
           err instanceof Error ? err.message : 'Erro interno ao atualizar usuário.',
       });
+    }
+  });
+
+  /* --------------------------------------------------------------------------
+   * INFINITEPAY CHECKOUT LINKS API (POST https://api.checkout.infinitepay.io/links)
+   * -------------------------------------------------------------------------- */
+  app.get('/api/payments/infinitepay/status', async (req: Request, res: Response) => {
+    const supabaseAdmin = createSupabaseAdmin();
+    const creds = await resolveInfinitePayCredentials(supabaseAdmin);
+    const origin = getSafeRequestOrigin(req);
+
+    return res.status(200).json({
+      configured: Boolean(creds.handle || creds.apiKey),
+      enabled: creds.enabled,
+      hasHandle: Boolean(creds.handle),
+      hasApiKey: Boolean(creds.apiKey),
+      handlePreview: creds.handle ? `$${creds.handle}` : null,
+      source: creds.source,
+      endpoint: INFINITEPAY_LINKS_URL,
+      webhookUrl: `${origin}/api/payments/infinitepay/webhook`,
+    });
+  });
+
+  app.post('/api/payments/infinitepay/test', async (req: Request, res: Response) => {
+    const supabaseAdmin = createSupabaseAdmin();
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const creds = await resolveInfinitePayCredentials(supabaseAdmin, {
+      enabled: true,
+      handle: typeof body.handle === 'string' ? body.handle : undefined,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+    });
+
+    if (!creds.handle && !creds.apiKey) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'Informe a InfiniteTag (handle) ou a API Key da InfinitePay (ou configure INFINITEPAY_HANDLE / INFINITEPAY_API_KEY no servidor).',
+      });
+    }
+
+    if (creds.handle && !isValidInfinitePayHandle(creds.handle)) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'InfiniteTag inválida. Use apenas letras, números, ponto, hífen ou sublinhado (ex: $locabrink-festas).',
+      });
+    }
+
+    try {
+      const response = await fetchInfinitePay(
+        INFINITEPAY_CHECK_URL,
+        {
+          order_nsu: 'locabrink_healthcheck',
+          transaction_nsu: '00000000-0000-0000-0000-000000000000',
+          slug: 'healthcheck',
+        },
+        creds,
+        8000,
+      );
+
+      if (response.status === 401 || response.status === 403) {
+        return res.status(400).json({
+          ok: false,
+          status: response.status,
+          error:
+            'A API InfinitePay recusou a autenticação (verifique a API Key ou a InfiniteTag).',
+        });
+      }
+
+      if (response.status >= 500) {
+        return res.status(502).json({
+          ok: false,
+          status: response.status,
+          error: `Serviço InfinitePay indisponível no momento (HTTP ${response.status}).`,
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        status: response.status,
+        handlePreview: creds.handle ? `$${creds.handle}` : null,
+        hasApiKey: Boolean(creds.apiKey),
+        message:
+          'Conexão com a API InfinitePay (api.checkout.infinitepay.io) validada com sucesso.',
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? `Falha de rede ao conectar à InfinitePay: ${err.message}`
+            : 'Falha ao testar conexão com a InfinitePay.',
+      });
+    }
+  });
+
+  app.post('/api/payments/infinitepay/create-link', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawRentalId = typeof body.rentalId === 'string' ? body.rentalId.trim() : '';
+    const mode = body.mode === 'full' ? 'full' : 'deposit';
+
+    if (!isSafeId(rawRentalId)) {
+      return res.status(400).json({ error: 'ID da locação inválido.' });
+    }
+
+    const supabaseAdmin = createSupabaseAdmin();
+    const creds = await resolveInfinitePayCredentials(
+      supabaseAdmin,
+      supabaseAdmin
+        ? undefined
+        : {
+            enabled: body.enabled === true,
+            handle: typeof body.handle === 'string' ? body.handle : undefined,
+            apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+          },
+    );
+
+    if (!creds.enabled && creds.source === 'supabase') {
+      return res.status(400).json({
+        error:
+          'A integração InfinitePay está desativada (Standby). Ative-a em Financeiro → Integradores de Pagamento.',
+      });
+    }
+
+    if (!creds.handle && !creds.apiKey) {
+      return res.status(400).json({
+        error:
+          'Configure a InfiniteTag (handle) ou API Key da InfinitePay em Financeiro → Integradores de Pagamento ou no .env do servidor.',
+      });
+    }
+
+    if (creds.handle && !isValidInfinitePayHandle(creds.handle)) {
+      return res.status(400).json({
+        error: 'InfiniteTag (handle) configurada possui formato inválido.',
+      });
+    }
+
+    let amountCents = 0;
+    let itemDescription = `Locação LocaBrink #${rawRentalId.slice(0, 8)}`;
+    let customerInfo: { name?: string; email?: string; phone_number?: string } | undefined;
+
+    if (supabaseAdmin) {
+      const { data: rentalRow, error: rentalError } = await supabaseAdmin
+        .from('rentals')
+        .select('id, customer_id, toy_ids, total_price, down_payment, status')
+        .eq('id', rawRentalId)
+        .maybeSingle();
+
+      if (rentalError) {
+        return res.status(400).json({ error: rentalError.message });
+      }
+      if (!rentalRow) {
+        return res.status(404).json({ error: 'Locação não encontrada no banco de dados.' });
+      }
+      if (rentalRow.status === 'cancelled') {
+        return res.status(400).json({ error: 'Não é possível gerar cobrança para locação cancelada.' });
+      }
+
+      const totalPrice = Number(rentalRow.total_price ?? 0);
+      const downPayment = Number(rentalRow.down_payment ?? 0);
+      if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
+        return res.status(400).json({ error: 'Valor da locação inválido.' });
+      }
+
+      const targetAmount =
+        mode === 'deposit'
+          ? downPayment > 0 && downPayment < totalPrice
+            ? downPayment
+            : totalPrice * 0.5
+          : totalPrice;
+
+      amountCents = Math.round(targetAmount * 100);
+
+      const toyIds = Array.isArray(rentalRow.toy_ids)
+        ? rentalRow.toy_ids.filter((id): id is string => typeof id === 'string')
+        : [];
+
+      const [customerRes, toysRes] = await Promise.all([
+        supabaseAdmin
+          .from('customers')
+          .select('full_name, email, phone')
+          .eq('id', rentalRow.customer_id)
+          .maybeSingle(),
+        toyIds.length > 0
+          ? supabaseAdmin.from('toys').select('name').in('id', toyIds)
+          : Promise.resolve({ data: [] as Array<{ name: string }> }),
+      ]);
+
+      const toyNames = (toysRes.data ?? [])
+        .map((t) => String(t.name || '').trim())
+        .filter(Boolean);
+      const modeLabel = mode === 'deposit' ? 'Sinal 50%' : 'Quitação Integral';
+      const baseSummary =
+        toyNames.length > 0
+          ? toyNames.slice(0, 3).join(', ') +
+            (toyNames.length > 3 ? ` (+${toyNames.length - 3})` : '')
+          : `Reserva #${rawRentalId.slice(0, 8)}`;
+      itemDescription = `${modeLabel} - ${baseSummary}`.slice(0, 120);
+
+      if (customerRes.data) {
+        const name = String(customerRes.data.full_name || '').trim().slice(0, 100);
+        const email =
+          typeof customerRes.data.email === 'string' &&
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerRes.data.email.trim())
+            ? customerRes.data.email.trim()
+            : undefined;
+        const phoneNumber = formatE164BrazilPhone(customerRes.data.phone);
+        if (name || email || phoneNumber) {
+          customerInfo = {
+            ...(name ? { name } : {}),
+            ...(email ? { email } : {}),
+            ...(phoneNumber ? { phone_number: phoneNumber } : {}),
+          };
+        }
+      }
+    } else {
+      const totalPrice = Number(body.totalPrice ?? 0);
+      if (!Number.isFinite(totalPrice) || totalPrice <= 0 || totalPrice > 1000000) {
+        return res.status(400).json({ error: 'Valor da locação inválido.' });
+      }
+      const downPayment = Number(body.downPayment ?? 0);
+      const targetAmount =
+        mode === 'deposit'
+          ? downPayment > 0 && downPayment < totalPrice
+            ? downPayment
+            : totalPrice * 0.5
+          : totalPrice;
+      amountCents = Math.round(targetAmount * 100);
+
+      if (typeof body.description === 'string' && body.description.trim()) {
+        itemDescription = body.description.trim().slice(0, 120);
+      }
+
+      const rawCust = body.customer as Record<string, unknown> | undefined;
+      if (rawCust && typeof rawCust === 'object') {
+        const name = typeof rawCust.name === 'string' ? rawCust.name.trim().slice(0, 100) : '';
+        const email =
+          typeof rawCust.email === 'string' &&
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawCust.email.trim())
+            ? rawCust.email.trim()
+            : undefined;
+        const phoneNumber = formatE164BrazilPhone(rawCust.phone);
+        if (name || email || phoneNumber) {
+          customerInfo = {
+            ...(name ? { name } : {}),
+            ...(email ? { email } : {}),
+            ...(phoneNumber ? { phone_number: phoneNumber } : {}),
+          };
+        }
+      }
+    }
+
+    if (amountCents < 100) {
+      return res.status(400).json({
+        error: 'O valor mínimo para emissão de link InfinitePay é R$ 1,00.',
+      });
+    }
+
+    const origin = getSafeRequestOrigin(req);
+    const shortRental = rawRentalId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || 'rental';
+    const orderNsu = `lb_${shortRental}_${mode === 'full' ? 'full' : 'dep'}_${Date.now().toString(36)}`;
+    const redirectUrl = `${origin}/sign/${encodeURIComponent(rawRentalId)}?gateway=infinitepay&mode=${mode}`;
+    const webhookUrl = `${origin}/api/payments/infinitepay/webhook`;
+
+    const infinitePayPayload: Record<string, unknown> = {
+      ...(creds.handle ? { handle: creds.handle } : {}),
+      order_nsu: orderNsu,
+      redirect_url: redirectUrl,
+      webhook_url: webhookUrl,
+      items: [
+        {
+          quantity: 1,
+          price: amountCents,
+          description: itemDescription,
+        },
+      ],
+      ...(customerInfo ? { customer: customerInfo } : {}),
+    };
+
+    try {
+      const apiRes = await fetchInfinitePay(
+        INFINITEPAY_LINKS_URL,
+        infinitePayPayload,
+        creds,
+        12000,
+      );
+
+      const responseData = (await apiRes.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+
+      if (!apiRes.ok) {
+        const apiErrorMessage =
+          (typeof responseData.message === 'string' && responseData.message) ||
+          (typeof responseData.error === 'string' && responseData.error) ||
+          `InfinitePay retornou erro HTTP ${apiRes.status}.`;
+        return res.status(apiRes.status >= 400 && apiRes.status < 500 ? 400 : 502).json({
+          error: apiErrorMessage,
+        });
+      }
+
+      const rawUrl =
+        (typeof responseData.url === 'string' && responseData.url) ||
+        (typeof responseData.link === 'string' && responseData.link) ||
+        (typeof responseData.checkout_url === 'string' && responseData.checkout_url) ||
+        '';
+
+      let safeUrl = '';
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === 'https:') {
+          safeUrl = parsed.toString();
+        }
+      } catch {
+        safeUrl = '';
+      }
+
+      if (!safeUrl) {
+        return res.status(502).json({
+          error: 'A API InfinitePay não retornou uma URL HTTPS válida de checkout.',
+        });
+      }
+
+      pendingInfinitePayOrders.set(orderNsu, {
+        rentalId: rawRentalId,
+        mode,
+        amountCents,
+        createdAt: Date.now(),
+      });
+
+      if (supabaseAdmin) {
+        await supabaseAdmin
+          .from('rentals')
+          .update({
+            payment_link_url: safeUrl,
+            payment_gateway_id: orderNsu,
+            payment_provider: 'infinitepay',
+          })
+          .eq('id', rawRentalId);
+      }
+
+      return res.status(200).json({
+        url: safeUrl,
+        orderNsu,
+        amountCents,
+        mode,
+        provider: 'infinitepay',
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error:
+          err instanceof Error
+            ? `Erro ao comunicar com a API InfinitePay: ${err.message}`
+            : 'Falha ao gerar link de pagamento na InfinitePay.',
+      });
+    }
+  });
+
+  app.post('/api/payments/infinitepay/verify', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawRentalId = typeof body.rentalId === 'string' ? body.rentalId.trim() : '';
+    const orderNsu = typeof body.orderNsu === 'string' ? body.orderNsu.trim() : '';
+    const transactionNsu =
+      typeof body.transactionNsu === 'string' ? body.transactionNsu.trim() : '';
+    const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
+
+    if (!isSafeId(rawRentalId) || !orderNsu || !transactionNsu || !slug) {
+      return res.status(400).json({
+        paid: false,
+        error: 'Parâmetros de verificação InfinitePay incompletos.',
+      });
+    }
+
+    const supabaseAdmin = createSupabaseAdmin();
+    const creds = await resolveInfinitePayCredentials(
+      supabaseAdmin,
+      supabaseAdmin
+        ? undefined
+        : {
+            enabled: true,
+            handle: typeof body.handle === 'string' ? body.handle : undefined,
+            apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+          },
+    );
+
+    if (!creds.handle && !creds.apiKey) {
+      return res.status(400).json({
+        paid: false,
+        error: 'Credenciais InfinitePay não configuradas para verificação.',
+      });
+    }
+
+    try {
+      const apiRes = await fetchInfinitePay(
+        INFINITEPAY_CHECK_URL,
+        {
+          order_nsu: orderNsu,
+          transaction_nsu: transactionNsu,
+          slug,
+        },
+        creds,
+        10000,
+      );
+
+      const checkData = (await apiRes.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+
+      if (!apiRes.ok) {
+        return res.status(400).json({
+          paid: false,
+          error:
+            (typeof checkData.message === 'string' && checkData.message) ||
+            'Não foi possível confirmar o pagamento junto à InfinitePay.',
+        });
+      }
+
+      const isPaid = Boolean(checkData.paid);
+      const mode = resolveModeFromOrderNsu(orderNsu);
+      const nextPaymentStatus = mode === 'full' ? 'paid' : 'partial';
+
+      if (isPaid && supabaseAdmin) {
+        await supabaseAdmin
+          .from('rentals')
+          .update({
+            payment_status: nextPaymentStatus,
+            status: 'confirmed',
+            payment_provider: 'infinitepay',
+            payment_gateway_id: orderNsu,
+          })
+          .eq('id', rawRentalId);
+
+        await supabaseAdmin.from('notifications').insert({
+          type: 'pix_paid',
+          title:
+            mode === 'full'
+              ? 'Pagamento Integral InfinitePay Confirmado'
+              : 'Sinal InfinitePay Confirmado',
+          message: `Pagamento confirmado via InfinitePay para a reserva #${rawRentalId.slice(0, 8)}.`,
+          link: `/admin/rentals/${rawRentalId}/edit`,
+          rental_id: rawRentalId,
+          read: false,
+        });
+      }
+
+      return res.status(200).json({
+        paid: isPaid,
+        mode,
+        paymentStatus: isPaid ? nextPaymentStatus : null,
+        amount: checkData.amount ?? null,
+        paidAmount: checkData.paid_amount ?? null,
+        captureMethod: checkData.capture_method ?? null,
+        installments: checkData.installments ?? null,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        paid: false,
+        error:
+          err instanceof Error
+            ? `Erro ao verificar pagamento na InfinitePay: ${err.message}`
+            : 'Erro ao consultar status na InfinitePay.',
+      });
+    }
+  });
+
+  app.post('/api/payments/infinitepay/webhook', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const orderNsu = typeof body.order_nsu === 'string' ? body.order_nsu.trim() : '';
+    const transactionNsu =
+      typeof body.transaction_nsu === 'string' ? body.transaction_nsu.trim() : '';
+    const slug =
+      (typeof body.invoice_slug === 'string' && body.invoice_slug.trim()) ||
+      (typeof body.slug === 'string' && body.slug.trim()) ||
+      '';
+
+    if (!orderNsu || !transactionNsu || !slug) {
+      return res.status(200).json({ received: true, verified: false });
+    }
+
+    const supabaseAdmin = createSupabaseAdmin();
+    const creds = await resolveInfinitePayCredentials(supabaseAdmin);
+
+    if (!creds.handle && !creds.apiKey) {
+      return res.status(200).json({ received: true, verified: false });
+    }
+
+    try {
+      const checkRes = await fetchInfinitePay(
+        INFINITEPAY_CHECK_URL,
+        {
+          order_nsu: orderNsu,
+          transaction_nsu: transactionNsu,
+          slug,
+        },
+        creds,
+        8000,
+      );
+
+      const checkData = (await checkRes.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+
+      if (checkRes.ok && Boolean(checkData.paid)) {
+        const mode = resolveModeFromOrderNsu(orderNsu);
+        const nextPaymentStatus = mode === 'full' ? 'paid' : 'partial';
+        let rentalId = resolveRentalIdFromOrderNsu(orderNsu);
+
+        if (!rentalId && supabaseAdmin) {
+          const { data: rentalMatch } = await supabaseAdmin
+            .from('rentals')
+            .select('id')
+            .eq('payment_gateway_id', orderNsu)
+            .maybeSingle();
+          if (rentalMatch?.id) {
+            rentalId = String(rentalMatch.id);
+          }
+        }
+
+        if (rentalId && supabaseAdmin) {
+          await supabaseAdmin
+            .from('rentals')
+            .update({
+              payment_status: nextPaymentStatus,
+              status: 'confirmed',
+              payment_provider: 'infinitepay',
+            })
+            .eq('id', rentalId);
+
+          await supabaseAdmin.from('notifications').insert({
+            type: 'pix_paid',
+            title:
+              mode === 'full'
+                ? 'Pagamento Integral InfinitePay (Webhook)'
+                : 'Sinal InfinitePay Confirmado (Webhook)',
+            message: `Webhook InfinitePay confirmou pagamento da reserva #${rentalId.slice(0, 8)}.`,
+            link: `/admin/rentals/${rentalId}/edit`,
+            rental_id: rentalId,
+            read: false,
+          });
+        }
+
+        return res.status(200).json({ received: true, verified: true, paid: true });
+      }
+
+      return res.status(200).json({ received: true, verified: false });
+    } catch {
+      return res.status(200).json({ received: true, verified: false });
     }
   });
 

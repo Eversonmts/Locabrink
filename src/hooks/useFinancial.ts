@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { INITIAL_RENTALS, INITIAL_SETTINGS } from '../data/stage1Data';
+import {
+  createInfinitePayLink,
+  verifyInfinitePayPayment,
+  type CreateInfinitePayLinkResult,
+  type VerifyInfinitePayResult,
+} from '../lib/infinitepay';
 import { preloadBrandPdfImages } from '../lib/pdfGenerator';
 import {
   ensureSupabaseClient,
@@ -7,11 +13,13 @@ import {
   uploadSignatureToStorage,
 } from '../lib/supabase';
 import type {
+  Customer,
   PaymentGatewaysConfig,
   PaymentStatus,
   Rental,
   RentalStatus,
   Settings,
+  Toy,
 } from '../types/database';
 
 function generateLocalId(): string {
@@ -29,12 +37,25 @@ function loadCachedSettings(): Settings {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return INITIAL_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
+    const mergedGateways = {
+      ...INITIAL_SETTINGS.payment_gateways_config,
+      ...(parsed.payment_gateways_config ?? {}),
+    };
+    const rawPixKey = mergedGateways.pix?.key_label?.trim();
+    const resolvedPixKey =
+      !rawPixKey || rawPixKey === 'financeiro@locabrink.com.br'
+        ? '41996284825'
+        : rawPixKey;
     return {
       ...INITIAL_SETTINGS,
       ...parsed,
       payment_gateways_config: {
-        ...INITIAL_SETTINGS.payment_gateways_config,
-        ...(parsed.payment_gateways_config ?? {}),
+        ...mergedGateways,
+        pix: {
+          ...INITIAL_SETTINGS.payment_gateways_config.pix,
+          ...(mergedGateways.pix ?? {}),
+          key_label: resolvedPixKey,
+        },
       },
     };
   } catch {
@@ -96,6 +117,11 @@ export function useFinancialData() {
           remote.responsible_signature_url ?? remote.signature_url ?? null;
         const mergedInstagram =
           remote.instagram_url ?? remote.instagram_handle ?? null;
+        const remoteGateways = {
+          ...INITIAL_SETTINGS.payment_gateways_config,
+          ...(remote.payment_gateways_config ?? {}),
+        };
+        const remotePixKey = remoteGateways.pix?.key_label?.trim();
         const merged: Settings = {
           ...INITIAL_SETTINGS,
           ...remote,
@@ -105,8 +131,15 @@ export function useFinancialData() {
           instagram_handle: remote.instagram_handle ?? mergedInstagram,
           primary_color: remote.primary_color || INITIAL_SETTINGS.primary_color,
           payment_gateways_config: {
-            ...INITIAL_SETTINGS.payment_gateways_config,
-            ...(remote.payment_gateways_config ?? {}),
+            ...remoteGateways,
+            pix: {
+              ...INITIAL_SETTINGS.payment_gateways_config.pix,
+              ...(remoteGateways.pix ?? {}),
+              key_label:
+                !remotePixKey || remotePixKey === 'financeiro@locabrink.com.br'
+                  ? '41996284825'
+                  : remotePixKey,
+            },
           },
         };
         setSettings(merged);
@@ -312,29 +345,39 @@ export function useFinancialData() {
       setIsSavingGateways(true);
       setError(null);
       try {
+        const ipCfg = updated.payment_gateways_config?.infinitepay;
+        const normalizedUpdated: Settings = {
+          ...updated,
+          infinitepay_handle: ipCfg?.infinite_tap_handle ?? updated.infinitepay_handle ?? null,
+          infinitepay_api_key: ipCfg?.api_key ?? updated.infinitepay_api_key ?? null,
+          enable_infinitepay: ipCfg?.enabled ?? updated.enable_infinitepay ?? false,
+        };
         const supabase = getSupabaseClient();
         if (supabase) {
           const { error: updateError } = await supabase
             .from('settings')
             .update({
-              company_name: updated.company_name,
-              domain: updated.domain,
-              whatsapp_number: updated.whatsapp_number,
-              logo_url: updated.logo_url,
-              signature_url: updated.responsible_signature_url,
-              responsible_signature_url: updated.responsible_signature_url,
-              primary_color: updated.primary_color,
-              instagram_handle: updated.instagram_url,
-              instagram_url: updated.instagram_url,
-              default_contract_clause: updated.default_contract_clause,
-              payment_gateways_config: updated.payment_gateways_config,
+              company_name: normalizedUpdated.company_name,
+              domain: normalizedUpdated.domain,
+              whatsapp_number: normalizedUpdated.whatsapp_number,
+              logo_url: normalizedUpdated.logo_url,
+              signature_url: normalizedUpdated.responsible_signature_url,
+              responsible_signature_url: normalizedUpdated.responsible_signature_url,
+              primary_color: normalizedUpdated.primary_color,
+              instagram_handle: normalizedUpdated.instagram_url,
+              instagram_url: normalizedUpdated.instagram_url,
+              default_contract_clause: normalizedUpdated.default_contract_clause,
+              payment_gateways_config: normalizedUpdated.payment_gateways_config,
+              infinitepay_handle: normalizedUpdated.infinitepay_handle,
+              infinitepay_api_key: normalizedUpdated.infinitepay_api_key,
+              enable_infinitepay: normalizedUpdated.enable_infinitepay,
             })
-            .eq('id', updated.id);
+            .eq('id', normalizedUpdated.id);
 
           if (updateError) throw updateError;
         }
-        setSettings(updated);
-        persistCachedSettings(updated);
+        setSettings(normalizedUpdated);
+        persistCachedSettings(normalizedUpdated);
       } catch (err) {
         setError(
           err instanceof Error
@@ -360,6 +403,100 @@ export function useFinancialData() {
     [settings, saveSettings],
   );
 
+  const generateInfinitePayLink = useCallback(
+    async (params: {
+      rental: Rental;
+      customer?: Customer | null;
+      toys?: Toy[];
+      mode: 'deposit' | 'full';
+    }): Promise<CreateInfinitePayLinkResult> => {
+      const ipCfg = settings.payment_gateways_config?.infinitepay;
+      const toyNames = (params.toys ?? [])
+        .map((t) => t.name.trim())
+        .filter(Boolean);
+      const modeLabel = params.mode === 'deposit' ? 'Sinal 50%' : 'Quitação Integral';
+      const summary =
+        toyNames.length > 0
+          ? toyNames.slice(0, 3).join(', ')
+          : `Reserva #${params.rental.id.slice(0, 8)}`;
+
+      const result = await createInfinitePayLink({
+        rentalId: params.rental.id,
+        mode: params.mode,
+        totalPrice: params.rental.total_price,
+        downPayment: params.rental.down_payment,
+        description: `${modeLabel} - ${summary}`,
+        customer: params.customer
+          ? {
+              name: params.customer.full_name,
+              email: params.customer.email,
+              phone: params.customer.phone,
+            }
+          : undefined,
+        enabled: ipCfg?.enabled ?? settings.enable_infinitepay ?? false,
+        handle: ipCfg?.infinite_tap_handle || settings.infinitepay_handle || undefined,
+        apiKey: ipCfg?.api_key || settings.infinitepay_api_key || undefined,
+      });
+
+      setRentals((prev) =>
+        prev.map((r) =>
+          r.id === params.rental.id
+            ? {
+                ...r,
+                payment_link_url: result.url,
+                payment_gateway_id: result.orderNsu,
+                payment_provider: 'infinitepay',
+              }
+            : r,
+        ),
+      );
+
+      return result;
+    },
+    [settings],
+  );
+
+  const verifyInfinitePayReturn = useCallback(
+    async (params: {
+      rentalId: string;
+      orderNsu: string;
+      transactionNsu: string;
+      slug: string;
+    }): Promise<VerifyInfinitePayResult> => {
+      const ipCfg = settings.payment_gateways_config?.infinitepay;
+      const result = await verifyInfinitePayPayment({
+        rentalId: params.rentalId,
+        orderNsu: params.orderNsu,
+        transactionNsu: params.transactionNsu,
+        slug: params.slug,
+        handle: ipCfg?.infinite_tap_handle || settings.infinitepay_handle || undefined,
+        apiKey: ipCfg?.api_key || settings.infinitepay_api_key || undefined,
+      });
+
+      if (result.paid && result.paymentStatus) {
+        const nextPayStatus = result.paymentStatus;
+        setRentals((prev) =>
+          prev.map((r) =>
+            r.id === params.rentalId
+              ? {
+                  ...r,
+                  payment_status: nextPayStatus,
+                  status: r.status === 'pending' || r.status === 'pendente_analise'
+                    ? 'confirmed'
+                    : r.status,
+                  payment_provider: 'infinitepay',
+                  payment_gateway_id: params.orderNsu,
+                }
+              : r,
+          ),
+        );
+      }
+
+      return result;
+    },
+    [settings],
+  );
+
   return {
     rentals,
     settings,
@@ -374,6 +511,8 @@ export function useFinancialData() {
     confirmRentalPixPayment,
     saveSettings,
     savePaymentGateways,
+    generateInfinitePayLink,
+    verifyInfinitePayReturn,
     clearError: () => setError(null),
   };
 }

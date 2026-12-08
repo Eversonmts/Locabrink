@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS public.settings (
   default_contract_clause text NOT NULL DEFAULT
     'O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos infláveis durante todo o período da locação, respeitando a capacidade máxima de peso, idade recomendada e supervisão contínua de um adulto responsável.',
   payment_gateways_config jsonb NOT NULL DEFAULT '{
-    "pix": { "enabled": true, "discount_percent": 5 },
+    "pix": { "enabled": true, "discount_percent": 5, "key_label": "41996284825" },
     "credit_card": { "enabled": true, "max_installments": 6 },
     "boleto": { "enabled": false },
     "mercadopago": { "enabled": false, "sandbox": true, "public_key": "", "access_token": "" },

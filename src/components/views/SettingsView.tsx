@@ -406,34 +406,64 @@ export function SettingsView({
             </h2>
 
             <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-4">
-                <input
-                  type="checkbox"
-                  checked={formState.payment_gateways_config.pix.enabled}
-                  onChange={(e) =>
-                    setFormState({
-                      ...formState,
-                      payment_gateways_config: {
-                        ...formState.payment_gateways_config,
-                        pix: {
-                          ...formState.payment_gateways_config.pix,
-                          enabled: e.target.checked,
+              <div className="rounded-lg border border-slate-200 p-4 space-y-3">
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={formState.payment_gateways_config.pix.enabled}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        payment_gateways_config: {
+                          ...formState.payment_gateways_config,
+                          pix: {
+                            ...formState.payment_gateways_config.pix,
+                            enabled: e.target.checked,
+                          },
                         },
-                      },
-                    })
-                  }
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
-                />
-                <div className="text-sm">
-                  <span className="font-semibold text-slate-900">
-                    PIX Instantâneo
-                  </span>
-                  <p className="text-xs text-slate-500">
-                    Desconto automático de{' '}
-                    {formState.payment_gateways_config.pix.discount_percent}%
-                  </p>
+                      })
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
+                  />
+                  <div className="text-sm">
+                    <span className="font-semibold text-slate-900">
+                      PIX Instantâneo
+                    </span>
+                    <p className="text-xs text-slate-500">
+                      Desconto automático de{' '}
+                      {formState.payment_gateways_config.pix.discount_percent}%
+                    </p>
+                  </div>
+                </label>
+
+                <div>
+                  <label
+                    htmlFor="settings-pix-key"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Chave Pix Recebedora
+                  </label>
+                  <input
+                    id="settings-pix-key"
+                    type="text"
+                    value={formState.payment_gateways_config.pix.key_label ?? ''}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        payment_gateways_config: {
+                          ...formState.payment_gateways_config,
+                          pix: {
+                            ...formState.payment_gateways_config.pix,
+                            key_label: e.target.value,
+                          },
+                        },
+                      })
+                    }
+                    placeholder="41996284825"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
                 </div>
-              </label>
+              </div>
 
               <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-4">
                 <input

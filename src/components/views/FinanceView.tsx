@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
+  ExternalLink,
   Eye,
   EyeOff,
+  Link2,
   Save,
   Search,
   ShieldCheck,
   Smartphone,
+  Wifi,
 } from 'lucide-react';
 import {
   formatBRL,
@@ -15,6 +20,12 @@ import {
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
 } from '../../lib/formatters';
+import {
+  getInfinitePayStatus,
+  isSafeHttpsUrl,
+  testInfinitePayConnection,
+  type InfinitePayServerStatus,
+} from '../../lib/infinitepay';
 import type {
   Customer,
   PaymentGatewaysConfig,
@@ -31,6 +42,10 @@ interface FinanceViewProps {
   isSavingGateways?: boolean;
   onUpdatePaymentStatus: (rentalId: string, status: PaymentStatus) => void;
   onSaveGatewaysConfig: (config: PaymentGatewaysConfig) => Promise<void>;
+  onGenerateInfinitePayLink?: (
+    rentalId: string,
+    mode: 'deposit' | 'full',
+  ) => Promise<string>;
 }
 
 type FinanceTab = 'ledger' | 'integrations';
@@ -44,6 +59,7 @@ export function FinanceView({
   isSavingGateways = false,
   onUpdatePaymentStatus,
   onSaveGatewaysConfig,
+  onGenerateInfinitePayLink,
 }: FinanceViewProps) {
   const [activeTab, setActiveTab] = useState<FinanceTab>('ledger');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
@@ -75,6 +91,20 @@ export function FinanceView({
   );
   const [showIpKey, setShowIpKey] = useState(false);
 
+  const [ipStatus, setIpStatus] = useState<InfinitePayServerStatus | null>(null);
+  const [isTestingIp, setIsTestingIp] = useState(false);
+  const [ipTestResult, setIpTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [generatingLinkId, setGeneratingLinkId] = useState<string | null>(null);
+  const [copiedRentalLinkId, setCopiedRentalLinkId] = useState<string | null>(
+    null,
+  );
+  const [ledgerNotice, setLedgerNotice] = useState<string | null>(null);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
+
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -87,6 +117,18 @@ export function FinanceView({
     setIpTapHandle(gatewaysConfig.infinitepay?.infinite_tap_handle ?? '');
     setIpApiKey(gatewaysConfig.infinitepay?.api_key ?? '');
   }, [gatewaysConfig]);
+
+  useEffect(() => {
+    let active = true;
+    void getInfinitePayStatus().then((status) => {
+      if (active && status) {
+        setIpStatus(status);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const customerMap = useMemo(
     () => new Map(customers.map((c) => [c.id, c])),
@@ -154,6 +196,8 @@ export function FinanceView({
         },
       });
       setSavedNotice(true);
+      const nextStatus = await getInfinitePayStatus();
+      if (nextStatus) setIpStatus(nextStatus);
       setTimeout(() => setSavedNotice(false), 3000);
     } catch (err) {
       setSaveError(
@@ -163,6 +207,72 @@ export function FinanceView({
       );
     }
   };
+
+  const handleTestInfinitePay = async () => {
+    setIsTestingIp(true);
+    setIpTestResult(null);
+    try {
+      const res = await testInfinitePayConnection({
+        handle: ipTapHandle.trim() || undefined,
+        apiKey: ipApiKey.trim() || undefined,
+      });
+      setIpTestResult({
+        ok: res.ok,
+        message:
+          res.message ||
+          res.error ||
+          (res.ok
+            ? 'Conexão InfinitePay validada.'
+            : 'Falha ao validar conexão InfinitePay.'),
+      });
+    } finally {
+      setIsTestingIp(false);
+    }
+  };
+
+  const handleCopyWebhook = async () => {
+    if (!ipStatus?.webhookUrl) return;
+    try {
+      await navigator.clipboard.writeText(ipStatus.webhookUrl);
+      setCopiedWebhook(true);
+      setTimeout(() => setCopiedWebhook(false), 2200);
+    } catch {
+      setCopiedWebhook(false);
+    }
+  };
+
+  const handleCreateLedgerLink = async (
+    rental: Rental,
+    mode: 'deposit' | 'full',
+  ) => {
+    if (!onGenerateInfinitePayLink) return;
+    setLedgerError(null);
+    setLedgerNotice(null);
+    setGeneratingLinkId(rental.id);
+    try {
+      const url = await onGenerateInfinitePayLink(rental.id, mode);
+      try {
+        await navigator.clipboard.writeText(url);
+        setCopiedRentalLinkId(rental.id);
+        setTimeout(() => setCopiedRentalLinkId(null), 2500);
+      } catch {
+        // clipboard optional
+      }
+      setLedgerNotice(
+        `Link InfinitePay (${mode === 'deposit' ? 'Sinal 50%' : 'Integral'}) gerado para #${rental.id.slice(0, 8)}.`,
+      );
+    } catch (err) {
+      setLedgerError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o link de pagamento InfinitePay.',
+      );
+    } finally {
+      setGeneratingLinkId(null);
+    }
+  };
+
+  const canUseInfinitePay = Boolean(ipEnabled || ipStatus?.enabled);
 
   return (
     <div className="space-y-6">
@@ -293,6 +403,21 @@ export function FinanceView({
           </div>
 
           {/* Lista de Lançamentos Vinculados às Locações */}
+          {ledgerError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 px-4 py-3 text-xs font-medium text-[#ef4444]"
+            >
+              {ledgerError}
+            </div>
+          )}
+
+          {ledgerNotice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+              {ledgerNotice}
+            </div>
+          )}
+
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
             <div className="border-b border-slate-200 px-5 py-4">
               <h2 className="font-display text-base font-semibold text-slate-900">
@@ -363,6 +488,68 @@ export function FinanceView({
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
+                              {rental.payment_status !== 'paid' &&
+                                canUseInfinitePay &&
+                                onGenerateInfinitePayLink && (
+                                  <button
+                                    type="button"
+                                    disabled={generatingLinkId === rental.id}
+                                    onClick={() =>
+                                      void handleCreateLedgerLink(
+                                        rental,
+                                        rental.payment_status === 'partial'
+                                          ? 'full'
+                                          : 'deposit',
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#2563eb]/30 bg-[#2563eb]/5 px-2.5 py-1 text-xs font-medium text-[#2563eb] hover:bg-[#2563eb]/10 disabled:opacity-60"
+                                  >
+                                    <Link2 className="h-3.5 w-3.5" />
+                                    <span>
+                                      {generatingLinkId === rental.id
+                                        ? 'Gerando...'
+                                        : 'InfinitePay'}
+                                    </span>
+                                  </button>
+                                )}
+                              {isSafeHttpsUrl(rental.payment_link_url) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(
+                                          rental.payment_link_url!,
+                                        );
+                                        setCopiedRentalLinkId(rental.id);
+                                        setTimeout(
+                                          () => setCopiedRentalLinkId(null),
+                                          2000,
+                                        );
+                                      } catch {
+                                        setCopiedRentalLinkId(null);
+                                      }
+                                    }}
+                                    title="Copiar link de pagamento"
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                  >
+                                    {copiedRentalLinkId === rental.id ? (
+                                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                  <a
+                                    href={rental.payment_link_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Abrir checkout InfinitePay"
+                                    className="inline-flex items-center rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                </>
+                              )}
                               {rental.payment_status === 'unpaid' && (
                                 <button
                                   type="button"
@@ -636,6 +823,69 @@ export function FinanceView({
                       )}
                     </button>
                   </div>
+                </div>
+
+                {ipStatus?.webhookUrl && (
+                  <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-700">
+                        Webhook de Confirmação Automática
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyWebhook()}
+                        className="inline-flex items-center gap-1 font-semibold text-[#2563eb] hover:underline"
+                      >
+                        {copiedWebhook ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            <span className="text-emerald-700">Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Copiar URL</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="mt-1 break-all font-mono text-[11px] text-slate-600">
+                      {ipStatus.webhookUrl}
+                    </p>
+                  </div>
+                )}
+
+                {ipTestResult && (
+                  <div
+                    role={ipTestResult.ok ? 'status' : 'alert'}
+                    className={`rounded-lg border px-3 py-2.5 text-xs font-medium ${
+                      ipTestResult.ok
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-[#ef4444]/30 bg-[#ef4444]/5 text-[#ef4444]'
+                    }`}
+                  >
+                    {ipTestResult.message}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] text-slate-500">
+                    Endpoint:{' '}
+                    <code className="font-mono text-slate-700">
+                      api.checkout.infinitepay.io/links
+                    </code>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isTestingIp}
+                    onClick={() => void handleTestInfinitePay()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    <Wifi className="h-3.5 w-3.5 text-[#2563eb]" />
+                    <span>
+                      {isTestingIp ? 'Testando...' : 'Testar Conexão API'}
+                    </span>
+                  </button>
                 </div>
               </div>
             </section>

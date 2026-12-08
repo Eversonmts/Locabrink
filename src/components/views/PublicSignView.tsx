@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CalendarCheck2,
   Check,
   CheckCircle2,
   Copy,
+  CreditCard,
   Download,
   ExternalLink,
   FileSignature,
@@ -21,6 +22,11 @@ import {
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
 } from '../../lib/formatters';
+import {
+  getInfinitePayStatus,
+  isSafeHttpsUrl,
+  type VerifyInfinitePayResult,
+} from '../../lib/infinitepay';
 import { downloadRentalDocumentPdf } from '../../lib/pdfGenerator';
 import type { Customer, Rental, Settings, Toy } from '../../types/database';
 import { SignatureCanvas } from '../sign/SignatureCanvas';
@@ -41,6 +47,16 @@ interface PublicSignViewProps {
     rentalId: string,
     mode: 'deposit' | 'full',
   ) => Promise<void>;
+  onCreateInfinitePayLink?: (
+    rentalId: string,
+    mode: 'deposit' | 'full',
+  ) => Promise<string>;
+  onVerifyInfinitePayReturn?: (params: {
+    rentalId: string;
+    orderNsu: string;
+    transactionNsu: string;
+    slug: string;
+  }) => Promise<VerifyInfinitePayResult>;
   onOpenClientPortal?: () => void;
   onOpenCatalog?: () => void;
 }
@@ -53,6 +69,8 @@ export function PublicSignView({
   settings,
   onSaveSignature,
   onConfirmPixPayment,
+  onCreateInfinitePayLink,
+  onVerifyInfinitePayReturn,
   onOpenClientPortal,
   onOpenCatalog,
 }: PublicSignViewProps) {
@@ -66,6 +84,12 @@ export function PublicSignView({
   const [copiedPixCode, setCopiedPixCode] = useState(false);
   const [isConfirmingPix, setIsConfirmingPix] = useState(false);
   const [pixError, setPixError] = useState<string | null>(null);
+
+  const [serverInfinitePayEnabled, setServerInfinitePayEnabled] = useState(false);
+  const [generatedIpUrl, setGeneratedIpUrl] = useState<string | null>(null);
+  const [isGeneratingIpLink, setIsGeneratingIpLink] = useState(false);
+  const [isVerifyingReturn, setIsVerifyingReturn] = useState(false);
+  const [ipReturnNotice, setIpReturnNotice] = useState<string | null>(null);
 
   const rental = rentals.find((r) => r.id === rentalId) ?? null;
   const customer = rental
@@ -90,7 +114,7 @@ export function PublicSignView({
     rental?.status !== 'cancelled';
 
   const pixConfig = settings.payment_gateways_config.pix;
-  const pixKey = pixConfig.key_label?.trim() || 'financeiro@locabrink.com.br';
+  const pixKey = pixConfig.key_label?.trim() || '41996284825';
   const pixDiscountPct = pixConfig.discount_percent ?? 0;
 
   const depositAmount = rental ? Number((rental.total_price * 0.5).toFixed(2)) : 0;
@@ -108,6 +132,63 @@ export function PublicSignView({
       referenceId: `LB${rental.id.slice(0, 8)}`,
     });
   }, [rental, pixKey, settings.company_name, selectedPixAmount]);
+
+  useEffect(() => {
+    let active = true;
+    void getInfinitePayStatus().then((status) => {
+      if (active && status?.enabled) {
+        setServerInfinitePayEnabled(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !rental || !onVerifyInfinitePayReturn) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const orderNsu = params.get('order_nsu')?.trim() || '';
+    const transactionNsu = params.get('transaction_nsu')?.trim() || '';
+    const slug =
+      params.get('slug')?.trim() ||
+      params.get('invoice_slug')?.trim() ||
+      '';
+
+    if (!orderNsu || !transactionNsu || !slug) {
+      return;
+    }
+
+    let active = true;
+    setIsVerifyingReturn(true);
+    setPixError(null);
+
+    void onVerifyInfinitePayReturn({
+      rentalId: rental.id,
+      orderNsu,
+      transactionNsu,
+      slug,
+    })
+      .then((res) => {
+        if (!active) return;
+        if (res.paid) {
+          setIpReturnNotice(
+            'Pagamento confirmado com sucesso pela InfinitePay! Sua reserva está garantida.',
+          );
+        } else if (res.error) {
+          setPixError(res.error);
+        }
+      })
+      .finally(() => {
+        if (active) setIsVerifyingReturn(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [rental?.id, onVerifyInfinitePayReturn]);
 
   const handleConfirmSignature = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +223,24 @@ export function PublicSignView({
       );
     } finally {
       setIsConfirmingPix(false);
+    }
+  };
+
+  const handleGenerateInfinitePay = async () => {
+    if (!rental || !onCreateInfinitePayLink) return;
+    setPixError(null);
+    setIsGeneratingIpLink(true);
+    try {
+      const url = await onCreateInfinitePayLink(rental.id, pixMode);
+      setGeneratedIpUrl(url);
+    } catch (err) {
+      setPixError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o link de checkout InfinitePay.',
+      );
+    } finally {
+      setIsGeneratingIpLink(false);
     }
   };
 
@@ -699,6 +798,73 @@ export function PublicSignView({
                 </p>
               </div>
             </div>
+
+            {isVerifyingReturn && (
+              <div className="rounded-lg border border-[#2563eb]/30 bg-[#2563eb]/5 px-4 py-3 text-xs font-medium text-[#2563eb]">
+                Validando confirmação do pagamento junto à InfinitePay...
+              </div>
+            )}
+
+            {ipReturnNotice && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+                {ipReturnNotice}
+              </div>
+            )}
+
+            {(settings.payment_gateways_config.infinitepay?.enabled ||
+              settings.enable_infinitepay ||
+              serverInfinitePayEnabled) &&
+              onCreateInfinitePayLink && (
+                <div className="space-y-3 rounded-xl border border-[#2563eb]/30 bg-[#2563eb]/5 p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-start gap-2.5">
+                      <CreditCard className="mt-0.5 h-5 w-5 shrink-0 text-[#2563eb]" />
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-900">
+                          Checkout Online InfinitePay (Pix ou Cartão até 12x)
+                        </h3>
+                        <p className="mt-0.5 text-[11px] text-slate-600">
+                          Gere o link seguro da InfinitePay para pagar o{' '}
+                          {pixMode === 'deposit' ? 'sinal (50%)' : 'valor integral'} online com confirmação automática.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isGeneratingIpLink}
+                      onClick={() => void handleGenerateInfinitePay()}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#2563eb] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      <span>
+                        {isGeneratingIpLink
+                          ? 'Gerando Checkout...'
+                          : isSafeHttpsUrl(generatedIpUrl || rental.payment_link_url)
+                            ? 'Atualizar Link InfinitePay'
+                            : 'Pagar via InfinitePay'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {isSafeHttpsUrl(generatedIpUrl || rental.payment_link_url) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2563eb]/20 bg-white px-3.5 py-2.5">
+                      <span className="text-xs font-medium text-slate-700">
+                        Link de checkout InfinitePay pronto para pagamento:
+                      </span>
+                      <a
+                        href={(generatedIpUrl || rental.payment_link_url)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                      >
+                        <span>Abrir Checkout InfinitePay</span>
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
 
             {pixError && (
               <div

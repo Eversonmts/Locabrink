@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Download,
   ExternalLink,
   Eye,
@@ -34,6 +35,7 @@ import {
   createRentalDocumentPdfBlobUrl,
   downloadRentalDocumentPdf,
 } from '../../lib/pdfGenerator';
+import { getInfinitePayStatus, isSafeHttpsUrl } from '../../lib/infinitepay';
 import { calculateRentalPricing } from '../../lib/rentalScheduling';
 import { getSupabaseClient } from '../../lib/supabase';
 import type { Customer, Rental, Settings, Toy } from '../../types/database';
@@ -57,6 +59,10 @@ interface ClientContractsPortalViewProps {
     rentalId: string,
     mode: 'deposit' | 'full',
   ) => Promise<void>;
+  onCreateInfinitePayLink?: (
+    rentalId: string,
+    mode: 'deposit' | 'full',
+  ) => Promise<string>;
   onOpenCatalog: () => void;
   onOpenSignRoute?: (rentalId: string) => void;
 }
@@ -80,6 +86,7 @@ export function ClientContractsPortalView({
   initialPhone = '',
   onSaveSignature,
   onConfirmPixPayment,
+  onCreateInfinitePayLink,
   onOpenCatalog,
   onOpenSignRoute,
 }: ClientContractsPortalViewProps) {
@@ -111,12 +118,32 @@ export function ClientContractsPortalView({
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [confirmingPixId, setConfirmingPixId] = useState<string | null>(null);
+  const [serverIpEnabled, setServerIpEnabled] = useState(false);
+  const [generatingIpId, setGeneratingIpId] = useState<string | null>(null);
+  const [ipLinksByRental, setIpLinksByRental] = useState<Record<string, string>>(
+    {},
+  );
+  const [ipErrorByRental, setIpErrorByRental] = useState<Record<string, string>>(
+    {},
+  );
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialCpf) setCpfInput(maskCpfCnpj(initialCpf));
     if (initialPhone) setPhoneInput(maskWhatsAppPhone(initialPhone));
   }, [initialCpf, initialPhone]);
+
+  useEffect(() => {
+    let active = true;
+    void getInfinitePayStatus().then((status) => {
+      if (active && status?.enabled) {
+        setServerIpEnabled(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -273,7 +300,7 @@ export function ClientContractsPortalView({
   };
 
   const pixConfig = settings.payment_gateways_config.pix;
-  const pixKey = pixConfig.key_label?.trim() || 'financeiro@locabrink.com.br';
+  const pixKey = pixConfig.key_label?.trim() || '41996284825';
   const pixDiscountPct = pixConfig.discount_percent ?? 0;
   const adminWaBase = buildWhatsAppHref(
     settings.whatsapp_number || '5511999990000',
@@ -824,6 +851,92 @@ export function ClientContractsPortalView({
                                 </p>
                               </div>
                             </div>
+
+                            {(settings.payment_gateways_config.infinitepay
+                              ?.enabled ||
+                              settings.enable_infinitepay ||
+                              serverIpEnabled) &&
+                              onCreateInfinitePayLink && (
+                                <div className="space-y-2.5 rounded-lg border border-[#2563eb]/30 bg-[#2563eb]/5 p-3.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                                      <CreditCard className="h-4 w-4 text-[#2563eb]" />
+                                      <span>
+                                        Pagar online via InfinitePay (Pix ou Cartão até 12x)
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={generatingIpId === rental.id}
+                                      onClick={async () => {
+                                        setGeneratingIpId(rental.id);
+                                        setIpErrorByRental((prev) => ({
+                                          ...prev,
+                                          [rental.id]: '',
+                                        }));
+                                        try {
+                                          const url =
+                                            await onCreateInfinitePayLink(
+                                              rental.id,
+                                              pixMode,
+                                            );
+                                          setIpLinksByRental((prev) => ({
+                                            ...prev,
+                                            [rental.id]: url,
+                                          }));
+                                        } catch (err) {
+                                          setIpErrorByRental((prev) => ({
+                                            ...prev,
+                                            [rental.id]:
+                                              err instanceof Error
+                                                ? err.message
+                                                : 'Erro ao gerar link InfinitePay.',
+                                          }));
+                                        } finally {
+                                          setGeneratingIpId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60 whitespace-nowrap"
+                                    >
+                                      <CreditCard className="h-3.5 w-3.5" />
+                                      <span>
+                                        {generatingIpId === rental.id
+                                          ? 'Gerando link...'
+                                          : 'Gerar Checkout InfinitePay'}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  {ipErrorByRental[rental.id] && (
+                                    <p className="text-xs font-medium text-[#ef4444]">
+                                      {ipErrorByRental[rental.id]}
+                                    </p>
+                                  )}
+
+                                  {isSafeHttpsUrl(
+                                    ipLinksByRental[rental.id] ||
+                                      rental.payment_link_url,
+                                  ) && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#2563eb]/20 bg-white px-3 py-2 text-xs">
+                                      <span className="text-slate-700">
+                                        Checkout InfinitePay disponível:
+                                      </span>
+                                      <a
+                                        href={
+                                          (ipLinksByRental[rental.id] ||
+                                            rental.payment_link_url)!
+                                        }
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
+                                      >
+                                        <span>Abrir Checkout</span>
+                                        <ExternalLink className="h-3 w-3" />
+                                      </a>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
 
                             <div className="flex flex-wrap items-center gap-2.5">
                               <button
