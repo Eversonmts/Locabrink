@@ -278,6 +278,142 @@ export async function updateTeamUser(
   };
 }
 
+export interface AdminSessionUser {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  active: boolean;
+}
+
+export interface VerifyAdminSessionResult {
+  ok: boolean;
+  user?: AdminSessionUser;
+  error?: string;
+  status?: number;
+}
+
+export async function verifyAdminSession(
+  accessToken?: string,
+): Promise<VerifyAdminSessionResult> {
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    return {
+      ok: false,
+      error:
+        'Supabase não configurado. Verifique as variáveis de ambiente do projeto.',
+      status: 503,
+    };
+  }
+
+  let token = accessToken;
+  if (!token) {
+    const { data: sessionData } = await client.auth.getSession();
+    token = sessionData.session?.access_token;
+  }
+
+  if (!token) {
+    return {
+      ok: false,
+      error: 'Nenhuma sessão ativa encontrada.',
+      status: 401,
+    };
+  }
+
+  try {
+    const res = await fetch('/api/admin/session', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      authenticated?: boolean;
+      user?: AdminSessionUser;
+      error?: string;
+    };
+
+    if (res.ok && data.authenticated && data.user) {
+      return { ok: true, user: data.user, status: 200 };
+    }
+
+    if (res.status !== 503) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          'Acesso restrito a administradores autenticados no Supabase.',
+        status: res.status,
+      };
+    }
+  } catch {
+    // fallback only when backend /api/admin/session is unavailable
+  }
+
+  // Fallback direto no Supabase quando SERVICE_ROLE não estiver configurada no servidor
+  try {
+    const { data: userData, error: userErr } = await client.auth.getUser(token);
+    if (userErr || !userData.user) {
+      return {
+        ok: false,
+        error: 'Sessão inválida ou expirada.',
+        status: 401,
+      };
+    }
+
+    const { data: profile, error: profileErr } = await client
+      .from('profiles')
+      .select('id, full_name, email, role, active')
+      .eq('id', userData.user.id)
+      .maybeSingle();
+
+    if (profileErr || !profile) {
+      return {
+        ok: false,
+        error: 'Perfil administrativo não encontrado na tabela public.profiles.',
+        status: 403,
+      };
+    }
+
+    if (!profile.active) {
+      return {
+        ok: false,
+        error: 'Esta conta administrativa está desativada.',
+        status: 403,
+      };
+    }
+
+    if (profile.role !== 'admin') {
+      return {
+        ok: false,
+        error:
+          'Acesso restrito a administradores. Seu usuário não possui perfil admin.',
+        status: 403,
+      };
+    }
+
+    return {
+      ok: true,
+      user: {
+        id: String(profile.id),
+        email: String(profile.email),
+        full_name: String(profile.full_name || profile.email),
+        role: String(profile.role),
+        active: Boolean(profile.active),
+      },
+      status: 200,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao verificar permissões de administrador.',
+      status: 500,
+    };
+  }
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

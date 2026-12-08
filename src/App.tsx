@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { AdminShell } from './components/layout/AdminShell';
 import { RentalBookingModal } from './components/rentals/RentalBookingModal';
 import { AdminRentalEditView } from './components/views/AdminRentalEditView';
@@ -8,6 +9,7 @@ import { CustomersView } from './components/views/CustomersView';
 import { DashboardView } from './components/views/DashboardView';
 import { FinanceView } from './components/views/FinanceView';
 import { InventoryView } from './components/views/InventoryView';
+import { LoginView } from './components/views/LoginView';
 import { PublicCatalogView } from './components/views/PublicCatalogView';
 import { PublicSignView } from './components/views/PublicSignView';
 import { PublicToyDetailView } from './components/views/PublicToyDetailView';
@@ -20,6 +22,11 @@ import { useFinancialData } from './hooks/useFinancial';
 import { useNotifications } from './hooks/useNotifications';
 import { useToys } from './hooks/useToys';
 import { formatShortDate } from './lib/formatters';
+import {
+  ensureSupabaseClient,
+  verifyAdminSession,
+  type AdminSessionUser,
+} from './lib/supabase';
 import type { AdminSection, CustomerFormValues, Rental } from './types/database';
 
 const SECTION_PATH_MAP: Record<AdminSection, string> = {
@@ -164,6 +171,10 @@ export default function App() {
     verifyInfinitePayReturn,
   } = useFinancialData();
 
+  const [adminAuthLoading, setAdminAuthLoading] = useState(true);
+  const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
+  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+
   const isAdminViewport = publicRoute.kind === 'none';
   const {
     notifications,
@@ -173,12 +184,111 @@ export default function App() {
     emitNotification,
     markAsRead,
     markAllAsRead,
-  } = useNotifications({ enableRealtime: isAdminViewport });
+  } = useNotifications({
+    enableRealtime: isAdminViewport && Boolean(adminUser),
+  });
 
   const [inventoryCreateOpen, setInventoryCreateOpen] = useState(false);
   const [customerCreateOpen, setCustomerCreateOpen] = useState(false);
   const [rentalCreateOpen, setRentalCreateOpen] = useState(false);
   const [globalBookingOpen, setGlobalBookingOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+
+    async function validateSession(token?: string) {
+      const client = await ensureSupabaseClient();
+      if (!client) {
+        if (!cancelled) {
+          setAdminUser(null);
+          setAdminAuthLoading(false);
+        }
+        return;
+      }
+
+      let activeToken = token;
+      if (!activeToken) {
+        const { data } = await client.auth.getSession();
+        activeToken = data.session?.access_token;
+      }
+
+      if (!activeToken) {
+        if (!cancelled) {
+          setAdminUser(null);
+          setAdminAuthLoading(false);
+        }
+        return;
+      }
+
+      const verification = await verifyAdminSession(activeToken);
+      if (cancelled) return;
+
+      if (verification.ok && verification.user) {
+        setAdminUser(verification.user);
+        setAdminAuthError(null);
+      } else {
+        await client.auth.signOut();
+        if (!cancelled) {
+          setAdminUser(null);
+          setAdminAuthError(
+            verification.error || 'Acesso restrito a administradores.',
+          );
+        }
+      }
+      if (!cancelled) {
+        setAdminAuthLoading(false);
+      }
+    }
+
+    async function initAuth() {
+      const client = await ensureSupabaseClient();
+      if (!client || cancelled) {
+        if (!cancelled) {
+          setAdminUser(null);
+          setAdminAuthLoading(false);
+        }
+        return;
+      }
+
+      const {
+        data: { subscription },
+      } = client.auth.onAuthStateChange((event, session) => {
+        if (cancelled) return;
+        if (event === 'SIGNED_OUT' || !session?.access_token) {
+          setAdminUser(null);
+          setAdminAuthLoading(false);
+          return;
+        }
+        if (
+          event === 'SIGNED_IN' ||
+          event === 'TOKEN_REFRESHED' ||
+          event === 'USER_UPDATED'
+        ) {
+          void validateSession(session.access_token);
+        }
+      });
+
+      unsubscribe = () => subscription.unsubscribe();
+      await validateSession();
+    }
+
+    void initAuth();
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, []);
+
+  const handleAdminSignOut = async () => {
+    const client = await ensureSupabaseClient();
+    if (client) {
+      await client.auth.signOut();
+    }
+    setAdminUser(null);
+    setAdminAuthError(null);
+  };
 
   useEffect(() => {
     const handlePopState = () => {
@@ -461,8 +571,36 @@ export default function App() {
   }
 
   /* --------------------------------------------------------------------------
-   * PAINEL ADMINISTRATIVO (/admin/*)
+   * PAINEL ADMINISTRATIVO PROTEGIDO (/admin/*)
    * -------------------------------------------------------------------------- */
+  if (adminAuthLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f8fafc] px-4 text-slate-900">
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-8 py-7 shadow-sm">
+          <Loader2 className="h-7 w-7 animate-spin text-[#2563eb]" />
+          <p className="text-sm font-medium text-slate-600">
+            Verificando sessão administrativa...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!adminUser) {
+    return (
+      <LoginView
+        companyName={settings.company_name}
+        initialError={adminAuthError}
+        onAuthenticated={(user) => {
+          setAdminAuthError(null);
+          setAdminUser(user);
+          setAdminAuthLoading(false);
+        }}
+        onOpenCatalog={handleOpenCatalog}
+      />
+    );
+  }
+
   const primaryActionLabel =
     activeSection === 'inventario'
       ? 'Novo Brinquedo'
@@ -488,6 +626,11 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={handleSelectSection}
         companyName={settings.company_name}
+        adminName={adminUser.full_name}
+        adminEmail={adminUser.email}
+        onSignOut={() => {
+          void handleAdminSignOut();
+        }}
         primaryActionLabel={primaryActionLabel}
         onPrimaryAction={handlePrimaryAction}
         notifications={notifications}

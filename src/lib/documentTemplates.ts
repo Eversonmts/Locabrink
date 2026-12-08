@@ -130,6 +130,10 @@ export function buildRentalWhatsAppShareUrl(params: {
   const signUrl = getPublicSignUrl(rental.id);
 
   const depositAmount = rental.total_price * 0.5;
+  const safePaymentLink =
+    rental.payment_link_url && /^https:\/\//i.test(rental.payment_link_url)
+      ? rental.payment_link_url
+      : null;
   const message = [
     `Olá, ${customer.full_name}! Tudo bem?`,
     `Aqui é da *${settings.company_name}*. Sua pré-reserva foi analisada! Seguem os detalhes:`,
@@ -143,8 +147,11 @@ export function buildRentalWhatsAppShareUrl(params: {
     toyListText,
     `💰 *Valor Total:* ${formatBRL(rental.total_price)} (Sinal 50% Pix: ${formatBRL(depositAmount)})`,
     '',
-    `✍️ *Acesse o portal para assinar o contrato e realizar o Pix do sinal:*`,
+    `✍️ *Acesse o portal para assinar o contrato e realizar o pagamento do sinal:*`,
     signUrl,
+    ...(safePaymentLink
+      ? ['', `💳 *Link de Pagamento Online (Pix / Cartão):*`, safePaymentLink]
+      : []),
   ].join('\n');
 
   return `${baseHref}?text=${encodeURIComponent(message)}`;

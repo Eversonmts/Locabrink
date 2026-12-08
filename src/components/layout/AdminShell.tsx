@@ -7,6 +7,9 @@ interface AdminShellProps {
   activeSection: AdminSection;
   onSelectSection: (section: AdminSection) => void;
   companyName: string;
+  adminName?: string | null;
+  adminEmail?: string | null;
+  onSignOut?: () => void;
   primaryActionLabel: string;
   onPrimaryAction: () => void;
   notifications: AdminNotification[];
@@ -22,6 +25,9 @@ export function AdminShell({
   activeSection,
   onSelectSection,
   companyName,
+  adminName,
+  adminEmail,
+  onSignOut,
   primaryActionLabel,
   onPrimaryAction,
   notifications,
@@ -52,6 +58,9 @@ export function AdminShell({
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
         companyName={companyName}
+        adminName={adminName}
+        adminEmail={adminEmail}
+        onSignOut={onSignOut}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">

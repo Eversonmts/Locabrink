@@ -88,6 +88,7 @@ async function getCallerProfile(
 ): Promise<{
   userId: string;
   email: string;
+  fullName: string;
   role: string;
   active: boolean;
 } | null> {
@@ -102,19 +103,26 @@ async function getCallerProfile(
 
   const { data: profileRow, error: profileError } = await supabaseAdmin
     .from('profiles')
-    .select('id, email, role, active')
+    .select('id, full_name, email, role, active')
     .eq('id', userData.user.id)
     .maybeSingle();
 
+  const fallbackName =
+    typeof userData.user.user_metadata?.full_name === 'string' &&
+    userData.user.user_metadata.full_name.trim()
+      ? userData.user.user_metadata.full_name.trim()
+      : (userData.user.email?.split('@')[0] ?? 'Administrador');
+
   if (profileError || !profileRow) {
-    const metadataRole =
-      typeof userData.user.user_metadata?.role === 'string'
-        ? userData.user.user_metadata.role
+    const appRole =
+      typeof userData.user.app_metadata?.role === 'string'
+        ? userData.user.app_metadata.role
         : 'operador';
     return {
       userId: userData.user.id,
       email: userData.user.email ?? '',
-      role: metadataRole,
+      fullName: fallbackName,
+      role: appRole,
       active: true,
     };
   }
@@ -122,6 +130,10 @@ async function getCallerProfile(
   return {
     userId: String(profileRow.id),
     email: String(profileRow.email),
+    fullName:
+      typeof profileRow.full_name === 'string' && profileRow.full_name.trim()
+        ? profileRow.full_name.trim()
+        : fallbackName,
     role: String(profileRow.role),
     active: Boolean(profileRow.active),
   };
@@ -488,6 +500,56 @@ async function startServer() {
             ? err.message
             : 'Falha ao diagnosticar conexão com o Supabase.',
         checkedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  app.get('/api/admin/session', async (req: Request, res: Response) => {
+    const supabaseAdmin = createSupabaseAdmin();
+    if (!supabaseAdmin) {
+      return res.status(503).json({
+        error:
+          'Servidor sem SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY configurada.',
+      });
+    }
+
+    try {
+      const caller = await getCallerProfile(req, supabaseAdmin);
+      if (!caller) {
+        return res.status(401).json({
+          error: 'Sessão não autenticada ou token expirado.',
+        });
+      }
+
+      if (!caller.active) {
+        return res.status(403).json({
+          error: 'Esta conta administrativa está desativada.',
+        });
+      }
+
+      if (caller.role !== 'admin') {
+        return res.status(403).json({
+          error:
+            'Acesso restrito a administradores. Seu usuário não possui perfil admin.',
+        });
+      }
+
+      return res.status(200).json({
+        authenticated: true,
+        user: {
+          id: caller.userId,
+          email: caller.email,
+          full_name: caller.fullName,
+          role: caller.role,
+          active: caller.active,
+        },
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Erro interno ao validar sessão administrativa.',
       });
     }
   });
