@@ -151,7 +151,7 @@ export function QuickCreateModal({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
-                    Diária Semana (R$)
+                    Promocional (R$)
                   </label>
                   <input
                     type="number"
