@@ -333,7 +333,7 @@ export default function App() {
         mode === 'full'
           ? 'Pagamento Integral via Pix'
           : 'Sinal via Pix Confirmado',
-      message: `${customerName} registrou o pagamento (${mode === 'full' ? '100%' : 'sinal 50%'}) da reserva #${rentalId.slice(0, 8)}.`,
+      message: `${customerName} registrou o pagamento (${mode === 'full' ? '100%' : 'sinal 30%'}) da reserva #${rentalId.slice(0, 8)}.`,
       link: `/admin/rentals/${rentalId}/edit`,
       rental_id: rentalId,
     });
