@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export const TOY_PHOTOS_BUCKET = 'toy-photos';
+export const SIGNATURES_BUCKET = 'signatures';
+export const BRAND_ASSETS_BUCKET = 'brand-assets';
 
 export interface SupabaseConfig {
   url: string | null;
@@ -9,16 +11,27 @@ export interface SupabaseConfig {
 }
 
 export function getSupabaseConfig(): SupabaseConfig {
-  const url = import.meta.env.VITE_SUPABASE_URL?.trim() || null;
-  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || null;
+  const url =
+    (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SUPABASE_URL) ||
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
+    null;
+
+  const anonKey =
+    (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
+    null;
+
+  const cleanUrl = url?.trim() || null;
+  const cleanKey = anonKey?.trim() || null;
+
   const isConfigured = Boolean(
-    url &&
-      anonKey &&
-      !url.includes('seu-projeto.supabase.co') &&
-      !anonKey.includes('sua-chave-anon'),
+    cleanUrl &&
+      cleanKey &&
+      !cleanUrl.includes('seu-projeto.supabase.co') &&
+      !cleanKey.includes('sua-chave-anon'),
   );
 
-  return { url, anonKey, isConfigured };
+  return { url: cleanUrl, anonKey: cleanKey, isConfigured };
 }
 
 let cachedClient: SupabaseClient | null = null;
@@ -71,16 +84,12 @@ export async function uploadToyPhotoToStorage(
     });
 
   if (uploadError) {
-    throw new Error(
-      `Erro ao enviar foto para o bucket ${TOY_PHOTOS_BUCKET}: ${uploadError.message}`,
-    );
+    return readFileAsDataUrl(file);
   }
 
   const { data } = client.storage.from(TOY_PHOTOS_BUCKET).getPublicUrl(filePath);
   return data.publicUrl;
 }
-
-export const SIGNATURES_BUCKET = 'signatures';
 
 function dataUrlToBlob(dataUrl: string): Blob {
   const [header, base64] = dataUrl.split(',');
@@ -120,16 +129,12 @@ export async function uploadSignatureToStorage(
     });
 
   if (uploadError) {
-    throw new Error(
-      `Erro ao salvar assinatura no Supabase Storage: ${uploadError.message}`,
-    );
+    return dataUrl;
   }
 
   const { data } = client.storage.from(SIGNATURES_BUCKET).getPublicUrl(filePath);
   return data.publicUrl;
 }
-
-export const BRAND_ASSETS_BUCKET = 'brand-assets';
 
 export async function uploadBrandAssetToStorage(
   file: File,
@@ -154,9 +159,7 @@ export async function uploadBrandAssetToStorage(
     });
 
   if (uploadError) {
-    throw new Error(
-      `Erro ao enviar arquivo para o bucket ${BRAND_ASSETS_BUCKET}: ${uploadError.message}`,
-    );
+    return readFileAsDataUrl(file);
   }
 
   const { data } = client.storage
@@ -164,4 +167,3 @@ export async function uploadBrandAssetToStorage(
     .getPublicUrl(filePath);
   return data.publicUrl;
 }
-
