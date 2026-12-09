@@ -223,11 +223,11 @@ export function RentalBookingModal({
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return customers.filter(
-      (c) =>
+      (c) => c.is_active !== false && (
         !q ||
         c.full_name.toLowerCase().includes(q) ||
         c.cpf_cnpj.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q),
+        c.phone.toLowerCase().includes(q)),
     );
   }, [customers, customerSearch]);
 

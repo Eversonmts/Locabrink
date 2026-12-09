@@ -751,3 +751,13 @@ CREATE POLICY "Public update access for payment-receipts"
 
 
 
+
+
+-- Campos de inativação reversível de clientes e arquivamento de contratos.
+ALTER TABLE public.customers
+  ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+
+ALTER TABLE public.rentals
+  ADD COLUMN IF NOT EXISTS archived_at timestamptz,
+  ADD COLUMN IF NOT EXISTS archived_by_customer boolean NOT NULL DEFAULT false;

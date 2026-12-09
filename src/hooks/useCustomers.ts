@@ -75,6 +75,8 @@ function normalizeCustomerRow(row: Partial<Customer> & { id: string }): Customer
     event_address: resolvedEventAddress,
     notes: row.notes ?? null,
     tenant_id: row.tenant_id ?? null,
+    is_active: row.is_active ?? true,
+    archived_at: row.archived_at ?? null,
     created_at: row.created_at ?? new Date().toISOString(),
     updated_at: row.updated_at ?? null,
   };
@@ -148,6 +150,7 @@ export async function lookupCustomerByCpfSupabase(
       .select(
         'id, cpf, full_name, phone, email, cep, street, number, complement, neighborhood, city, state, created_at, updated_at',
       )
+      .eq('is_active', true)
       .in('cpf', candidates)
       .limit(1)
       .returns<Customer[]>();
@@ -183,7 +186,7 @@ export interface UseCustomersReturn {
   refreshCustomers: () => Promise<void>;
   createCustomer: (values: CustomerFormValues) => Promise<Customer>;
   updateCustomer: (id: string, values: CustomerFormValues) => Promise<Customer>;
-  deleteCustomer: (id: string) => Promise<void>;
+  setCustomerActive: (id: string, isActive: boolean) => Promise<void>;
   clearError: () => void;
 }
 
@@ -395,21 +398,21 @@ export function useCustomers(): UseCustomersReturn {
     [updateCustomer],
   );
 
-  const deleteCustomer = useCallback(async (id: string) => {
+  const setCustomerActive = useCallback(async (id: string, isActive: boolean) => {
     setError(null);
     const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
-    if (supabase) {
-      const { error: deleteError } = await supabase
-        .from('customers')
-        .delete()
-        .eq('id', id);
-
-      if (deleteError) {
-        setError(deleteError.message);
-        throw deleteError;
-      }
+    if (!supabase) throw new Error('Conexão com o Supabase indisponível.');
+    const { error: actionError } = await supabase.rpc('admin_set_customer_active', {
+      p_customer_id: id,
+      p_is_active: isActive,
+    });
+    if (actionError) {
+      setError(actionError.message);
+      throw actionError;
     }
-    setCustomers((prev) => prev.filter((c) => c.id !== id));
+    setCustomers((prev) => prev.map((customer) => customer.id === id
+      ? { ...customer, is_active: isActive, archived_at: isActive ? null : new Date().toISOString() }
+      : customer));
   }, []);
 
   const clearError = useCallback(() => setError(null), []);
@@ -422,7 +425,7 @@ export function useCustomers(): UseCustomersReturn {
     refreshCustomers,
     createCustomer,
     updateCustomer,
-    deleteCustomer,
+    setCustomerActive,
     clearError,
   };
 }

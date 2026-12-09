@@ -203,7 +203,7 @@ export default function App() {
     refreshCustomers,
     createCustomer,
     updateCustomer,
-    deleteCustomer,
+    setCustomerActive,
     clearError: clearCustomersError,
   } = useCustomers();
 
@@ -642,6 +642,8 @@ export default function App() {
     return result;
   };
 
+  const activeRentals = rentals.filter((rental) => !rental.archived_at);
+
   /* --------------------------------------------------------------------------
    * ROTAS PÚBLICAS ISOLADAS (Zero componentes/rotas /admin/* expostos aqui)
    * -------------------------------------------------------------------------- */
@@ -768,7 +770,7 @@ export default function App() {
 
     return (
       <TransportView
-        rentals={rentals}
+        rentals={activeRentals}
         customers={customers}
         toys={toys}
         settings={settings}
@@ -844,7 +846,7 @@ export default function App() {
             toys={toys}
             categories={toyCategories}
             customers={customers}
-            rentals={rentals}
+            rentals={activeRentals}
             settings={settings}
             onNavigate={handleSelectSection}
             onEditRentalContract={handleOpenRentalContractEdit}
@@ -888,7 +890,6 @@ export default function App() {
             onClearError={clearCustomersError}
             onCreateCustomer={createCustomer}
             onUpdateCustomer={updateCustomer}
-            onDeleteCustomer={deleteCustomer}
             externalCreateOpen={customerCreateOpen}
             onCloseExternalCreate={() => setCustomerCreateOpen(false)}
           />
@@ -897,7 +898,7 @@ export default function App() {
         {activeSection === 'reservas' && editingRentalRouteId && (
           <AdminRentalEditView
             rentalId={editingRentalRouteId}
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             settings={settings}
@@ -910,7 +911,7 @@ export default function App() {
 
         {activeSection === 'reservas' && !editingRentalRouteId && (
           <RentalsCalendarView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             defaultDepositPercentage={settings.default_deposit_percentage}
@@ -929,7 +930,7 @@ export default function App() {
 
         {activeSection === 'contratos' && (
           <ContractsView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             settings={settings}
@@ -947,7 +948,7 @@ export default function App() {
 
         {activeSection === 'transporte' && (
           <TransportView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             settings={settings}
@@ -961,7 +962,7 @@ export default function App() {
 
         {activeSection === 'financeiro' && (
           <FinanceView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             gatewaysConfig={settings.payment_gateways_config}
@@ -985,6 +986,13 @@ export default function App() {
         {activeSection === 'configuracoes' && (
           <SettingsView
             settings={settings}
+            customers={customers}
+            rentals={rentals}
+            isAdmin={adminUser?.role === 'admin'}
+            onSetCustomerActive={async (id, isActive) => {
+              await setCustomerActive(id, isActive);
+              await Promise.all([refreshCustomers(), refreshFinancial(), refreshDeliveries(), refreshNotifications()]);
+            }}
             onSaveSettings={saveSettings}
             onSyncAllData={async () => {
               await Promise.all([
@@ -1005,7 +1013,7 @@ export default function App() {
         editingRental={null}
         customers={customers}
         toys={toys}
-        rentals={rentals}
+        rentals={activeRentals}
         defaultDepositPercentage={settings.default_deposit_percentage}
         onClose={() => setGlobalBookingOpen(false)}
         onSaveRental={async (payload) => {
