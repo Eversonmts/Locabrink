@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { slugifyToyName } from '../lib/formatters';
 import {
   ensureSupabaseClient,
@@ -49,15 +49,18 @@ export function normalizeToyIncludedItems(raw: unknown): ToyIncludedItem[] {
   return items;
 }
 
+export const TOYS_CACHE_KEY = 'locabrink_toys_cache';
+const TOYS_FETCH_TIMEOUT_MS = 10000;
+
 function sortToysList(list: Toy[]): Toy[] {
   return [...list].sort((a, b) => {
-    const orderDiff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+    const orderDiff = (Number(a.display_order) || 0) - (Number(b.display_order) || 0);
     if (orderDiff !== 0) return orderDiff;
     const createdA = String(a.created_at ?? '');
     const createdB = String(b.created_at ?? '');
     const createdDiff = createdB.localeCompare(createdA);
     if (createdDiff !== 0) return createdDiff;
-    return a.name.localeCompare(b.name, 'pt-BR');
+    return (a.name || '').localeCompare(b.name || '', 'pt-BR');
   });
 }
 
@@ -75,24 +78,123 @@ function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
   const safeStock = Number.isFinite(rawStock) ? Math.max(0, Math.round(rawStock)) : 1;
   const rawOrder = Number(row.display_order ?? 0);
   const safeOrder = Number.isFinite(rawOrder) ? Math.max(0, Math.round(rawOrder)) : 0;
+  const rawWeekday = Number(row.price_weekday ?? 0);
+  const rawWeekend = Number(row.price_weekend ?? 0);
+
+  const validStatuses = new Set<ToyStatus>([
+    'available',
+    'rented',
+    'maintenance',
+    'inactive',
+  ]);
+  const rawStatus = typeof row.status === 'string' ? row.status.trim() : '';
+  const safeStatus: ToyStatus = validStatuses.has(rawStatus as ToyStatus)
+    ? (rawStatus as ToyStatus)
+    : 'available';
 
   return {
     ...row,
+    name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : 'Brinquedo',
+    category:
+      typeof row.category === 'string' && row.category.trim()
+        ? row.category.trim()
+        : 'Outros Brinquedos',
     subcategory:
       typeof row.subcategory === 'string' && row.subcategory.trim()
         ? row.subcategory.trim()
         : null,
     included_items: normalizeToyIncludedItems(row.included_items),
-    price_weekday: Number(row.price_weekday),
-    price_weekend: Number(row.price_weekend),
+    price_weekday: Number.isFinite(rawWeekday) ? rawWeekday : 0,
+    price_weekend: Number.isFinite(rawWeekend) ? rawWeekend : 0,
     default_duration_hours: Math.max(
       1,
       Math.round(Number(row.default_duration_hours) || 4),
     ),
     stock_quantity: safeStock,
     display_order: safeOrder,
+    status: safeStatus,
     photos: cleanPhotos,
   };
+}
+
+export function readToysCache(): Toy[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(TOYS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return sortToysList(
+      parsed
+        .filter((item): item is Toy => Boolean(item && typeof item === 'object' && item.id))
+        .map(normalizeToyRow),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function writeToysCache(list: Toy[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TOYS_CACHE_KEY, JSON.stringify(list));
+  } catch {
+    // ignora erro de quota do localStorage
+  }
+}
+
+/**
+ * Consulta independente e isolada da tabela `toys`.
+ * - Sem filtros restritivos escondidos e sem `.order()` na query SQL.
+ * - Ordenação aplicada em JavaScript via `display_order`.
+ * - Salva cópia automática em `localStorage` (`locabrink_toys_cache`) e usa como fallback imediato em falhas.
+ */
+export async function fetchToys(): Promise<{
+  toys: Toy[];
+  fromCache: boolean;
+  errorMessage: string | null;
+}> {
+  const supabase = await ensureSupabaseClient();
+  if (!supabase) {
+    const cached = readToysCache();
+    return { toys: cached, fromCache: cached.length > 0, errorMessage: null };
+  }
+
+  try {
+    const queryPromise = supabase.from('toys').select('*').returns<Toy[]>();
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(
+        () => reject(new Error('Tempo limite ao consultar brinquedos no servidor.')),
+        TOYS_FETCH_TIMEOUT_MS,
+      );
+    });
+
+    const { data, error: fetchError } = await Promise.race([
+      queryPromise,
+      timeoutPromise,
+    ]);
+
+    if (fetchError) throw fetchError;
+
+    const normalized = sortToysList((data ?? []).map(normalizeToyRow));
+    writeToysCache(normalized);
+    return { toys: normalized, fromCache: false, errorMessage: null };
+  } catch (err) {
+    const msg =
+      err instanceof Error
+        ? err.message
+        : 'Instabilidade ao consultar brinquedos no Supabase.';
+    const cached = readToysCache();
+    if (cached.length > 0) {
+      console.warn(
+        '[LocaBrink] Falha momentânea ao buscar toys; utilizando cache local:',
+        msg,
+      );
+      return { toys: cached, fromCache: true, errorMessage: null };
+    }
+    console.warn('[LocaBrink] Falha ao buscar toys sem cache local disponível:', msg);
+    return { toys: [], fromCache: false, errorMessage: msg };
+  }
 }
 
 export interface UseToysReturn {
@@ -111,43 +213,46 @@ export interface UseToysReturn {
 }
 
 export function useToys(): UseToysReturn {
-  const [toys, setToys] = useState<Toy[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [toys, setToys] = useState<Toy[]>(() => readToysCache());
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => readToysCache().length === 0,
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toysCountRef = useRef<number>(toys.length);
+  toysCountRef.current = toys.length;
 
   const client = getSupabaseClient();
   const isUsingSupabase = Boolean(client);
 
+  const updateToysAndCache = useCallback((updater: (prev: Toy[]) => Toy[]) => {
+    setToys((prev) => {
+      const next = updater(prev);
+      writeToysCache(next);
+      return next;
+    });
+  }, []);
+
   const refreshToys = useCallback(async () => {
-    const supabase = await ensureSupabaseClient();
-    if (!supabase) {
-      setIsLoading(false);
-      return;
+    if (toysCountRef.current === 0) {
+      setIsLoading(true);
     }
-
-    setIsLoading(true);
     setError(null);
-    try {
-      const { data, error: fetchError } = await supabase
-        .from('toys')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .returns<Toy[]>();
+    const result = await fetchToys();
 
-      if (fetchError) throw fetchError;
-      if (data) {
-        setToys(sortToysList(data.map(normalizeToyRow)));
-      }
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível carregar o inventário do Supabase.',
-      );
-    } finally {
-      setIsLoading(false);
+    if (result.toys.length > 0 || !result.errorMessage) {
+      setToys(result.toys);
+      setError(null);
+    } else {
+      setToys((prev) => {
+        if (prev.length > 0) {
+          return prev;
+        }
+        setError(result.errorMessage);
+        return prev;
+      });
     }
+    setIsLoading(false);
   }, []);
 
   useEffect(() => {
@@ -263,7 +368,7 @@ export function useToys(): UseToysReturn {
             stock_quantity: savedRow.stock_quantity ?? stockQuantity,
             display_order: savedRow.display_order ?? nextOrder,
           });
-          setToys((prev) => sortToysList([created, ...prev]));
+          updateToysAndCache((prev) => sortToysList([created, ...prev]));
           return created;
         }
 
@@ -283,7 +388,7 @@ export function useToys(): UseToysReturn {
           photos: finalPhotos,
           created_at: new Date().toISOString(),
         };
-        setToys((prev) => sortToysList([localToy, ...prev]));
+        updateToysAndCache((prev) => sortToysList([localToy, ...prev]));
         return localToy;
       } catch (err) {
         const message =
@@ -294,7 +399,7 @@ export function useToys(): UseToysReturn {
         setIsSaving(false);
       }
     },
-    [toys],
+    [toys, updateToysAndCache],
   );
 
   const updateToy = useCallback(
@@ -400,14 +505,14 @@ export function useToys(): UseToysReturn {
             stock_quantity: savedRow.stock_quantity ?? stockQuantity,
             display_order: savedRow.display_order ?? displayOrder,
           });
-          setToys((prev) =>
+          updateToysAndCache((prev) =>
             sortToysList(prev.map((t) => (t.id === id ? updated : t))),
           );
           return updated;
         }
 
         let updatedLocal: Toy | null = null;
-        setToys((prev) =>
+        updateToysAndCache((prev) =>
           sortToysList(
             prev.map((t) => {
               if (t.id !== id) return t;
@@ -444,7 +549,7 @@ export function useToys(): UseToysReturn {
         setIsSaving(false);
       }
     },
-    [toys],
+    [toys, updateToysAndCache],
   );
 
   const updateToyStatus = useCallback(
@@ -463,11 +568,11 @@ export function useToys(): UseToysReturn {
         }
       }
 
-      setToys((prev) =>
+      updateToysAndCache((prev) =>
         prev.map((t) => (t.id === id ? { ...t, status: nextStatus } : t)),
       );
     },
-    [],
+    [updateToysAndCache],
   );
 
   const moveToyOrder = useCallback(
@@ -496,7 +601,7 @@ export function useToys(): UseToysReturn {
         orderMap.set(toy.id, idx);
       });
 
-      setToys((prev) =>
+      updateToysAndCache((prev) =>
         sortToysList(
           prev.map((t) =>
             orderMap.has(t.id)
@@ -534,24 +639,27 @@ export function useToys(): UseToysReturn {
         setIsSaving(false);
       }
     },
-    [toys],
+    [toys, updateToysAndCache],
   );
 
-  const deleteToy = useCallback(async (id: string) => {
-    setError(null);
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      const { error: deleteError } = await supabase
-        .from('toys')
-        .delete()
-        .eq('id', id);
-      if (deleteError) {
-        setError(deleteError.message);
-        return;
+  const deleteToy = useCallback(
+    async (id: string) => {
+      setError(null);
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { error: deleteError } = await supabase
+          .from('toys')
+          .delete()
+          .eq('id', id);
+        if (deleteError) {
+          setError(deleteError.message);
+          return;
+        }
       }
-    }
-    setToys((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+      updateToysAndCache((prev) => prev.filter((t) => t.id !== id));
+    },
+    [updateToysAndCache],
+  );
 
   const clearError = useCallback(() => setError(null), []);
 

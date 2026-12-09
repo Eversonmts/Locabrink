@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { ToyCategoryRecord } from '../types/database';
 
@@ -86,11 +86,60 @@ export interface UseToyCategoriesReturn {
   clearError: () => void;
 }
 
+const CATEGORIES_CACHE_KEY = 'locabrink_toy_categories_cache';
+
+function readCategoriesCache(): ToyCategoryRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CATEGORIES_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return sortCategories(
+      parsed
+        .filter(
+          (item): item is ToyCategoryRecord =>
+            Boolean(item && typeof item === 'object' && item.id && item.name),
+        )
+        .map(normalizeCategoryRow)
+        .filter((cat) => cat.active),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeCategoriesCache(list: ToyCategoryRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CATEGORIES_CACHE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function useToyCategories(): UseToyCategoriesReturn {
-  const [categories, setCategories] = useState<ToyCategoryRecord[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [categories, setCategories] = useState<ToyCategoryRecord[]>(() =>
+    readCategoriesCache(),
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => readCategoriesCache().length === 0,
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const categoriesCountRef = useRef<number>(categories.length);
+  categoriesCountRef.current = categories.length;
+
+  const updateCategoriesAndCache = useCallback(
+    (updater: (prev: ToyCategoryRecord[]) => ToyCategoryRecord[]) => {
+      setCategories((prev) => {
+        const next = updater(prev);
+        writeCategoriesCache(next);
+        return next;
+      });
+    },
+    [],
+  );
 
   const refreshCategories = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
@@ -99,43 +148,49 @@ export function useToyCategories(): UseToyCategoriesReturn {
       return;
     }
 
-    setIsLoading(true);
+    if (categoriesCountRef.current === 0) {
+      setIsLoading(true);
+    }
     setError(null);
     try {
-      const firstRes = await supabase
+      const queryPromise = supabase
         .from('toy_categories')
         .select('*')
-        .eq('active', true)
-        .order('display_order', { ascending: true })
-        .order('created_at', { ascending: true })
         .returns<ToyCategoryRecord[]>();
 
-      let data = firstRes.data;
-      let fetchError = firstRes.error;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        setTimeout(
+          () => reject(new Error('Tempo limite ao carregar categorias.')),
+          10000,
+        );
+      });
 
-      if (fetchError && /display_order/i.test(fetchError.message || '')) {
-        const fallbackRes = await supabase
-          .from('toy_categories')
-          .select('*')
-          .eq('active', true)
-          .order('created_at', { ascending: true })
-          .returns<ToyCategoryRecord[]>();
-        data = fallbackRes.data;
-        fetchError = fallbackRes.error;
-      }
+      const { data, error: fetchError } = await Promise.race([
+        queryPromise,
+        timeoutPromise,
+      ]);
 
       if (fetchError) throw fetchError;
-      if (data && data.length > 0) {
-        setCategories(sortCategories(data.map(normalizeCategoryRow)));
-      } else if (data && data.length === 0) {
-        setCategories([]);
+      if (Array.isArray(data)) {
+        const normalized = sortCategories(
+          data.map(normalizeCategoryRow).filter((cat) => cat.active),
+        );
+        setCategories(normalized);
+        writeCategoriesCache(normalized);
       }
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Não foi possível carregar categorias de brinquedos.',
+          : 'Não foi possível carregar categorias de brinquedos.';
+      console.warn(
+        '[LocaBrink] Falha ao carregar toy_categories; agrupamento usará fallback por toy.category:',
+        msg,
       );
+      const cached = readCategoriesCache();
+      if (cached.length > 0) {
+        setCategories(cached);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -213,7 +268,9 @@ export function useToyCategories(): UseToyCategoriesReturn {
             ...saved,
             display_order: saved.display_order ?? nextOrder,
           });
-          setCategories((prev) => sortCategories([...prev, normalized]));
+          updateCategoriesAndCache((prev) =>
+            sortCategories([...prev, normalized]),
+          );
           return normalized;
         }
 
@@ -225,7 +282,9 @@ export function useToyCategories(): UseToyCategoriesReturn {
           display_order: nextOrder,
           created_at: new Date().toISOString(),
         };
-        setCategories((prev) => sortCategories([...prev, localRecord]));
+        updateCategoriesAndCache((prev) =>
+          sortCategories([...prev, localRecord]),
+        );
         return localRecord;
       } catch (err) {
         const message =
@@ -236,7 +295,7 @@ export function useToyCategories(): UseToyCategoriesReturn {
         setIsSaving(false);
       }
     },
-    [categories],
+    [categories, updateCategoriesAndCache],
   );
 
   const updateCategory = useCallback(
@@ -325,7 +384,7 @@ export function useToyCategories(): UseToyCategoriesReturn {
             ...saved,
             display_order: saved.display_order ?? nextDisplayOrder,
           });
-          setCategories((prev) =>
+          updateCategoriesAndCache((prev) =>
             nextActive
               ? sortCategories(prev.map((c) => (c.id === id ? normalized : c)))
               : sortCategories(prev.filter((c) => c.id !== id)),
@@ -341,7 +400,7 @@ export function useToyCategories(): UseToyCategoriesReturn {
           display_order: nextDisplayOrder,
           updated_at: new Date().toISOString(),
         };
-        setCategories((prev) =>
+        updateCategoriesAndCache((prev) =>
           nextActive
             ? sortCategories(prev.map((c) => (c.id === id ? updatedLocal : c)))
             : sortCategories(prev.filter((c) => c.id !== id)),
@@ -356,7 +415,7 @@ export function useToyCategories(): UseToyCategoriesReturn {
         setIsSaving(false);
       }
     },
-    [categories],
+    [categories, updateCategoriesAndCache],
   );
 
   const moveCategoryOrder = useCallback(
@@ -375,7 +434,7 @@ export function useToyCategories(): UseToyCategoriesReturn {
         ...cat,
         display_order: idx,
       }));
-      setCategories(indexed);
+      updateCategoriesAndCache(() => indexed);
 
       const supabase = getSupabaseClient();
       if (!supabase) return;
@@ -406,7 +465,7 @@ export function useToyCategories(): UseToyCategoriesReturn {
         setIsSaving(false);
       }
     },
-    [categories],
+    [categories, updateCategoriesAndCache],
   );
 
   const setCategoryDisplayOrder = useCallback(
@@ -419,28 +478,31 @@ export function useToyCategories(): UseToyCategoriesReturn {
     [updateCategory],
   );
 
-  const deleteCategory = useCallback(async (id: string): Promise<void> => {
-    setIsSaving(true);
-    setError(null);
-    try {
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        const { error: delError } = await supabase
-          .from('toy_categories')
-          .delete()
-          .eq('id', id);
-        if (delError) throw delError;
+  const deleteCategory = useCallback(
+    async (id: string): Promise<void> => {
+      setIsSaving(true);
+      setError(null);
+      try {
+        const supabase = getSupabaseClient();
+        if (supabase) {
+          const { error: delError } = await supabase
+            .from('toy_categories')
+            .delete()
+            .eq('id', id);
+          if (delError) throw delError;
+        }
+        updateCategoriesAndCache((prev) => prev.filter((c) => c.id !== id));
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Erro ao excluir categoria.';
+        setError(message);
+        throw err;
+      } finally {
+        setIsSaving(false);
       }
-      setCategories((prev) => prev.filter((c) => c.id !== id));
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Erro ao excluir categoria.';
-      setError(message);
-      throw err;
-    } finally {
-      setIsSaving(false);
-    }
-  }, []);
+    },
+    [updateCategoriesAndCache],
+  );
 
   const addSubcategory = useCallback(
     async (

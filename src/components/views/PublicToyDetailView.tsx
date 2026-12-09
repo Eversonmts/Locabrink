@@ -155,10 +155,17 @@ export function PublicToyDetailView({
       toys: activeToys,
       rentals,
       customers,
-    }).then((conflicts) => {
-      if (cancelled) return;
-      setRemoteConflictMsg(conflicts[0]?.message ?? null);
-    });
+    })
+      .then((conflicts) => {
+        if (cancelled) return;
+        setRemoteConflictMsg(conflicts[0]?.message ?? null);
+      })
+      .catch((err) => {
+        console.warn(
+          '[LocaBrink] Falha ao verificar disponibilidade do brinquedo; usando estoque padrão:',
+          err instanceof Error ? err.message : err,
+        );
+      });
     return () => {
       cancelled = true;
     };

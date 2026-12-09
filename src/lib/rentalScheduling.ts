@@ -969,79 +969,94 @@ export async function checkToyAvailabilitySupabase(params: {
   try {
     const discoveredRentalIds = new Set<string>();
 
-    if (requestedDates.length > 0) {
-      const rpcResponses = await Promise.all(
-        requestedDates.map(async (dateStr) => {
-          const dayStartIso = combineDateAndTimeToIso(dateStr, '09:00');
-          const dayEndIso = combineDateAndTimeToIso(dateStr, '19:00');
-          const { data, error } = await supabase.rpc('check_toys_availability', {
-            p_toy_ids: params.toyIds,
-            p_start_date: dayStartIso,
-            p_end_date: dayEndIso,
-            p_exclude_rental_id: params.excludeRentalId ?? null,
-          });
-          return { dateStr, data, error };
-        }),
-      );
+    const rpcExecution = (async () => {
+      if (requestedDates.length > 0) {
+        const rpcResponses = await Promise.all(
+          requestedDates.map(async (dateStr) => {
+            const dayStartIso = combineDateAndTimeToIso(dateStr, '09:00');
+            const dayEndIso = combineDateAndTimeToIso(dateStr, '19:00');
+            const { data, error } = await supabase.rpc('check_toys_availability', {
+              p_toy_ids: params.toyIds,
+              p_start_date: dayStartIso,
+              p_end_date: dayEndIso,
+              p_exclude_rental_id: params.excludeRentalId ?? null,
+            });
+            return { dateStr, data, error };
+          }),
+        );
 
-      if (rpcResponses.some((res) => res.error || !Array.isArray(res.data))) {
-        return localConflicts;
-      }
+        if (rpcResponses.some((res) => res.error || !Array.isArray(res.data))) {
+          return localConflicts;
+        }
 
-      for (const res of rpcResponses) {
-        const rows = res.data as Array<{
-          conflicting_rental_id: string;
-          conflicting_toy_id: string;
-        }>;
-        for (const row of rows) {
+        for (const res of rpcResponses) {
+          const rows = res.data as Array<{
+            conflicting_rental_id: string;
+            conflicting_toy_id: string;
+          }>;
+          for (const row of rows) {
+            if (row.conflicting_rental_id) {
+              discoveredRentalIds.add(row.conflicting_rental_id);
+            }
+          }
+        }
+      } else {
+        const { data, error } = await supabase.rpc('check_toys_availability', {
+          p_toy_ids: params.toyIds,
+          p_start_date: params.startIso,
+          p_end_date: params.endIso,
+          p_exclude_rental_id: params.excludeRentalId ?? null,
+        });
+
+        if (error || !Array.isArray(data)) {
+          return localConflicts;
+        }
+
+        for (const row of data as Array<{ conflicting_rental_id: string }>) {
           if (row.conflicting_rental_id) {
             discoveredRentalIds.add(row.conflicting_rental_id);
           }
         }
       }
-    } else {
-      const { data, error } = await supabase.rpc('check_toys_availability', {
-        p_toy_ids: params.toyIds,
-        p_start_date: params.startIso,
-        p_end_date: params.endIso,
-        p_exclude_rental_id: params.excludeRentalId ?? null,
-      });
 
-      if (error || !Array.isArray(data)) {
+      const missingIds = Array.from(discoveredRentalIds).filter(
+        (id) => !rentalById.has(id),
+      );
+
+      if (missingIds.length === 0) {
         return localConflicts;
       }
 
-      for (const row of data as Array<{ conflicting_rental_id: string }>) {
-        if (row.conflicting_rental_id) {
-          discoveredRentalIds.add(row.conflicting_rental_id);
-        }
+      const { data: extraRentals, error: extraErr } = await supabase
+        .from('rentals')
+        .select('*')
+        .in('id', missingIds)
+        .returns<Rental[]>();
+
+      if (extraErr || !Array.isArray(extraRentals) || extraRentals.length === 0) {
+        return localConflicts;
       }
-    }
 
-    const missingIds = Array.from(discoveredRentalIds).filter(
-      (id) => !rentalById.has(id),
-    );
+      const mergedRentals = [...params.rentals, ...extraRentals];
+      return checkToyAvailabilityLocal({
+        ...params,
+        rentals: mergedRentals,
+      });
+    })();
 
-    if (missingIds.length === 0) {
-      return localConflicts;
-    }
-
-    const { data: extraRentals, error: extraErr } = await supabase
-      .from('rentals')
-      .select('*')
-      .in('id', missingIds)
-      .returns<Rental[]>();
-
-    if (extraErr || !Array.isArray(extraRentals) || extraRentals.length === 0) {
-      return localConflicts;
-    }
-
-    const mergedRentals = [...params.rentals, ...extraRentals];
-    return checkToyAvailabilityLocal({
-      ...params,
-      rentals: mergedRentals,
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(
+        () => reject(new Error('Tempo limite na verificação de disponibilidade.')),
+        5000,
+      );
     });
-  } catch {
+
+    return await Promise.race([rpcExecution, timeoutPromise]);
+  } catch (err) {
+    console.warn(
+      '[LocaBrink] Falha ou lentidão ao consultar disponibilidade em rentals; mantendo estoque padrão:',
+      err instanceof Error ? err.message : err,
+    );
     return localConflicts;
   }
 }

@@ -172,8 +172,7 @@ export function PublicCatalogView({
       }
     });
     activeCatalogToys.forEach((t) => {
-      const clean = t.category?.trim();
-      if (!clean) return;
+      const clean = t.category?.trim() || 'Outros Brinquedos';
       const key = clean.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -234,19 +233,26 @@ export function PublicCatalogView({
       toys: activeCatalogToys,
       rentals,
       customers,
-    }).then((conflicts) => {
-      if (cancelled) return;
-      const map: Record<string, string> = {};
-      conflicts.forEach((c) => {
-        map[c.toyId] =
-          c.reason === 'maintenance'
-            ? 'Em manutenção preventiva'
-            : c.periodLabel
-              ? `Alocado em ${c.periodLabel}`
-              : `Alocado em ${formatShortDate(startIso)}`;
+    })
+      .then((conflicts) => {
+        if (cancelled) return;
+        const map: Record<string, string> = {};
+        conflicts.forEach((c) => {
+          map[c.toyId] =
+            c.reason === 'maintenance'
+              ? 'Em manutenção preventiva'
+              : c.periodLabel
+                ? `Alocado em ${c.periodLabel}`
+                : `Alocado em ${formatShortDate(startIso)}`;
+        });
+        setRemoteUnavailableMap(map);
+      })
+      .catch((err) => {
+        console.warn(
+          '[LocaBrink] Falha na verificação de disponibilidade do catálogo; mantendo estoque padrão:',
+          err instanceof Error ? err.message : err,
+        );
       });
-      setRemoteUnavailableMap(map);
-    });
 
     return () => {
       cancelled = true;

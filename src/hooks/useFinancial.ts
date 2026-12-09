@@ -243,35 +243,70 @@ export function useFinancialData() {
     }
 
     setIsLoading(true);
-    try {
-      const [rentalsRes, settingsRes] = await Promise.all([
-        supabase
+
+    const fetchRentalsSafe = async () => {
+      try {
+        const rentalsPromise = supabase
           .from('rentals')
           .select('*')
           .order('start_date', { ascending: false })
-          .returns<Rental[]>(),
-        supabase.from('settings').select('*').limit(1).returns<Settings[]>(),
-      ]);
-
-      if (rentalsRes.error) throw rentalsRes.error;
-      if (rentalsRes.data) {
-        setRentals(rentalsRes.data.map(normalizeRentalRow));
+          .returns<Rental[]>();
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          setTimeout(
+            () => reject(new Error('Tempo limite ao carregar reservas.')),
+            10000,
+          );
+        });
+        const rentalsRes = await Promise.race([rentalsPromise, timeoutPromise]);
+        if (rentalsRes.error) throw rentalsRes.error;
+        if (rentalsRes.data) {
+          setRentals(rentalsRes.data.map(normalizeRentalRow));
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Falha ao consultar reservas.';
+        console.warn(
+          '[LocaBrink] Falha ou lentidão ao consultar rentals; estoque usará stock_quantity padrão:',
+          msg,
+        );
       }
+    };
 
-      if (!settingsRes.error && settingsRes.data && settingsRes.data[0]) {
-        const merged = normalizeSettingsRecord(settingsRes.data[0]);
-        setSettings(merged);
-        persistCachedSettings(merged);
+    const fetchSettingsSafe = async () => {
+      try {
+        const settingsPromise = supabase
+          .from('settings')
+          .select('*')
+          .limit(1)
+          .returns<Settings[]>();
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          setTimeout(
+            () => reject(new Error('Tempo limite ao carregar configurações.')),
+            10000,
+          );
+        });
+        const settingsRes = await Promise.race([
+          settingsPromise,
+          timeoutPromise,
+        ]);
+        if (settingsRes.error) throw settingsRes.error;
+        if (settingsRes.data && settingsRes.data[0]) {
+          const merged = normalizeSettingsRecord(settingsRes.data[0]);
+          setSettings(merged);
+          persistCachedSettings(merged);
+        }
+      } catch (err) {
+        console.warn(
+          '[LocaBrink] Falha ao consultar settings; mantendo cache local:',
+          err instanceof Error ? err.message : err,
+        );
       }
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível sincronizar dados financeiros.',
-      );
-    } finally {
-      setIsLoading(false);
-    }
+    };
+
+    await Promise.allSettled([fetchRentalsSafe(), fetchSettingsSafe()]);
+    setIsLoading(false);
   }, []);
 
   useEffect(() => {
