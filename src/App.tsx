@@ -1013,7 +1013,7 @@ export default function App() {
         editingRental={null}
         customers={customers}
         toys={toys}
-        rentals={rentals}
+        rentals={activeRentals}
         defaultDepositPercentage={settings.default_deposit_percentage}
         onClose={() => setGlobalBookingOpen(false)}
         onSaveRental={async (payload) => {
