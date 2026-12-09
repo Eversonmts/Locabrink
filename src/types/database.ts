@@ -98,6 +98,8 @@ export interface Customer {
   event_address: string | null;
   notes: string | null;
   tenant_id?: string | null;
+  is_active?: boolean;
+  archived_at?: string | null;
   created_at: string;
   updated_at?: string | null;
 }
@@ -136,6 +138,8 @@ export interface Rental {
   seller_id?: string | null;
   driver_id?: string | null;
   tenant_id?: string | null;
+  archived_at?: string | null;
+  archived_by_customer?: boolean;
   created_at: string;
 }
 
