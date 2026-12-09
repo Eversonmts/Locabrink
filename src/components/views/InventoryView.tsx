@@ -13,8 +13,8 @@ import {
 } from 'lucide-react';
 import { formatBRL, TOY_STATUS_META } from '../../lib/formatters';
 import {
-  TOY_CATEGORIES,
   type Toy,
+  type ToyCategoryRecord,
   type ToyFormValues,
   type ToyStatus,
 } from '../../types/database';
@@ -24,6 +24,7 @@ import { ToyMedia } from '../ui/ToyMedia';
 
 interface InventoryViewProps {
   toys: Toy[];
+  categories: ToyCategoryRecord[];
   isLoading?: boolean;
   isSaving?: boolean;
   error?: string | null;
@@ -36,6 +37,23 @@ interface InventoryViewProps {
   ) => Promise<Toy>;
   onToggleToyStatus: (toyId: string, nextStatus: ToyStatus) => Promise<void> | void;
   onDeleteToy: (toyId: string) => Promise<void> | void;
+  onCreateCategory: (
+    name: string,
+    subcategories?: string[],
+  ) => Promise<ToyCategoryRecord>;
+  onUpdateCategory: (
+    id: string,
+    updates: { name?: string; subcategories?: string[] },
+  ) => Promise<ToyCategoryRecord>;
+  onDeleteCategory: (id: string) => Promise<void>;
+  onAddSubcategory: (
+    categoryId: string,
+    subcategoryName: string,
+  ) => Promise<ToyCategoryRecord>;
+  onRemoveSubcategory: (
+    categoryId: string,
+    subcategoryName: string,
+  ) => Promise<ToyCategoryRecord>;
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
 }
@@ -46,6 +64,7 @@ const PAGE_SIZE = 12;
 
 export function InventoryView({
   toys,
+  categories,
   isLoading = false,
   isSaving = false,
   error = null,
@@ -54,11 +73,17 @@ export function InventoryView({
   onUpdateToy,
   onToggleToyStatus,
   onDeleteToy,
+  onCreateCategory,
+  onUpdateCategory,
+  onDeleteCategory,
+  onAddSubcategory,
+  onRemoveSubcategory,
   externalCreateOpen = false,
   onCloseExternalCreate,
 }: InventoryViewProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [subcategoryFilter, setSubcategoryFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [currentPage, setCurrentPage] = useState(1);
@@ -90,14 +115,23 @@ export function InventoryView({
         statusFilter === 'all' || toy.status === statusFilter;
       const matchesCategory =
         categoryFilter === 'all' || toy.category === categoryFilter;
+      const matchesSubcategory =
+        subcategoryFilter === 'all' ||
+        (toy.subcategory ?? '') === subcategoryFilter;
       const matchesQuery =
         !query ||
         toy.name.toLowerCase().includes(query) ||
         toy.category.toLowerCase().includes(query) ||
-        (toy.description ?? '').toLowerCase().includes(query);
-      return matchesStatus && matchesCategory && matchesQuery;
+        (toy.subcategory ?? '').toLowerCase().includes(query) ||
+        (toy.description ?? '').toLowerCase().includes(query) ||
+        (toy.included_items ?? []).some((item) =>
+          item.name.toLowerCase().includes(query),
+        );
+      return (
+        matchesStatus && matchesCategory && matchesSubcategory && matchesQuery
+      );
     });
-  }, [toys, statusFilter, categoryFilter, search]);
+  }, [toys, statusFilter, categoryFilter, subcategoryFilter, search]);
 
   const totalPages = Math.max(1, Math.ceil(filteredToys.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -107,10 +141,26 @@ export function InventoryView({
   }, [filteredToys, safePage]);
 
   const availableCategories = useMemo(() => {
-    const set = new Set<string>([...TOY_CATEGORIES]);
-    toys.forEach((t) => set.add(t.category));
+    const set = new Set<string>(categories.map((c) => c.name));
+    toys.forEach((t) => {
+      if (t.category) set.add(t.category);
+    });
     return Array.from(set);
-  }, [toys]);
+  }, [categories, toys]);
+
+  const availableSubcategories = useMemo(() => {
+    if (categoryFilter === 'all') return [];
+    const matchedCategory = categories.find(
+      (c) => c.name.toLowerCase() === categoryFilter.toLowerCase(),
+    );
+    const set = new Set<string>(matchedCategory?.subcategories ?? []);
+    toys.forEach((t) => {
+      if (t.category === categoryFilter && t.subcategory) {
+        set.add(t.subcategory);
+      }
+    });
+    return Array.from(set);
+  }, [categories, categoryFilter, toys]);
 
   const openCreateModal = () => {
     setEditingToy(null);
@@ -252,6 +302,7 @@ export function InventoryView({
             value={categoryFilter}
             onChange={(e) => {
               setCategoryFilter(e.target.value);
+              setSubcategoryFilter('all');
               setCurrentPage(1);
             }}
             className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 focus:border-[#2563eb] focus:outline-none"
@@ -264,6 +315,25 @@ export function InventoryView({
             ))}
           </select>
 
+          {availableSubcategories.length > 0 && (
+            <select
+              aria-label="Filtrar por subcategoria"
+              value={subcategoryFilter}
+              onChange={(e) => {
+                setSubcategoryFilter(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 focus:border-[#2563eb] focus:outline-none"
+            >
+              <option value="all">Todas as subcategorias</option>
+              {availableSubcategories.map((sub) => (
+                <option key={sub} value={sub}>
+                  {sub}
+                </option>
+              ))}
+            </select>
+          )}
+
           <div className="relative w-full sm:w-72">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -273,7 +343,7 @@ export function InventoryView({
                 setSearch(e.target.value);
                 setCurrentPage(1);
               }}
-              placeholder="Buscar brinquedo ou descrição..."
+              placeholder="Buscar brinquedo, subcategoria ou kit..."
               className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563eb] focus:outline-none"
             />
           </div>
@@ -330,14 +400,17 @@ export function InventoryView({
 
                 <div className="flex flex-1 flex-col p-5">
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <div className="flex items-center gap-2">
-                      <span>{toy.category}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {toy.category}
+                        {toy.subcategory ? ` · ${toy.subcategory}` : ''}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className={`font-medium ${statusMeta.colorClass}`}>
                         {statusMeta.label}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
+                    <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
                       <span>{toy.default_duration_hours ?? 4}h</span>
                       {toy.photos.length > 1 && (
                         <span>· {toy.photos.length} fotos</span>
@@ -356,6 +429,15 @@ export function InventoryView({
                   {toy.description && (
                     <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-slate-600">
                       {toy.description}
+                    </p>
+                  )}
+
+                  {(toy.included_items?.length ?? 0) > 0 && (
+                    <p className="mt-2 truncate text-[11px] font-medium text-slate-500">
+                      Kit ({toy.included_items!.length}):{' '}
+                      {toy.included_items!
+                        .map((i) => `${i.quantity}x ${i.name}`)
+                        .join(', ')}
                     </p>
                   )}
 
@@ -458,7 +540,16 @@ export function InventoryView({
                         </div>
                       </td>
                       <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap tabular-nums">
-                        {toy.category} · {toy.default_duration_hours ?? 4}h
+                        <div>
+                          {toy.category}
+                          {toy.subcategory ? ` · ${toy.subcategory}` : ''} ·{' '}
+                          {toy.default_duration_hours ?? 4}h
+                        </div>
+                        {(toy.included_items?.length ?? 0) > 0 && (
+                          <div className="text-[11px] text-slate-400">
+                            Kit com {toy.included_items!.length} item(ns)
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
                         <span className={`text-xs font-medium ${statusMeta.colorClass}`}>
@@ -537,9 +628,15 @@ export function InventoryView({
       <ToyFormModal
         isOpen={isFormOpen}
         editingToy={editingToy}
+        categories={categories}
         isSaving={isSaving}
         onClose={closeFormModal}
         onSubmit={handleFormSubmit}
+        onCreateCategory={onCreateCategory}
+        onUpdateCategory={onUpdateCategory}
+        onDeleteCategory={onDeleteCategory}
+        onAddSubcategory={onAddSubcategory}
+        onRemoveSubcategory={onRemoveSubcategory}
       />
 
       {/* Modal de Detalhes com Galeria e Tarifas */}

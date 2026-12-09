@@ -3,17 +3,17 @@ import {
   ArrowRight,
   Calendar,
   ShoppingCart,
+  Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import { useCart } from '../../context/CartContext';
 import { formatBRL, formatShortDate } from '../../lib/formatters';
-import {
-  calculateRentalPricing,
-  combineDateAndTimeToIso,
-} from '../../lib/rentalScheduling';
+import { calculateMultiDateRentalPricing } from '../../lib/rentalScheduling';
 import type { Settings, Toy } from '../../types/database';
 import { getBrandThemeStyle } from './BrandIdentity';
+import { MultiDateSelector } from './MultiDateSelector';
 import { ToyMedia } from '../ui/ToyMedia';
 
 interface CartDrawerProps {
@@ -28,8 +28,7 @@ export function CartDrawer({
   onBrowseCatalog,
 }: CartDrawerProps) {
   const {
-    startDate,
-    endDate,
+    eventDates,
     cartToyIds,
     isDrawerOpen,
     removeFromCart,
@@ -46,16 +45,15 @@ export function CartDrawer({
   }, [allToys, cartToyIds]);
 
   const pricing = useMemo(
-    () => calculateRentalPricing(cartToys, startDate, endDate),
-    [cartToys, startDate, endDate],
+    () => calculateMultiDateRentalPricing(cartToys, eventDates),
+    [cartToys, eventDates],
   );
 
   if (!isDrawerOpen) return null;
 
-  const startIso = combineDateAndTimeToIso(startDate, '09:00');
-  const endIso = combineDateAndTimeToIso(endDate, '19:00');
-
   const themeVars = getBrandThemeStyle(settings?.primary_color);
+  const hasMultiDayDiscount =
+    pricing.totalDays >= 2 && pricing.discountAmount > 0;
 
   return (
     <div
@@ -92,7 +90,8 @@ export function CartDrawer({
                 Carrinho de Locação
               </h2>
               <p className="text-xs text-slate-500 tabular-nums">
-                {cartToys.length} brinquedo(s) selecionado(s)
+                {cartToys.length} brinquedo(s) · {pricing.totalDays}{' '}
+                {pricing.totalDays === 1 ? 'data' : 'datas'}
               </p>
             </div>
           </div>
@@ -107,25 +106,19 @@ export function CartDrawer({
           </button>
         </div>
 
-        {/* Data Selecionada do Evento */}
-        <div className="border-b border-slate-100 bg-[#f8fafc] px-6 py-3">
-          <div className="flex items-center justify-between gap-2 text-xs">
+        {/* Datas Selecionadas do Evento com Desconto Progressivo */}
+        <div className="border-b border-slate-100 bg-[#f8fafc] px-6 py-4">
+          <div className="mb-2.5 flex items-center justify-between gap-2 text-xs">
             <span className="flex items-center gap-1.5 font-semibold text-slate-700">
               <Calendar className="h-3.5 w-3.5 text-[#2563eb]" />
-              <span>Data do Evento:</span>
+              <span>Datas do Evento ({pricing.totalDays})</span>
             </span>
-            <span className="font-mono font-semibold text-slate-900 tabular-nums">
-              {formatShortDate(startIso)}
-              {startDate !== endDate ? ` até ${formatShortDate(endIso)}` : ''}
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              {pricing.perDate.map((d) => formatShortDate(d.dateStr)).join(' · ')}
             </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {pricing.weekdayCount > 0 &&
-              `${pricing.weekdayCount} dia(s) útil (Seg–Qui)`}
-            {pricing.weekdayCount > 0 && pricing.weekendCount > 0 && ' · '}
-            {pricing.weekendCount > 0 &&
-              `${pricing.weekendCount} dia(s) fim de semana/feriado (Sex–Dom)`}
-          </p>
+
+          <MultiDateSelector compact idPrefix="drawer-date" />
         </div>
 
         {/* Lista de Itens do Carrinho */}
@@ -137,7 +130,7 @@ export function CartDrawer({
                 Seu carrinho está vazio
               </p>
               <p className="mt-1 max-w-xs text-xs text-slate-500">
-                Adicione um ou mais brinquedos disponíveis na data escolhida para montar o combo da sua festa.
+                Adicione um ou mais brinquedos disponíveis nas datas escolhidas para montar o combo da sua festa.
               </p>
               <button
                 type="button"
@@ -157,6 +150,8 @@ export function CartDrawer({
                   (p) => p.toyId === toy.id,
                 );
                 const subtotal = breakdown?.subtotal ?? toy.price_weekend;
+                const rawSubtotal =
+                  breakdown?.subtotalWithoutDiscount ?? subtotal;
 
                 return (
                   <div
@@ -201,12 +196,19 @@ export function CartDrawer({
                               ? `${formatBRL(toy.price_weekday)}/dia (Útil)`
                               : `Útil ${formatBRL(toy.price_weekday)} · FDS ${formatBRL(toy.price_weekend)}`}
                         </span>
-                        <span
-                          style={{ color: 'var(--brand-primary)' }}
-                          className="font-mono text-sm font-bold tabular-nums"
-                        >
-                          {formatBRL(subtotal)}
-                        </span>
+                        <div className="text-right">
+                          {rawSubtotal > subtotal && (
+                            <span className="mr-1.5 font-mono text-[11px] text-slate-400 line-through tabular-nums">
+                              {formatBRL(rawSubtotal)}
+                            </span>
+                          )}
+                          <span
+                            style={{ color: 'var(--brand-primary)' }}
+                            className="font-mono text-sm font-bold tabular-nums"
+                          >
+                            {formatBRL(subtotal)}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -228,16 +230,57 @@ export function CartDrawer({
           )}
         </div>
 
-        {/* Rodapé com Total Acumulado e Checkout */}
+        {/* Rodapé com Banner Dinâmico de Economia, Breakdown e Checkout */}
         {cartToys.length > 0 && (
           <div className="space-y-3 border-t border-slate-200 bg-[#f8fafc] px-6 py-4">
-            <div className="flex items-baseline justify-between">
-              <span className="text-xs font-semibold text-slate-600">
-                Total Acumulado do Combo ({cartToys.length} item(ns))
-              </span>
-              <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
-                {formatBRL(pricing.totalPrice)}
-              </span>
+            {/* Banner Dinâmico de Incentivo / Economia */}
+            {pricing.totalDays <= 1 ? (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <p className="leading-snug">
+                  <strong>Dica:</strong> Adicione uma 2ª data e ganhe{' '}
+                  <strong>25% de desconto</strong> na diária extra (e{' '}
+                  <strong>50%</strong> a partir da 3ª data)!
+                </p>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+                <Tag className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <p className="leading-snug font-medium">
+                  Parabéns! Você está economizando{' '}
+                  <strong className="font-mono text-emerald-700 tabular-nums">
+                    {formatBRL(pricing.discountAmount)}
+                  </strong>{' '}
+                  neste pacote!
+                </p>
+              </div>
+            )}
+
+            {/* Resumo Financeiro Detalhado */}
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Subtotal sem desconto</span>
+                <span className="font-mono font-medium tabular-nums">
+                  {formatBRL(pricing.subtotalWithoutDiscount)}
+                </span>
+              </div>
+              {hasMultiDayDiscount && (
+                <div className="flex items-center justify-between text-emerald-700">
+                  <span className="font-medium">Desconto Multidias</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    - {formatBRL(pricing.discountAmount)}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
+                <span className="text-xs font-bold text-slate-800">
+                  Total Final a Pagar ({cartToys.length}{' '}
+                  {cartToys.length === 1 ? 'item' : 'itens'})
+                </span>
+                <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                  {formatBRL(pricing.totalPrice)}
+                </span>
+              </div>
             </div>
 
             <button

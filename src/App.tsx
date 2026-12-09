@@ -17,15 +17,18 @@ import { PublicToyDetailView } from './components/views/PublicToyDetailView';
 import { RentalsCalendarView } from './components/views/RentalsCalendarView';
 import { SettingsView } from './components/views/SettingsView';
 import { TeamView } from './components/views/TeamView';
+import { TransportView } from './components/views/TransportView';
 import { CartProvider } from './context/CartContext';
 import { useCustomers } from './hooks/useCustomers';
 import { useFinancialData } from './hooks/useFinancial';
 import { useNotifications } from './hooks/useNotifications';
+import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
 import { formatShortDate } from './lib/formatters';
+import { areDatesSequential, sortUniqueDates } from './lib/rentalScheduling';
 import {
   ensureSupabaseClient,
-  verifyAdminSession,
+  verifyTeamSession,
   type AdminSessionUser,
 } from './lib/supabase';
 import type { AdminSection, CustomerFormValues, Rental } from './types/database';
@@ -36,6 +39,7 @@ const SECTION_PATH_MAP: Record<AdminSection, string> = {
   clientes: '/admin/customers',
   reservas: '/admin/rentals',
   contratos: '/admin/contracts',
+  transporte: '/admin/transport',
   financeiro: '/admin/financial',
   equipe: '/admin/team',
   configuracoes: '/admin/settings',
@@ -47,6 +51,7 @@ type PublicRoute =
   | { kind: 'catalog' }
   | { kind: 'toy'; slug: string }
   | { kind: 'client_portal' }
+  | { kind: 'transport' }
   | { kind: 'sign'; rentalId: string };
 
 function resolveSectionFromPath(pathname: string): AdminSection {
@@ -54,6 +59,12 @@ function resolveSectionFromPath(pathname: string): AdminSection {
   if (pathname.startsWith('/admin/customers')) return 'clientes';
   if (pathname.startsWith('/admin/rentals')) return 'reservas';
   if (pathname.startsWith('/admin/contracts')) return 'contratos';
+  if (
+    pathname.startsWith('/admin/transport') ||
+    pathname.startsWith('/admin/transporte')
+  ) {
+    return 'transporte';
+  }
   if (
     pathname.startsWith('/admin/financial') ||
     pathname.startsWith('/admin/finance')
@@ -103,6 +114,9 @@ function resolvePublicRoute(pathname: string): PublicRoute {
     pathname === '/cliente/contratos/'
   ) {
     return { kind: 'client_portal' };
+  }
+  if (pathname === '/transporte' || pathname === '/transporte/') {
+    return { kind: 'transport' };
   }
   if (pathname === '/catalogo' || pathname === '/catalogo/') {
     return { kind: 'catalog' };
@@ -163,6 +177,16 @@ export default function App() {
   } = useToys();
 
   const {
+    categories: toyCategories,
+    refreshCategories: refreshToyCategories,
+    createCategory,
+    updateCategory,
+    deleteCategory,
+    addSubcategory,
+    removeSubcategory,
+  } = useToyCategories();
+
+  const {
     customers,
     isLoading: isCustomersLoading,
     isSaving: isCustomersSaving,
@@ -193,7 +217,9 @@ export default function App() {
 
   const [adminAuthLoading, setAdminAuthLoading] = useState(true);
   const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
+  const [teamUser, setTeamUser] = useState<AdminSessionUser | null>(null);
   const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+  const [teamAuthError, setTeamAuthError] = useState<string | null>(null);
 
   const isAdminViewport = publicRoute.kind === 'none';
   const {
@@ -222,6 +248,7 @@ export default function App() {
       if (!client) {
         if (!cancelled) {
           setAdminUser(null);
+          setTeamUser(null);
           setAdminAuthLoading(false);
         }
         return;
@@ -236,24 +263,44 @@ export default function App() {
       if (!activeToken) {
         if (!cancelled) {
           setAdminUser(null);
+          setTeamUser(null);
           setAdminAuthLoading(false);
         }
         return;
       }
 
-      const verification = await verifyAdminSession(activeToken);
+      const verification = await verifyTeamSession(activeToken);
       if (cancelled) return;
 
       if (verification.ok && verification.user) {
-        setAdminUser(verification.user);
-        setAdminAuthError(null);
+        setTeamUser(verification.user);
+        setTeamAuthError(null);
+        if (verification.user.role === 'admin') {
+          setAdminUser(verification.user);
+          setAdminAuthError(null);
+        } else {
+          const isTransportPath =
+            typeof window !== 'undefined' &&
+            window.location.pathname.startsWith('/transporte');
+          if (!isTransportPath) {
+            await client.auth.signOut();
+            if (!cancelled) setTeamUser(null);
+          }
+          if (!cancelled) {
+            setAdminUser(null);
+            setAdminAuthError(
+              'Acesso restrito a administradores. Seu usuário não possui perfil admin.',
+            );
+          }
+        }
       } else {
         await client.auth.signOut();
         if (!cancelled) {
           setAdminUser(null);
-          setAdminAuthError(
-            verification.error || 'Acesso restrito a administradores.',
-          );
+          setTeamUser(null);
+          const msg = verification.error || 'Acesso restrito à equipe cadastrada.';
+          setAdminAuthError(msg);
+          setTeamAuthError(msg);
         }
       }
       if (!cancelled) {
@@ -266,6 +313,7 @@ export default function App() {
       if (!client || cancelled) {
         if (!cancelled) {
           setAdminUser(null);
+          setTeamUser(null);
           setAdminAuthLoading(false);
         }
         return;
@@ -277,6 +325,7 @@ export default function App() {
         if (cancelled) return;
         if (event === 'SIGNED_OUT' || !session?.access_token) {
           setAdminUser(null);
+          setTeamUser(null);
           setAdminAuthLoading(false);
           return;
         }
@@ -307,7 +356,9 @@ export default function App() {
       await client.auth.signOut();
     }
     setAdminUser(null);
+    setTeamUser(null);
     setAdminAuthError(null);
+    setTeamAuthError(null);
   };
 
   useEffect(() => {
@@ -421,8 +472,10 @@ export default function App() {
   const handlePublicPreBooking = async (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    eventDates: string[];
     startIso: string;
     endIso: string;
+    discountAmount: number;
     totalPrice: number;
   }): Promise<Rental> => {
     const normalizedDoc = params.customerValues.cpf_cnpj.replace(/\D/g, '');
@@ -433,11 +486,20 @@ export default function App() {
     const customer =
       existingCustomer ?? (await createCustomer(params.customerValues));
 
+    const sortedDates = sortUniqueDates(params.eventDates);
+    if (sortedDates.length === 0 || !areDatesSequential(sortedDates)) {
+      throw new Error(
+        'As datas selecionadas precisam ser sequenciais (dias consecutivos).',
+      );
+    }
+
     const createdRental = await createRental({
       customer_id: customer.id,
       toy_ids: params.toyIds,
       start_date: params.startIso,
       end_date: params.endIso,
+      event_dates: sortedDates.length > 0 ? sortedDates : null,
+      discount_amount: Math.max(0, Number(params.discountAmount) || 0),
       total_price: params.totalPrice,
       status: 'pendente_analise',
       payment_status: 'unpaid',
@@ -450,11 +512,15 @@ export default function App() {
       params.toyIds.length > 1
         ? `${firstToyName} (+${params.toyIds.length - 1} item)`
         : firstToyName;
+    const datesNotice =
+      sortedDates.length > 1
+        ? sortedDates.map((d) => formatShortDate(d)).join(', ')
+        : formatShortDate(params.startIso);
 
     void emitNotification({
       type: 'pre_booking',
       title: 'Nova Pré-Reserva Recebida',
-      message: `${customer.full_name} solicitou ${toySummary} para ${formatShortDate(params.startIso)}.`,
+      message: `${customer.full_name} solicitou ${toySummary} para ${datesNotice}.`,
       link: `/admin/rentals/${createdRental.id}/edit`,
       rental_id: createdRental.id,
     });
@@ -616,6 +682,7 @@ export default function App() {
         ) : (
           <PublicCatalogView
             toys={toys}
+            categories={toyCategories}
             rentals={rentals}
             customers={customers}
             settings={settings}
@@ -626,6 +693,63 @@ export default function App() {
           />
         )}
       </CartProvider>
+    );
+  }
+
+  /* --------------------------------------------------------------------------
+   * ROTA DA EQUIPE DE TRANSPORTE (/transporte)
+   * -------------------------------------------------------------------------- */
+  if (publicRoute.kind === 'transport') {
+    if (adminAuthLoading) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#f8fafc] px-4 text-slate-900">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-8 py-7 shadow-sm">
+            <Loader2 className="h-7 w-7 animate-spin text-[#2563eb]" />
+            <p className="text-sm font-medium text-slate-600">
+              Verificando sessão da equipe de transporte...
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    if (!teamUser) {
+      return (
+        <LoginView
+          companyName={settings.company_name}
+          initialError={teamAuthError}
+          redirectPath="/transporte"
+          panelTitle="Acesso da Equipe de Transporte"
+          panelSubtitle="Informe seu e-mail cadastrado na equipe para receber o link de acesso ao checklist de entregas e retiradas."
+          sidebarFooterLabel={`Equipe de Transporte · ${settings.company_name}`}
+          sessionVerifier={verifyTeamSession}
+          onAuthenticated={(user) => {
+            setTeamAuthError(null);
+            setTeamUser(user);
+            if (user.role === 'admin') {
+              setAdminUser(user);
+            }
+            setAdminAuthLoading(false);
+          }}
+          onOpenCatalog={() => handleOpenCatalog()}
+        />
+      );
+    }
+
+    return (
+      <TransportView
+        rentals={rentals}
+        customers={customers}
+        toys={toys}
+        settings={settings}
+        onUpdateRental={updateRental}
+        isStandalone
+        teamUser={teamUser}
+        onSignOut={() => {
+          void handleAdminSignOut();
+        }}
+        onOpenAdmin={handleOpenAdmin}
+      />
     );
   }
 
@@ -702,6 +826,7 @@ export default function App() {
         {activeSection === 'dashboard' && (
           <DashboardView
             toys={toys}
+            categories={toyCategories}
             customers={customers}
             rentals={rentals}
             settings={settings}
@@ -714,6 +839,7 @@ export default function App() {
         {activeSection === 'inventario' && (
           <InventoryView
             toys={toys}
+            categories={toyCategories}
             isLoading={isToysLoading}
             isSaving={isToysSaving}
             error={toysError}
@@ -722,6 +848,11 @@ export default function App() {
             onUpdateToy={updateToy}
             onToggleToyStatus={updateToyStatus}
             onDeleteToy={deleteToy}
+            onCreateCategory={createCategory}
+            onUpdateCategory={updateCategory}
+            onDeleteCategory={deleteCategory}
+            onAddSubcategory={addSubcategory}
+            onRemoveSubcategory={removeSubcategory}
             externalCreateOpen={inventoryCreateOpen}
             onCloseExternalCreate={() => setInventoryCreateOpen(false)}
           />
@@ -788,6 +919,16 @@ export default function App() {
           />
         )}
 
+        {activeSection === 'transporte' && (
+          <TransportView
+            rentals={rentals}
+            customers={customers}
+            toys={toys}
+            settings={settings}
+            onUpdateRental={updateRental}
+          />
+        )}
+
         {activeSection === 'financeiro' && (
           <FinanceView
             rentals={rentals}
@@ -816,6 +957,7 @@ export default function App() {
             onSyncAllData={async () => {
               await Promise.all([
                 refreshToys(),
+                refreshToyCategories(),
                 refreshCustomers(),
                 refreshFinancial(),
                 refreshNotifications(),

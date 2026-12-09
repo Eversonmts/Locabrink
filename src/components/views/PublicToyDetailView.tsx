@@ -8,8 +8,11 @@ import {
   FileText,
   Instagram,
   Link2,
+  PackageCheck,
   Ruler,
   ShoppingCart,
+  Sparkles,
+  Tag,
   Zap,
 } from 'lucide-react';
 import { useCart } from '../../context/CartContext';
@@ -22,10 +25,12 @@ import {
   slugifyToyName,
 } from '../../lib/formatters';
 import {
-  calculateRentalPricing,
+  areDatesSequential,
+  calculateMultiDateRentalPricing,
   checkToyAvailabilityLocal,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
+  sortUniqueDates,
 } from '../../lib/rentalScheduling';
 import type {
   Customer,
@@ -40,6 +45,7 @@ import {
 } from '../storefront/BrandIdentity';
 import { CartDrawer } from '../storefront/CartDrawer';
 import { FloatingWhatsAppButton } from '../storefront/FloatingWhatsAppButton';
+import { MultiDateSelector } from '../storefront/MultiDateSelector';
 import { PublicBookingModal } from '../storefront/PublicBookingModal';
 import { ToyMedia } from '../ui/ToyMedia';
 
@@ -54,8 +60,10 @@ interface PublicToyDetailViewProps {
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    eventDates: string[];
     startIso: string;
     endIso: string;
+    discountAmount: number;
     totalPrice: number;
   }) => Promise<Rental>;
 }
@@ -71,12 +79,12 @@ export function PublicToyDetailView({
   onSubmitPublicPreBooking,
 }: PublicToyDetailViewProps) {
   const {
+    eventDates,
     startDate,
     endDate,
     eventLocation,
     cartToyIds,
     isCheckoutOpen,
-    setEventDates,
     toggleCartItem,
     reserveNow,
     openDrawer,
@@ -111,6 +119,8 @@ export function PublicToyDetailView({
     setSelectedPhotoIdx(0);
   }, [toy?.id]);
 
+  const sortedDates = useMemo(() => sortUniqueDates(eventDates), [eventDates]);
+
   const startIso = useMemo(
     () => combineDateAndTimeToIso(startDate, '09:00'),
     [startDate],
@@ -120,15 +130,12 @@ export function PublicToyDetailView({
     [endDate],
   );
 
-  const isDateRangeValid = useMemo(() => {
-    const s = new Date(startIso).getTime();
-    const e = new Date(endIso).getTime();
-    return !Number.isNaN(s) && !Number.isNaN(e) && e > s;
-  }, [startIso, endIso]);
+  const isDateSelectionValid =
+    sortedDates.length > 0 && areDatesSequential(sortedDates);
 
   useEffect(() => {
     let cancelled = false;
-    if (!toy || !isDateRangeValid) {
+    if (!toy || !isDateSelectionValid) {
       setRemoteConflictMsg(null);
       return;
     }
@@ -136,6 +143,7 @@ export function PublicToyDetailView({
       toyIds: [toy.id],
       startIso,
       endIso,
+      eventDates: sortedDates,
       toys: activeToys,
       rentals,
       customers,
@@ -146,17 +154,27 @@ export function PublicToyDetailView({
     return () => {
       cancelled = true;
     };
-  }, [toy, isDateRangeValid, startIso, endIso, activeToys, rentals, customers]);
+  }, [
+    toy,
+    isDateSelectionValid,
+    startIso,
+    endIso,
+    sortedDates,
+    activeToys,
+    rentals,
+    customers,
+  ]);
 
   const availability = useMemo(() => {
     if (!toy) return { available: false, reason: 'Brinquedo não encontrado' };
-    if (!isDateRangeValid) {
+    if (!isDateSelectionValid) {
       return { available: false, reason: 'Selecione uma data válida' };
     }
     const localConflicts = checkToyAvailabilityLocal({
       toyIds: [toy.id],
       startIso,
       endIso,
+      eventDates: sortedDates,
       toys: activeToys,
       rentals,
       customers,
@@ -176,9 +194,10 @@ export function PublicToyDetailView({
     return { available: true };
   }, [
     toy,
-    isDateRangeValid,
+    isDateSelectionValid,
     startIso,
     endIso,
+    sortedDates,
     activeToys,
     rentals,
     customers,
@@ -186,11 +205,12 @@ export function PublicToyDetailView({
   ]);
 
   useEffect(() => {
-    if (!isDateRangeValid) return;
+    if (!isDateSelectionValid) return;
     const allConflicts = checkToyAvailabilityLocal({
       toyIds: activeToys.map((t) => t.id),
       startIso,
       endIso,
+      eventDates: sortedDates,
       toys: activeToys,
       rentals,
       customers,
@@ -204,7 +224,8 @@ export function PublicToyDetailView({
     activeToys,
     startIso,
     endIso,
-    isDateRangeValid,
+    sortedDates,
+    isDateSelectionValid,
     rentals,
     customers,
     pruneUnavailableFromCart,
@@ -219,8 +240,8 @@ export function PublicToyDetailView({
 
   const pricing = useMemo(() => {
     if (!toy) return null;
-    return calculateRentalPricing([toy], startDate, endDate);
-  }, [toy, startDate, endDate]);
+    return calculateMultiDateRentalPricing([toy], sortedDates);
+  }, [toy, sortedDates]);
 
   if (!toy) {
     return (
@@ -383,13 +404,25 @@ export function PublicToyDetailView({
               <h2 className="font-display text-base font-semibold text-slate-900">
                 Especificações do Brinquedo
               </h2>
-              <div className="mt-3 grid grid-cols-1 gap-3 border-b border-slate-100 pb-4 text-xs sm:grid-cols-2">
+              <div
+                className={`mt-3 grid grid-cols-1 gap-3 border-b border-slate-100 pb-4 text-xs ${
+                  toy.subcategory ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                }`}
+              >
                 <div className="rounded-lg bg-[#f8fafc] p-3">
                   <span className="block text-slate-500">Categoria</span>
                   <span className="mt-0.5 block font-semibold text-slate-900">
                     {toy.category}
                   </span>
                 </div>
+                {toy.subcategory && (
+                  <div className="rounded-lg bg-[#f8fafc] p-3">
+                    <span className="block text-slate-500">Subcategoria</span>
+                    <span className="mt-0.5 block font-semibold text-slate-900">
+                      {toy.subcategory}
+                    </span>
+                  </div>
+                )}
                 <div className="rounded-lg bg-[#f8fafc] p-3">
                   <span className="flex items-center gap-1 text-slate-500">
                     <Ruler className="h-3.5 w-3.5" />
@@ -404,6 +437,30 @@ export function PublicToyDetailView({
                 {toy.description ||
                   'Equipamento inflável profissional higienizado, acompanha motor soprador compatível 110V/220V, lona de proteção e kit de ancoragem.'}
               </p>
+
+              {(toy.included_items?.length ?? 0) > 0 && (
+                <div className="mt-5 rounded-xl border border-blue-100 bg-blue-50/50 p-4">
+                  <h3 className="flex items-center gap-1.5 font-display text-xs font-bold text-slate-900">
+                    <PackageCheck className="h-4 w-4 text-[#2563eb]" />
+                    <span>O que acompanha este brinquedo:</span>
+                  </h3>
+                  <ul className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {toy.included_items!.map((item, idx) => (
+                      <li
+                        key={`${item.name}-${idx}`}
+                        className="flex items-center gap-2 rounded-lg border border-blue-100 bg-white px-3 py-2 text-xs text-slate-700"
+                      >
+                        <span className="inline-flex min-w-[26px] items-center justify-center rounded bg-[#2563eb]/10 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#2563eb] tabular-nums">
+                          {item.quantity}x
+                        </span>
+                        <span className="font-medium text-slate-900">
+                          {item.name}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </section>
           </div>
 
@@ -414,6 +471,7 @@ export function PublicToyDetailView({
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-[#2563eb]">
                     {toy.category}
+                    {toy.subcategory ? ` · ${toy.subcategory}` : ''}
                   </span>
                   <button
                     type="button"
@@ -472,49 +530,14 @@ export function PublicToyDetailView({
                 </div>
               </div>
 
-              {/* Escolha da Data do Evento */}
+              {/* Escolha das Datas do Evento */}
               <div className="space-y-3 border-t border-slate-100 pt-4">
                 <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                   <Calendar className="h-3.5 w-3.5 text-[#2563eb]" />
-                  <span>Selecione a Data do Evento</span>
+                  <span>Selecione as Datas do Evento</span>
                 </h2>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="detail-start-date"
-                      className="block text-[11px] font-medium text-slate-500"
-                    >
-                      Data Início
-                    </label>
-                    <input
-                      id="detail-start-date"
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setEventDates(val, val > endDate ? val : endDate);
-                      }}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="detail-end-date"
-                      className="block text-[11px] font-medium text-slate-500"
-                    >
-                      Data Fim
-                    </label>
-                    <input
-                      id="detail-end-date"
-                      type="date"
-                      min={startDate}
-                      value={endDate}
-                      onChange={(e) => setEventDates(startDate, e.target.value)}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-                    />
-                  </div>
-                </div>
+                <MultiDateSelector idPrefix="detail-event-date" />
               </div>
 
               {/* Checagem Instantânea de Disponibilidade */}
@@ -523,7 +546,10 @@ export function PublicToyDetailView({
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                   <div>
                     <p className="font-semibold text-emerald-800">
-                      Disponível em {formatShortDate(startIso)}
+                      Disponível{' '}
+                      {sortedDates.length > 1
+                        ? `em todas as ${sortedDates.length} datas`
+                        : `em ${formatShortDate(sortedDates[0] ?? startDate)}`}
                     </p>
                     <p className="mt-0.5 text-emerald-700">
                       Livre para adicionar ao carrinho ou reservar agora.
@@ -538,7 +564,7 @@ export function PublicToyDetailView({
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
                   <div>
                     <p className="font-semibold text-[#ef4444]">
-                      INDISPONÍVEL na data selecionada
+                      INDISPONÍVEL na(s) data(s) selecionada(s)
                     </p>
                     <p className="mt-0.5 text-slate-700">
                       {availability.reason} Escolha outra data ou clique em &ldquo;Ver Todo o Catálogo&rdquo;.
@@ -547,30 +573,55 @@ export function PublicToyDetailView({
                 </div>
               )}
 
-              {/* Resumo do Cálculo para o Período */}
-              {pricing && isDateRangeValid && (
-                <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
-                  <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>
-                      {pricing.weekdayCount > 0 &&
-                        `${pricing.weekdayCount} dia(s) útil`}
-                      {pricing.weekdayCount > 0 &&
-                        pricing.weekendCount > 0 &&
-                        ' + '}
-                      {pricing.weekendCount > 0 &&
-                        `${pricing.weekendCount} dia(s) fds/feriado`}
-                    </span>
-                    <span className="font-mono text-xs text-slate-500 tabular-nums">
-                      {pricing.totalDays} diária(s)
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex items-baseline justify-between">
-                    <span className="text-xs font-semibold text-slate-700">
-                      Valor deste item no período
-                    </span>
-                    <span className="font-mono text-2xl font-bold text-[#2563eb] tabular-nums">
-                      {formatBRL(pricing.totalPrice)}
-                    </span>
+              {/* Banner Dinâmico + Resumo do Cálculo Progressivo */}
+              {pricing && isDateSelectionValid && (
+                <div className="space-y-2.5">
+                  {pricing.totalDays <= 1 ? (
+                    <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                      <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                      <p className="leading-snug">
+                        <strong>Dica:</strong> Adicione uma 2ª data e ganhe{' '}
+                        <strong>25% de desconto</strong> na diária extra (e{' '}
+                        <strong>50%</strong> a partir da 3ª data)!
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+                      <Tag className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                      <p className="leading-snug font-medium">
+                        Parabéns! Você está economizando{' '}
+                        <strong className="font-mono text-emerald-700 tabular-nums">
+                          {formatBRL(pricing.discountAmount)}
+                        </strong>{' '}
+                        neste pacote!
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-slate-600">
+                      <span>Subtotal sem desconto</span>
+                      <span className="font-mono font-medium tabular-nums">
+                        {formatBRL(pricing.subtotalWithoutDiscount)}
+                      </span>
+                    </div>
+                    {pricing.discountAmount > 0 && (
+                      <div className="flex items-center justify-between text-xs text-emerald-700">
+                        <span className="font-medium">Desconto Multidias</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          - {formatBRL(pricing.discountAmount)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Total Final ({pricing.totalDays}{' '}
+                        {pricing.totalDays === 1 ? 'data' : 'datas'})
+                      </span>
+                      <span className="font-mono text-2xl font-bold text-[#2563eb] tabular-nums">
+                        {formatBRL(pricing.totalPrice)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -660,8 +711,7 @@ export function PublicToyDetailView({
       <PublicBookingModal
         isOpen={isCheckoutOpen}
         selectedToys={cartToys.length > 0 ? cartToys : [toy]}
-        startDate={startDate}
-        endDate={endDate}
+        eventDates={sortedDates}
         initialEventLocation={eventLocation}
         allToys={activeToys}
         rentals={rentals}

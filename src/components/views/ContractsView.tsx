@@ -26,6 +26,7 @@ import {
 } from '../../lib/documentTemplates';
 import {
   formatBRL,
+  formatRentalDatesLabel,
   formatShortDate,
   formatTimeRange,
 } from '../../lib/formatters';
@@ -195,7 +196,7 @@ export function ContractsView({
                       {customer?.full_name ?? 'Cliente'}
                     </p>
                     <p className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
-                      {formatShortDate(rental.start_date)} ·{' '}
+                      {formatRentalDatesLabel(rental)} ·{' '}
                       {formatBRL(rental.total_price)}
                     </p>
                   </div>
@@ -433,7 +434,7 @@ export function ContractsView({
                       Evento e Endereço de Montagem
                     </span>
                     <span className="block font-mono text-xs font-medium text-slate-800 tabular-nums">
-                      {formatShortDate(activeRental.start_date)} ·{' '}
+                      {formatRentalDatesLabel(activeRental)} ·{' '}
                       {formatTimeRange(
                         activeRental.start_date,
                         activeRental.end_date,
@@ -449,15 +450,36 @@ export function ContractsView({
 
                 <div>
                   <h3 className="text-xs font-semibold text-slate-500">
-                    Equipamentos Alocados
+                    Equipamentos Alocados e Itens de Separação
                   </h3>
-                  <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-800">
+                  <ul className="mt-2 space-y-2 text-slate-800">
                     {activeToys.map((toy) => (
-                      <li key={toy.id}>
-                        {toy.name}{' '}
-                        <span className="text-xs text-slate-500">
-                          ({toy.category})
-                        </span>
+                      <li
+                        key={toy.id}
+                        className="rounded-lg border border-slate-100 bg-[#f8fafc] px-3.5 py-2.5"
+                      >
+                        <div className="font-medium text-slate-900">
+                          {toy.name}{' '}
+                          <span className="text-xs font-normal text-slate-500">
+                            ({toy.category}
+                            {toy.subcategory ? ` · ${toy.subcategory}` : ''})
+                          </span>
+                        </div>
+                        {(toy.included_items?.length ?? 0) > 0 && (
+                          <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                            {toy.included_items!.map((item, idx) => (
+                              <li
+                                key={`${toy.id}-kit-${idx}`}
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700"
+                              >
+                                <span className="font-mono font-semibold text-[#2563eb] tabular-nums">
+                                  {item.quantity}x
+                                </span>{' '}
+                                {item.name}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -536,7 +558,7 @@ export function ContractsView({
                       Conferência de Montagem e Entrega
                     </h3>
                     <ul className="mt-2.5 space-y-2 rounded-lg border border-slate-200 p-4 text-xs text-slate-700">
-                      {buildDeliveryInspectionItems().map((item, idx) => (
+                      {buildDeliveryInspectionItems(activeToys).map((item, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <span className="font-mono text-slate-400">
                             [ ]
@@ -554,7 +576,7 @@ export function ContractsView({
                       Vistoria de Retirada e Devolução
                     </h3>
                     <ul className="mt-2.5 space-y-2 rounded-lg border border-slate-200 p-4 text-xs text-slate-700">
-                      {buildPickupInspectionItems().map((item, idx) => (
+                      {buildPickupInspectionItems(activeToys).map((item, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <span className="font-mono text-slate-400">
                             [ ]

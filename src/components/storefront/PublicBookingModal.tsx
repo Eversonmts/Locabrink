@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calendar,
   CheckCircle2,
   ExternalLink,
   FileText,
   MessageCircle,
+  Sparkles,
+  Tag,
   X,
 } from 'lucide-react';
 import {
@@ -16,9 +19,11 @@ import {
   maskWhatsAppPhone,
 } from '../../lib/formatters';
 import {
-  calculateRentalPricing,
+  areDatesSequential,
+  calculateMultiDateRentalPricing,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
+  sortUniqueDates,
 } from '../../lib/rentalScheduling';
 import { getBrandThemeStyle } from './BrandIdentity';
 import type {
@@ -32,8 +37,7 @@ import type {
 interface PublicBookingModalProps {
   isOpen: boolean;
   selectedToys: Toy[];
-  startDate: string;
-  endDate: string;
+  eventDates: string[];
   initialEventLocation: string;
   allToys: Toy[];
   rentals: Rental[];
@@ -43,8 +47,10 @@ interface PublicBookingModalProps {
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    eventDates: string[];
     startIso: string;
     endIso: string;
+    discountAmount: number;
     totalPrice: number;
   }) => Promise<Rental>;
   onSuccessResetSelection: () => void;
@@ -54,8 +60,7 @@ interface PublicBookingModalProps {
 export function PublicBookingModal({
   isOpen,
   selectedToys,
-  startDate,
-  endDate,
+  eventDates,
   initialEventLocation,
   allToys,
   rentals,
@@ -93,18 +98,26 @@ export function PublicBookingModal({
     setSubmitError(null);
   }, [isOpen, initialEventLocation]);
 
+  const sortedDates = useMemo(() => sortUniqueDates(eventDates), [eventDates]);
+
   const pricing = useMemo(
-    () => calculateRentalPricing(selectedToys, startDate, endDate),
-    [selectedToys, startDate, endDate],
+    () => calculateMultiDateRentalPricing(selectedToys, sortedDates),
+    [selectedToys, sortedDates],
   );
 
   if (!isOpen) return null;
 
-  const startIso = combineDateAndTimeToIso(startDate, '09:00');
-  const endIso = combineDateAndTimeToIso(endDate, '19:00');
+  const firstDate = sortedDates[0] ?? '';
+  const lastDate = sortedDates[sortedDates.length - 1] ?? firstDate;
+  const startIso = combineDateAndTimeToIso(firstDate, '09:00');
+  const endIso = combineDateAndTimeToIso(lastDate, '19:00');
   const resolvedEventAddress = sameAddress
     ? address.trim()
     : eventAddress.trim();
+
+  const datesFormattedSummary = sortedDates
+    .map((d, i) => `${formatShortDate(d)} (${pricing.perDate[i]?.badgeLabel ?? 'Valor normal'})`)
+    .join(' | ');
 
   const buildAdminWhatsAppUrl = (rentalId: string): string | null => {
     const adminBase = buildWhatsAppHref(
@@ -129,10 +142,16 @@ export function PublicBookingModal({
       `📧 *E-mail:* ${email.trim()}`,
       `🏠 *Endereço:* ${address.trim()}`,
       `📍 *Local do Evento:* ${resolvedEventAddress}`,
-      `📅 *Período:* ${formatShortDate(startIso)} até ${formatShortDate(endIso)} (${pricing.weekdayCount + pricing.weekendCount} diária(s))`,
+      `📅 *Datas do Evento (${pricing.totalDays} ${pricing.totalDays === 1 ? 'data' : 'datas'}):* ${sortedDates.map((d) => formatShortDate(d)).join(', ')}`,
       `🎪 *Brinquedos (${selectedToys.length} ${selectedToys.length === 1 ? 'item' : 'itens no combo'}):*`,
       toysList,
-      `💰 *Valor Total do Combo:* ${formatBRL(pricing.totalPrice)}`,
+      pricing.discountAmount > 0
+        ? `💵 *Subtotal sem desconto:* ${formatBRL(pricing.subtotalWithoutDiscount)}`
+        : '',
+      pricing.discountAmount > 0
+        ? `🏷️ *Desconto Multidias:* - ${formatBRL(pricing.discountAmount)}`
+        : '',
+      `💰 *Total Final a Pagar:* ${formatBRL(pricing.totalPrice)}`,
       notes.trim() ? `📝 *Obs:* ${notes.trim()}` : '',
       '',
       `Aguardo a análise e liberação do contrato no Portal do Cliente.`,
@@ -175,6 +194,16 @@ export function PublicBookingModal({
       setSubmitError('Selecione ao menos um brinquedo disponível.');
       return;
     }
+    if (sortedDates.length === 0) {
+      setSubmitError('Selecione ao menos uma data para o evento.');
+      return;
+    }
+    if (!areDatesSequential(sortedDates)) {
+      setSubmitError(
+        'As datas selecionadas precisam ser sequenciais (dias consecutivos sem intervalos).',
+      );
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -182,6 +211,7 @@ export function PublicBookingModal({
         toyIds: selectedToys.map((t) => t.id),
         startIso,
         endIso,
+        eventDates: sortedDates,
         toys: allToys,
         rentals,
         customers,
@@ -205,8 +235,10 @@ export function PublicBookingModal({
           notes: notes.trim(),
         },
         toyIds: selectedToys.map((t) => t.id),
+        eventDates: sortedDates,
         startIso,
         endIso,
+        discountAmount: pricing.discountAmount,
         totalPrice: pricing.totalPrice,
       });
 
@@ -249,7 +281,7 @@ export function PublicBookingModal({
                 : 'Cadastro e Solicitação de Reserva'}
             </h2>
             <p className="text-xs text-slate-500">
-              {formatShortDate(startIso)} a {formatShortDate(endIso)} ·{' '}
+              {sortedDates.length} {sortedDates.length === 1 ? 'data' : 'datas'} ·{' '}
               {selectedToys.length} brinquedo(s)
             </p>
           </div>
@@ -273,7 +305,13 @@ export function PublicBookingModal({
                   Pré-reserva #{createdRental.id.slice(0, 8)} registrada para análise
                 </p>
                 <p className="mt-1 text-xs text-slate-600">
-                  Status inicial: <strong>Em Análise pela Equipe LocaBrink</strong>. Assim que o contrato for liberado, você poderá assinar digitalmente e pagar o sinal via Pix em <strong>Meus Contratos</strong>.
+                  Datas contratadas:{' '}
+                  <strong className="font-mono text-slate-800">
+                    {datesFormattedSummary}
+                  </strong>
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Status inicial: <strong>Em Análise pela Equipe LocaBrink</strong>. Assim que o contrato for liberado, você poderá assinar digitalmente e pagar o sinal via Pix ou InfinitePay em <strong>Meus Contratos</strong>.
                 </p>
               </div>
             </div>
@@ -283,7 +321,7 @@ export function PublicBookingModal({
                 1. Solicitação registrada (Em análise pela equipe)
               </li>
               <li>2. Liberação do contrato pela equipe LocaBrink</li>
-              <li>3. Assinatura digital + Pagamento do sinal via Pix</li>
+              <li>3. Assinatura digital + Pagamento do sinal</li>
               <li>4. Reserva confirmada na agenda</li>
             </ol>
 
@@ -330,30 +368,102 @@ export function PublicBookingModal({
             onSubmit={handleSubmit}
             className="flex-1 space-y-4 overflow-y-auto p-6"
           >
-            {/* Resumo dos brinquedos e valor calculado */}
-            <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700">
-                <span>Itens selecionados ({selectedToys.length})</span>
-                <span
-                  style={{ color: 'var(--brand-primary)' }}
-                  className="font-mono text-base font-bold tabular-nums"
-                >
-                  {formatBRL(pricing.totalPrice)}
-                </span>
+            {/* Datas Contratadas & Badges */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <Calendar className="h-3.5 w-3.5 text-[#2563eb]" />
+                <span>Datas do Evento ({sortedDates.length})</span>
               </div>
-              <ul className="mt-2 space-y-1 text-xs text-slate-600">
+              <div className="flex flex-wrap gap-2">
+                {pricing.perDate.map((d) => (
+                  <div
+                    key={d.dateStr}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs"
+                  >
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatShortDate(d.dateStr)}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        d.discountPercent > 0
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {d.badgeLabel}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Banner Dinâmico de Incentivo / Economia */}
+            {pricing.totalDays <= 1 ? (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <p className="leading-snug">
+                  <strong>Dica:</strong> Adicione uma 2ª data e ganhe{' '}
+                  <strong>25% de desconto</strong> na diária extra (e{' '}
+                  <strong>50%</strong> a partir da 3ª data)!
+                </p>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+                <Tag className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <p className="leading-snug font-medium">
+                  Parabéns! Você está economizando{' '}
+                  <strong className="font-mono text-emerald-700 tabular-nums">
+                    {formatBRL(pricing.discountAmount)}
+                  </strong>{' '}
+                  neste pacote!
+                </p>
+              </div>
+            )}
+
+            {/* Resumo Financeiro dos Brinquedos */}
+            <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+              <div className="text-xs font-semibold text-slate-700">
+                Itens selecionados ({selectedToys.length})
+              </div>
+              <ul className="mt-2 space-y-1.5 text-xs text-slate-600">
                 {pricing.perToy.map((item) => (
                   <li
                     key={item.toyId}
                     className="flex items-center justify-between gap-2"
                   >
                     <span>• {item.toyName}</span>
-                    <span className="font-mono tabular-nums">
+                    <span className="font-mono font-medium text-slate-800 tabular-nums">
                       {formatBRL(item.subtotal)}
                     </span>
                   </li>
                 ))}
               </ul>
+
+              <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-3 text-xs">
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>Subtotal sem desconto</span>
+                  <span className="font-mono font-medium tabular-nums">
+                    {formatBRL(pricing.subtotalWithoutDiscount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-700">
+                  <span className="font-medium">Desconto Multidias</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    - {formatBRL(pricing.discountAmount)}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
+                  <span className="font-bold text-slate-900">
+                    Total Final a Pagar
+                  </span>
+                  <span
+                    style={{ color: 'var(--brand-primary)' }}
+                    className="font-mono text-lg font-bold tabular-nums"
+                  >
+                    {formatBRL(pricing.totalPrice)}
+                  </span>
+                </div>
+              </div>
             </div>
 
             {submitError && (
@@ -428,7 +538,7 @@ export function PublicBookingModal({
                   inputMode="tel"
                   value={phone}
                   onChange={(e) => setPhone(maskWhatsAppPhone(e.target.value))}
-                  placeholder="(11) 99999-9999"
+                  placeholder="(41) 99999-9999"
                   className={`mt-1 h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums focus:outline-none ${
                     errors.phone
                       ? 'border-[#ef4444]'

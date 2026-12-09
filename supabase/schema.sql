@@ -20,15 +20,46 @@ CREATE TABLE IF NOT EXISTS public.toys (
   status text NOT NULL DEFAULT 'available'
     CHECK (status IN ('available', 'rented', 'maintenance', 'inactive')),
   default_duration_hours integer NOT NULL DEFAULT 4 CHECK (default_duration_hours > 0),
+  subcategory text,
+  included_items jsonb NOT NULL DEFAULT '[]'::jsonb,
   photos text[] NOT NULL DEFAULT '{}'::text[],
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS default_duration_hours integer NOT NULL DEFAULT 4;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS subcategory text;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS included_items jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 COMMENT ON TABLE public.toys IS 'Catálogo e disponibilidade de brinquedos infláveis e itens de festa.';
 CREATE INDEX IF NOT EXISTS idx_toys_status ON public.toys (status);
 CREATE INDEX IF NOT EXISTS idx_toys_category ON public.toys (category);
+CREATE INDEX IF NOT EXISTS idx_toys_subcategory ON public.toys (subcategory);
+
+CREATE TABLE IF NOT EXISTS public.toy_categories (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL UNIQUE,
+  subcategories jsonb NOT NULL DEFAULT '[]'::jsonb,
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.toy_categories ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public catalog read active categories" ON public.toy_categories;
+CREATE POLICY "Public catalog read active categories"
+  ON public.toy_categories
+  FOR SELECT
+  TO anon, authenticated
+  USING (active = true);
+
+DROP POLICY IF EXISTS "Admin full access on toy_categories" ON public.toy_categories;
+CREATE POLICY "Admin full access on toy_categories"
+  ON public.toy_categories
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
 
 -- ----------------------------------------------------------------------------
 -- 2. TABELA: customers (Cadastro CRM de Clientes)
@@ -58,6 +89,7 @@ CREATE TABLE IF NOT EXISTS public.rentals (
   toy_ids uuid[] NOT NULL CHECK (cardinality(toy_ids) > 0),
   start_date timestamptz NOT NULL,
   end_date timestamptz NOT NULL,
+  event_dates jsonb DEFAULT '[]'::jsonb,
   total_price numeric(10, 2) NOT NULL CHECK (total_price >= 0),
   extra_hours numeric(5, 2) NOT NULL DEFAULT 0 CHECK (extra_hours >= 0),
   extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0 CHECK (extra_hour_rate >= 0),
@@ -71,6 +103,7 @@ CREATE TABLE IF NOT EXISTS public.rentals (
   CONSTRAINT chk_rentals_date_range CHECK (end_date > start_date)
 );
 
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS event_dates jsonb DEFAULT '[]'::jsonb;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hours numeric(5, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS discount_amount numeric(10, 2) NOT NULL DEFAULT 0;

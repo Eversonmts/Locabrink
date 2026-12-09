@@ -66,7 +66,10 @@ export function ToyDetailModal({
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs text-slate-500">
-              <span>{toy.category}</span>
+              <span>
+                {toy.category}
+                {toy.subcategory ? ` · ${toy.subcategory}` : ''}
+              </span>
               <span aria-hidden="true">·</span>
               <span className={`font-semibold ${statusMeta.colorClass}`}>
                 {statusMeta.label}
@@ -177,6 +180,27 @@ export function ToyDetailModal({
                       'Nenhuma descrição técnica cadastrada para este brinquedo.'}
                   </p>
                 </div>
+
+                {toy.included_items && toy.included_items.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3.5">
+                    <h3 className="text-xs font-semibold text-slate-700">
+                      Itens Inclusos / Kit do Brinquedo
+                    </h3>
+                    <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                      {toy.included_items.map((item, idx) => (
+                        <li
+                          key={`${item.name}-${idx}`}
+                          className="flex items-center gap-2"
+                        >
+                          <span className="font-mono font-semibold text-[#2563eb] tabular-nums">
+                            {item.quantity}x
+                          </span>
+                          <span>{item.name}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <div className="flex flex-wrap items-center gap-2">

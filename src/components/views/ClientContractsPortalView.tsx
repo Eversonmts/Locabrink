@@ -23,7 +23,7 @@ import {
   buildWhatsAppHref,
   extractToyDimensions,
   formatBRL,
-  formatShortDate,
+  formatRentalDatesLabel,
   formatTimeRange,
   isValidCpfCnpjLength,
   isValidWhatsAppPhone,
@@ -36,7 +36,7 @@ import {
   downloadRentalDocumentPdf,
 } from '../../lib/pdfGenerator';
 import { getInfinitePayStatus, isSafeHttpsUrl } from '../../lib/infinitepay';
-import { calculateRentalPricing } from '../../lib/rentalScheduling';
+import { resolveRentalPricingForDisplay } from '../../lib/rentalScheduling';
 import { getSupabaseClient } from '../../lib/supabase';
 import type { Customer, Rental, Settings, Toy } from '../../types/database';
 import { SignatureCanvas } from '../sign/SignatureCanvas';
@@ -523,10 +523,9 @@ export function ClientContractsPortalView({
                       )}`
                     : null;
 
-                  const rentalPricing = calculateRentalPricing(
+                  const rentalPricing = resolveRentalPricingForDisplay(
                     rentalToys,
-                    rental.start_date.slice(0, 10),
-                    rental.end_date.slice(0, 10),
+                    rental,
                   );
                   const subtotalByToyId = new Map(
                     rentalPricing.perToy.map((item) => [
@@ -551,7 +550,7 @@ export function ClientContractsPortalView({
                               ·
                             </span>
                             <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                              {formatShortDate(rental.start_date)} (
+                              {formatRentalDatesLabel(rental)} (
                               {formatTimeRange(
                                 rental.start_date,
                                 rental.end_date,
@@ -989,7 +988,7 @@ export function ClientContractsPortalView({
                                 <p className="mt-0.5 text-emerald-800">
                                   Comprovante validado! Montagem prevista para{' '}
                                   <strong className="font-mono">
-                                    {formatShortDate(rental.start_date)}
+                                    {formatRentalDatesLabel(rental)}
                                   </strong>{' '}
                                   em{' '}
                                   <strong>
@@ -1090,7 +1089,7 @@ export function ClientContractsPortalView({
                 </h2>
                 <p className="text-xs text-slate-500">
                   {verifiedCustomer.full_name} ·{' '}
-                  {formatShortDate(signingRental.start_date)}
+                  {formatRentalDatesLabel(signingRental)}
                 </p>
               </div>
               <button

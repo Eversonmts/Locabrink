@@ -7,38 +7,72 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import {
+  addDaysToYmd,
+  buildSequentialDates,
+  getDefaultEventDateStr,
+  getTodayLocalDateStr,
+  isValidYmdDate,
+  sortUniqueDates,
+} from '../lib/rentalScheduling';
+import { formatShortDate } from '../lib/formatters';
 
 interface PersistedCartState {
-  startDate: string;
-  endDate: string;
+  eventDates?: string[];
+  startDate?: string;
+  endDate?: string;
   eventLocation: string;
   cartToyIds: string[];
 }
 
-const STORAGE_KEY = 'locabrink_public_cart_v1';
+const STORAGE_KEY = 'locabrink_public_cart_v2';
 
-const DEFAULT_CART_STATE: PersistedCartState = {
-  startDate: '2026-12-19',
-  endDate: '2026-12-19',
-  eventLocation: '',
-  cartToyIds: [],
-};
+function sanitizeInitialDates(rawDates?: string[]): string[] {
+  const today = getTodayLocalDateStr();
+  const validFuture = sortUniqueDates(rawDates ?? []).filter((d) => d >= today);
+  if (validFuture.length === 0) return [getDefaultEventDateStr()];
 
-function readInitialCartState(): PersistedCartState {
-  if (typeof window === 'undefined') return DEFAULT_CART_STATE;
+  const sequential: string[] = [validFuture[0]];
+  for (let i = 1; i < validFuture.length; i += 1) {
+    const expectedNext = addDaysToYmd(sequential[sequential.length - 1], 1);
+    if (validFuture[i] === expectedNext) {
+      sequential.push(validFuture[i]);
+    } else {
+      break;
+    }
+  }
+  return sequential;
+}
+
+function readInitialCartState(): {
+  eventDates: string[];
+  eventLocation: string;
+  cartToyIds: string[];
+} {
+  const fallback = {
+    eventDates: [getDefaultEventDateStr()],
+    eventLocation: '',
+    cartToyIds: [],
+  };
+  if (typeof window === 'undefined') return fallback;
   try {
-    const raw = window.sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_CART_STATE;
+    const raw =
+      window.sessionStorage.getItem(STORAGE_KEY) ??
+      window.sessionStorage.getItem('locabrink_public_cart_v1');
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedCartState>;
+
+    let candidateDates: string[] = [];
+    if (Array.isArray(parsed.eventDates) && parsed.eventDates.length > 0) {
+      candidateDates = parsed.eventDates.filter(
+        (d): d is string => typeof d === 'string',
+      );
+    } else if (typeof parsed.startDate === 'string' && parsed.startDate) {
+      candidateDates = [parsed.startDate];
+    }
+
     return {
-      startDate:
-        typeof parsed.startDate === 'string' && parsed.startDate
-          ? parsed.startDate
-          : DEFAULT_CART_STATE.startDate,
-      endDate:
-        typeof parsed.endDate === 'string' && parsed.endDate
-          ? parsed.endDate
-          : DEFAULT_CART_STATE.endDate,
+      eventDates: sanitizeInitialDates(candidateDates),
       eventLocation:
         typeof parsed.eventLocation === 'string' ? parsed.eventLocation : '',
       cartToyIds: Array.isArray(parsed.cartToyIds)
@@ -46,11 +80,17 @@ function readInitialCartState(): PersistedCartState {
         : [],
     };
   } catch {
-    return DEFAULT_CART_STATE;
+    return fallback;
   }
 }
 
+export interface DateMutationResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface CartContextValue {
+  eventDates: string[];
   startDate: string;
   endDate: string;
   eventLocation: string;
@@ -58,7 +98,13 @@ interface CartContextValue {
   isDrawerOpen: boolean;
   isCheckoutOpen: boolean;
   removedUnavailableNames: string[];
-  setEventDates: (start: string, end: string) => void;
+  dateFeedbackError: string | null;
+  clearDateFeedbackError: () => void;
+  setPrimaryEventDate: (nextDate: string) => DateMutationResult;
+  addExtraEventDate: (preferredDate?: string) => DateMutationResult;
+  updateEventDateAt: (index: number, nextDate: string) => DateMutationResult;
+  removeEventDateAt: (index: number) => void;
+  setEventDates: (dates: string[]) => void;
   setEventLocation: (location: string) => void;
   addToCart: (toyId: string) => void;
   removeFromCart: (toyId: string) => void;
@@ -79,9 +125,10 @@ interface CartContextValue {
 const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: ReactNode }) {
-  const [initial] = useState<PersistedCartState>(readInitialCartState);
-  const [startDate, setStartDate] = useState(initial.startDate);
-  const [endDate, setEndDate] = useState(initial.endDate);
+  const [initial] = useState(readInitialCartState);
+  const [eventDates, setEventDatesState] = useState<string[]>(
+    initial.eventDates,
+  );
   const [eventLocation, setEventLocation] = useState(initial.eventLocation);
   const [cartToyIds, setCartToyIds] = useState<string[]>(initial.cartToyIds);
 
@@ -90,13 +137,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [removedUnavailableNames, setRemovedUnavailableNames] = useState<
     string[]
   >([]);
+  const [dateFeedbackError, setDateFeedbackError] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
       const payload: PersistedCartState = {
-        startDate,
-        endDate,
+        eventDates,
+        startDate: eventDates[0],
+        endDate: eventDates[eventDates.length - 1],
         eventLocation,
         cartToyIds,
       };
@@ -104,11 +155,98 @@ export function CartProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore storage quota errors
     }
-  }, [startDate, endDate, eventLocation, cartToyIds]);
+  }, [eventDates, eventLocation, cartToyIds]);
 
-  const setEventDates = useCallback((nextStart: string, nextEnd: string) => {
-    setStartDate(nextStart);
-    setEndDate(nextEnd < nextStart ? nextStart : nextEnd);
+  const clearDateFeedbackError = useCallback(() => {
+    setDateFeedbackError(null);
+  }, []);
+
+  const updateEventDateAt = useCallback(
+    (index: number, nextDateRaw: string): DateMutationResult => {
+      const nextDate = nextDateRaw.trim();
+      if (!isValidYmdDate(nextDate)) {
+        const msg = 'Informe uma data válida.';
+        setDateFeedbackError(msg);
+        return { ok: false, error: msg };
+      }
+      const today = getTodayLocalDateStr();
+      if (nextDate < today) {
+        const msg = 'Não é possível selecionar uma data no passado.';
+        setDateFeedbackError(msg);
+        return { ok: false, error: msg };
+      }
+
+      if (index <= 0) {
+        setEventDatesState((prev) =>
+          buildSequentialDates(nextDate, Math.max(1, prev.length)),
+        );
+        setDateFeedbackError(null);
+        return { ok: true };
+      }
+
+      const firstDate = eventDates[0] ?? getDefaultEventDateStr();
+      const expectedDate = addDaysToYmd(firstDate, index);
+
+      if (nextDate !== expectedDate) {
+        const msg = `As datas precisam ser sequenciais (dias consecutivos). A ${index + 1}ª data deve ser ${formatShortDate(expectedDate)}.`;
+        setDateFeedbackError(msg);
+        return { ok: false, error: msg };
+      }
+
+      setDateFeedbackError(null);
+      return { ok: true };
+    },
+    [eventDates],
+  );
+
+  const setPrimaryEventDate = useCallback(
+    (nextDate: string): DateMutationResult => {
+      return updateEventDateAt(0, nextDate);
+    },
+    [updateEventDateAt],
+  );
+
+  const addExtraEventDate = useCallback(
+    (preferredDate?: string): DateMutationResult => {
+      const today = getTodayLocalDateStr();
+      const firstDate = eventDates[0] ?? getDefaultEventDateStr();
+      const expectedNext = addDaysToYmd(firstDate, eventDates.length);
+
+      if (preferredDate) {
+        const trimmed = preferredDate.trim();
+        if (!isValidYmdDate(trimmed) || trimmed < today) {
+          const msg = 'Selecione uma data futura válida.';
+          setDateFeedbackError(msg);
+          return { ok: false, error: msg };
+        }
+        if (trimmed !== expectedNext) {
+          const msg = `As datas precisam ser sequenciais (dias consecutivos). A próxima data deve ser ${formatShortDate(expectedNext)}.`;
+          setDateFeedbackError(msg);
+          return { ok: false, error: msg };
+        }
+      }
+
+      setEventDatesState((prev) =>
+        buildSequentialDates(prev[0] ?? firstDate, prev.length + 1),
+      );
+      setDateFeedbackError(null);
+      return { ok: true };
+    },
+    [eventDates],
+  );
+
+  const removeEventDateAt = useCallback((index: number) => {
+    if (index <= 0) return;
+    setEventDatesState((prev) => {
+      if (prev.length <= 1 || index >= prev.length) return prev;
+      return prev.slice(0, index);
+    });
+    setDateFeedbackError(null);
+  }, []);
+
+  const setEventDates = useCallback((dates: string[]) => {
+    setEventDatesState(sanitizeInitialDates(dates));
+    setDateFeedbackError(null);
   }, []);
 
   const addToCart = useCallback((toyId: string) => {
@@ -177,8 +315,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setRemovedUnavailableNames([]);
   }, []);
 
+  const startDate = eventDates[0] ?? getDefaultEventDateStr();
+  const endDate = eventDates[eventDates.length - 1] ?? startDate;
+
   const value = useMemo<CartContextValue>(
     () => ({
+      eventDates,
       startDate,
       endDate,
       eventLocation,
@@ -186,6 +328,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
       isDrawerOpen,
       isCheckoutOpen,
       removedUnavailableNames,
+      dateFeedbackError,
+      clearDateFeedbackError,
+      setPrimaryEventDate,
+      addExtraEventDate,
+      updateEventDateAt,
+      removeEventDateAt,
       setEventDates,
       setEventLocation,
       addToCart,
@@ -201,6 +349,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       dismissRemovedAlert,
     }),
     [
+      eventDates,
       startDate,
       endDate,
       eventLocation,
@@ -208,6 +357,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
       isDrawerOpen,
       isCheckoutOpen,
       removedUnavailableNames,
+      dateFeedbackError,
+      clearDateFeedbackError,
+      setPrimaryEventDate,
+      addExtraEventDate,
+      updateEventDateAt,
+      removeEventDateAt,
       setEventDates,
       addToCart,
       removeFromCart,

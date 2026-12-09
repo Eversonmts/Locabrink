@@ -23,18 +23,20 @@ import {
   slugifyToyName,
 } from '../../lib/formatters';
 import {
-  calculateRentalPricing,
+  areDatesSequential,
+  calculateMultiDateRentalPricing,
   checkToyAvailabilityLocal,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
+  sortUniqueDates,
 } from '../../lib/rentalScheduling';
 import {
-  TOY_CATEGORIES,
   type Customer,
   type CustomerFormValues,
   type Rental,
   type Settings,
   type Toy,
+  type ToyCategoryRecord,
 } from '../../types/database';
 import {
   getBrandThemeStyle,
@@ -42,6 +44,7 @@ import {
 } from '../storefront/BrandIdentity';
 import { CartDrawer } from '../storefront/CartDrawer';
 import { FloatingWhatsAppButton } from '../storefront/FloatingWhatsAppButton';
+import { MultiDateSelector } from '../storefront/MultiDateSelector';
 import { PublicBookingModal } from '../storefront/PublicBookingModal';
 import { PublicCatalogCard } from '../storefront/PublicCatalogCard';
 
@@ -49,6 +52,7 @@ export { StorefrontBrandLogo };
 
 interface PublicCatalogViewProps {
   toys: Toy[];
+  categories?: ToyCategoryRecord[];
   rentals: Rental[];
   customers: Customer[];
   settings: Settings;
@@ -58,14 +62,17 @@ interface PublicCatalogViewProps {
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    eventDates: string[];
     startIso: string;
     endIso: string;
+    discountAmount: number;
     totalPrice: number;
   }) => Promise<Rental>;
 }
 
 export function PublicCatalogView({
   toys,
+  categories = [],
   rentals,
   customers,
   settings,
@@ -75,13 +82,13 @@ export function PublicCatalogView({
   onSubmitPublicPreBooking,
 }: PublicCatalogViewProps) {
   const {
+    eventDates,
     startDate,
     endDate,
     eventLocation,
     cartToyIds,
     isCheckoutOpen,
     removedUnavailableNames,
-    setEventDates,
     setEventLocation,
     toggleCartItem,
     reserveNow,
@@ -94,6 +101,7 @@ export function PublicCatalogView({
 
   // Estado inicial exibe TODOS os brinquedos e inicia na categoria "Todos"
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -115,6 +123,8 @@ export function PublicCatalogView({
     [settings.instagram_url],
   );
 
+  const sortedDates = useMemo(() => sortUniqueDates(eventDates), [eventDates]);
+
   const startIso = useMemo(
     () => combineDateAndTimeToIso(startDate, '09:00'),
     [startDate],
@@ -124,16 +134,40 @@ export function PublicCatalogView({
     [endDate],
   );
 
-  const isDateRangeValid = useMemo(() => {
-    const s = new Date(startIso).getTime();
-    const e = new Date(endIso).getTime();
-    return !Number.isNaN(s) && !Number.isNaN(e) && e > s;
-  }, [startIso, endIso]);
+  const isDateSelectionValid =
+    sortedDates.length > 0 && areDatesSequential(sortedDates);
 
   const activeCatalogToys = useMemo(
     () => toys.filter((t) => t.status !== 'inactive'),
     [toys],
   );
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>(categories.map((c) => c.name));
+    activeCatalogToys.forEach((t) => {
+      if (t.category) set.add(t.category);
+    });
+    return Array.from(set);
+  }, [categories, activeCatalogToys]);
+
+  const availableSubcategories = useMemo(() => {
+    if (selectedCategory === 'all') return [];
+    const matchedCat = categories.find(
+      (c) => c.name.toLowerCase() === selectedCategory.toLowerCase(),
+    );
+    const set = new Set<string>(matchedCat?.subcategories ?? []);
+    activeCatalogToys.forEach((t) => {
+      if (t.category === selectedCategory && t.subcategory) {
+        set.add(t.subcategory);
+      }
+    });
+    return Array.from(set);
+  }, [categories, selectedCategory, activeCatalogToys]);
+
+  const handleSelectCategory = (cat: string) => {
+    setSelectedCategory(cat);
+    setSelectedSubcategory('all');
+  };
 
   // Pré-seleciona o brinquedo no carrinho quando o cliente vem pelo botão "Reservar Agora" da Landing Page
   useEffect(() => {
@@ -157,12 +191,13 @@ export function PublicCatalogView({
 
   useEffect(() => {
     let cancelled = false;
-    if (!isDateRangeValid) return;
+    if (!isDateSelectionValid) return;
 
     void checkToyAvailabilitySupabase({
       toyIds: activeCatalogToys.map((t) => t.id),
       startIso,
       endIso,
+      eventDates: sortedDates,
       toys: activeCatalogToys,
       rentals,
       customers,
@@ -173,7 +208,9 @@ export function PublicCatalogView({
         map[c.toyId] =
           c.reason === 'maintenance'
             ? 'Em manutenção preventiva'
-            : `Alocado em ${formatShortDate(startIso)}`;
+            : c.periodLabel
+              ? `Alocado em ${c.periodLabel}`
+              : `Alocado em ${formatShortDate(startIso)}`;
       });
       setRemoteUnavailableMap(map);
     });
@@ -181,13 +218,21 @@ export function PublicCatalogView({
     return () => {
       cancelled = true;
     };
-  }, [activeCatalogToys, startIso, endIso, isDateRangeValid, rentals, customers]);
+  }, [
+    activeCatalogToys,
+    startIso,
+    endIso,
+    sortedDates,
+    isDateSelectionValid,
+    rentals,
+    customers,
+  ]);
 
   const availabilityByToyId = useMemo(() => {
     const map = new Map<string, { available: boolean; reason?: string }>();
-    if (!isDateRangeValid) {
+    if (!isDateSelectionValid) {
       activeCatalogToys.forEach((t) =>
-        map.set(t.id, { available: false, reason: 'Período inválido' }),
+        map.set(t.id, { available: false, reason: 'Selecione uma data válida' }),
       );
       return map;
     }
@@ -196,6 +241,7 @@ export function PublicCatalogView({
       toyIds: activeCatalogToys.map((t) => t.id),
       startIso,
       endIso,
+      eventDates: sortedDates,
       toys: activeCatalogToys,
       rentals,
       customers,
@@ -212,7 +258,9 @@ export function PublicCatalogView({
           remoteReason ??
           (localConflict?.reason === 'maintenance'
             ? 'Em manutenção preventiva'
-            : `Alocado em ${formatShortDate(startIso)}`);
+            : localConflict?.periodLabel
+              ? `Alocado em ${localConflict.periodLabel}`
+              : `Alocado em ${formatShortDate(startIso)}`);
         map.set(toy.id, { available: false, reason });
       }
     });
@@ -221,7 +269,8 @@ export function PublicCatalogView({
     activeCatalogToys,
     startIso,
     endIso,
-    isDateRangeValid,
+    sortedDates,
+    isDateSelectionValid,
     rentals,
     customers,
     remoteUnavailableMap,
@@ -251,10 +300,20 @@ export function PublicCatalogView({
         return false;
       }
       if (
+        selectedSubcategory !== 'all' &&
+        (toy.subcategory ?? '') !== selectedSubcategory
+      ) {
+        return false;
+      }
+      if (
         q &&
         !toy.name.toLowerCase().includes(q) &&
         !toy.category.toLowerCase().includes(q) &&
-        !(toy.description ?? '').toLowerCase().includes(q)
+        !(toy.subcategory ?? '').toLowerCase().includes(q) &&
+        !(toy.description ?? '').toLowerCase().includes(q) &&
+        !(toy.included_items ?? []).some((item) =>
+          item.name.toLowerCase().includes(q),
+        )
       ) {
         return false;
       }
@@ -265,6 +324,7 @@ export function PublicCatalogView({
     availabilityByToyId,
     onlyAvailable,
     selectedCategory,
+    selectedSubcategory,
     searchQuery,
   ]);
 
@@ -275,10 +335,11 @@ export function PublicCatalogView({
       .filter((t): t is Toy => Boolean(t));
   }, [activeCatalogToys, cartToyIds]);
 
-  const cartTotal = useMemo(
-    () => calculateRentalPricing(cartToys, startDate, endDate).totalPrice,
-    [cartToys, startDate, endDate],
+  const cartPricing = useMemo(
+    () => calculateMultiDateRentalPricing(cartToys, sortedDates),
+    [cartToys, sortedDates],
   );
+  const cartTotal = cartPricing.totalPrice;
 
   const availableCount = useMemo(() => {
     let count = 0;
@@ -341,11 +402,11 @@ export function PublicCatalogView({
 
           <nav
             aria-label="Categorias do catálogo"
-            className="hidden items-center gap-5 text-sm font-medium text-slate-600 lg:flex"
+            className="hidden items-center gap-5 text-sm font-medium text-slate-600 lg:flex overflow-x-auto"
           >
             <button
               type="button"
-              onClick={() => setSelectedCategory('all')}
+              onClick={() => handleSelectCategory('all')}
               style={
                 selectedCategory === 'all'
                   ? {
@@ -362,11 +423,11 @@ export function PublicCatalogView({
             >
               Todos
             </button>
-            {TOY_CATEGORIES.map((cat) => (
+            {availableCategories.map((cat) => (
               <button
                 key={cat}
                 type="button"
-                onClick={() => setSelectedCategory(cat)}
+                onClick={() => handleSelectCategory(cat)}
                 style={
                   selectedCategory === cat
                     ? {
@@ -449,10 +510,15 @@ export function PublicCatalogView({
               </p>
             </div>
             <span className="text-xs font-medium text-slate-500 tabular-nums">
-              {availableCount} de {activeCatalogToys.length} disponíveis em{' '}
-              <strong className="font-mono text-slate-800">
-                {formatShortDate(startIso)}
-              </strong>
+              {availableCount} de {activeCatalogToys.length} disponíveis{' '}
+              {sortedDates.length > 1
+                ? `nas ${sortedDates.length} datas`
+                : 'em '}
+              {sortedDates.length === 1 && (
+                <strong className="font-mono text-slate-800">
+                  {formatShortDate(sortedDates[0])}
+                </strong>
+              )}
             </span>
           </div>
 
@@ -466,10 +532,12 @@ export function PublicCatalogView({
                   style={{ color: 'var(--brand-primary)' }}
                 />
                 <span className="truncate font-medium text-slate-700">
-                  Evento:{' '}
+                  {sortedDates.length > 1 ? 'Datas: ' : 'Evento: '}
                   <strong className="font-mono text-slate-900 tabular-nums">
-                    {formatShortDate(startIso)}
-                    {startDate !== endDate ? ` – ${formatShortDate(endIso)}` : ''}
+                    {formatShortDate(sortedDates[0] ?? startDate)}
+                    {sortedDates.length > 1
+                      ? ` (+${sortedDates.length - 1} com OFF)`
+                      : ''}
                   </strong>
                 </span>
               </div>
@@ -493,53 +561,16 @@ export function PublicCatalogView({
               </button>
             </div>
 
-            {/* Painel de Data & Local (Sempre visível em md+, expansível no celular) */}
+            {/* Painel de Datas do Evento & Local (Sempre visível em md+, expansível no celular) */}
             <div
               className={`${
                 mobileFiltersOpen
                   ? 'mt-3 grid border-t border-slate-100 pt-3'
                   : 'hidden md:grid'
-              } grid-cols-1 gap-3 md:grid-cols-12 md:items-end`}
+              } grid-cols-1 gap-4 md:grid-cols-12 md:items-start`}
             >
-              <div className="md:col-span-3">
-                <label
-                  htmlFor="store-start-date"
-                  className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
-                >
-                  <Calendar
-                    className="h-3.5 w-3.5"
-                    style={{ color: 'var(--brand-primary)' }}
-                  />
-                  <span>Data de Início</span>
-                </label>
-                <input
-                  id="store-start-date"
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setEventDates(val, val > endDate ? val : endDate);
-                  }}
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono text-xs text-slate-900 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
-                />
-              </div>
-
-              <div className="md:col-span-3">
-                <label
-                  htmlFor="store-end-date"
-                  className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
-                >
-                  <Calendar className="h-3.5 w-3.5 text-[#f59e0b]" />
-                  <span>Data de Término</span>
-                </label>
-                <input
-                  id="store-end-date"
-                  type="date"
-                  min={startDate}
-                  value={endDate}
-                  onChange={(e) => setEventDates(startDate, e.target.value)}
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono text-xs text-slate-900 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
-                />
+              <div className="md:col-span-6">
+                <MultiDateSelector idPrefix="store-event-date" />
               </div>
 
               <div className="md:col-span-3">
@@ -555,8 +586,8 @@ export function PublicCatalogView({
                   type="text"
                   value={eventLocation}
                   onChange={(e) => setEventLocation(e.target.value)}
-                  placeholder="Ex: Moema, São Paulo"
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
+                  placeholder="Ex: Pinhais / Curitiba"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
                 />
               </div>
 
@@ -575,7 +606,7 @@ export function PublicCatalogView({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Ex: Castelo, Tobogã..."
-                    className="h-9 w-full rounded-lg border border-slate-200 px-2.5 pr-7 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-slate-200 px-2.5 pr-7 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -616,7 +647,7 @@ export function PublicCatalogView({
                   type="button"
                   role="tab"
                   aria-selected={selectedCategory === 'all'}
-                  onClick={() => setSelectedCategory('all')}
+                  onClick={() => handleSelectCategory('all')}
                   style={
                     selectedCategory === 'all'
                       ? {
@@ -633,13 +664,13 @@ export function PublicCatalogView({
                 >
                   Todos
                 </button>
-                {TOY_CATEGORIES.map((cat) => (
+                {availableCategories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
                     role="tab"
                     aria-selected={selectedCategory === cat}
-                    onClick={() => setSelectedCategory(cat)}
+                    onClick={() => handleSelectCategory(cat)}
                     style={
                       selectedCategory === cat
                         ? {
@@ -658,6 +689,64 @@ export function PublicCatalogView({
                   </button>
                 ))}
               </div>
+
+              {/* Filtro dinâmico de Subcategorias (aparece quando a categoria selecionada possui subcategorias) */}
+              {availableSubcategories.length > 0 && (
+                <div
+                  role="tablist"
+                  aria-label="Filtrar por subcategoria"
+                  className="flex w-full flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5"
+                >
+                  <span className="mr-1 text-[11px] font-semibold text-slate-500">
+                    Subcategoria:
+                  </span>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedSubcategory === 'all'}
+                    onClick={() => setSelectedSubcategory('all')}
+                    style={
+                      selectedSubcategory === 'all'
+                        ? {
+                            backgroundColor: 'var(--brand-primary)',
+                            color: 'var(--brand-primary-contrast)',
+                          }
+                        : undefined
+                    }
+                    className={`h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      selectedSubcategory === 'all'
+                        ? ''
+                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Todas
+                  </button>
+                  {availableSubcategories.map((sub) => (
+                    <button
+                      key={sub}
+                      type="button"
+                      role="tab"
+                      aria-selected={selectedSubcategory === sub}
+                      onClick={() => setSelectedSubcategory(sub)}
+                      style={
+                        selectedSubcategory === sub
+                          ? {
+                              backgroundColor: 'var(--brand-primary)',
+                              color: 'var(--brand-primary-contrast)',
+                            }
+                          : undefined
+                      }
+                      className={`h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        selectedSubcategory === sub
+                          ? ''
+                          : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {sub}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="flex w-full items-center justify-between gap-3 text-xs text-slate-600">
                 <label className="inline-flex cursor-pointer items-center gap-2">
@@ -713,9 +802,9 @@ export function PublicCatalogView({
 
         {/* Grid de Produtos */}
         <section aria-label="Brinquedos do catálogo">
-          {!isDateRangeValid ? (
+          {!isDateSelectionValid ? (
             <div className="rounded-xl border border-[#ef4444]/30 bg-white p-8 text-center text-sm text-[#ef4444]">
-              A data de término deve ser igual ou posterior à data de início.
+              Selecione ao menos uma data válida para visualizar os brinquedos disponíveis.
             </div>
           ) : displayedToys.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">
@@ -725,11 +814,15 @@ export function PublicCatalogView({
               <p className="mt-1 text-sm text-slate-500">
                 Tente limpar a busca ou voltar para a categoria &ldquo;Todos&rdquo;.
               </p>
-              {(selectedCategory !== 'all' || searchQuery || onlyAvailable) && (
+              {(selectedCategory !== 'all' ||
+                selectedSubcategory !== 'all' ||
+                searchQuery ||
+                onlyAvailable) && (
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedCategory('all');
+                    setSelectedSubcategory('all');
                     setSearchQuery('');
                     setOnlyAvailable(false);
                   }}
@@ -749,10 +842,9 @@ export function PublicCatalogView({
                 const avail = availabilityByToyId.get(toy.id) ?? {
                   available: false,
                 };
-                const pricing = calculateRentalPricing(
+                const pricing = calculateMultiDateRentalPricing(
                   [toy],
-                  startDate,
-                  endDate,
+                  sortedDates,
                 );
 
                 return (
@@ -887,8 +979,7 @@ export function PublicCatalogView({
       <PublicBookingModal
         isOpen={isCheckoutOpen}
         selectedToys={cartToys}
-        startDate={startDate}
-        endDate={endDate}
+        eventDates={sortedDates}
         initialEventLocation={eventLocation}
         allToys={activeCatalogToys}
         rentals={rentals}

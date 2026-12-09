@@ -9,10 +9,26 @@ export const TOY_CATEGORIES = [
 
 export type ToyCategory = (typeof TOY_CATEGORIES)[number];
 
+export interface ToyIncludedItem {
+  name: string;
+  quantity: number;
+}
+
+export interface ToyCategoryRecord {
+  id: string;
+  name: string;
+  subcategories: string[];
+  active: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
 export interface ToyFormValues {
   name: string;
   description: string;
   category: string;
+  subcategory?: string | null;
+  included_items?: ToyIncludedItem[];
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
@@ -36,6 +52,8 @@ export interface Toy {
   slug?: string | null;
   description: string | null;
   category: string;
+  subcategory?: string | null;
+  included_items?: ToyIncludedItem[];
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
@@ -67,6 +85,7 @@ export interface Rental {
   toy_ids: string[];
   start_date: string;
   end_date: string;
+  event_dates?: string[] | null;
   event_start_time?: string | null;
   event_end_time?: string | null;
   total_price: number;
@@ -208,6 +227,7 @@ export type AdminSection =
   | 'clientes'
   | 'reservas'
   | 'contratos'
+  | 'transporte'
   | 'financeiro'
   | 'equipe'
   | 'configuracoes';
@@ -215,6 +235,15 @@ export type AdminSection =
 export interface Database {
   public: {
     Tables: {
+      toy_categories: {
+        Row: ToyCategoryRecord;
+        Insert: Omit<ToyCategoryRecord, 'id' | 'created_at'> & {
+          id?: string;
+          created_at?: string;
+        };
+        Update: Partial<Omit<ToyCategoryRecord, 'id'>>;
+        Relationships: [];
+      };
       toys: {
         Row: Toy;
         Insert: Omit<Toy, 'id' | 'created_at'> & {

@@ -6,7 +6,12 @@ import {
   getSupabaseClient,
   uploadToyPhotoToStorage,
 } from '../lib/supabase';
-import type { Toy, ToyFormValues, ToyStatus } from '../types/database';
+import type {
+  Toy,
+  ToyFormValues,
+  ToyIncludedItem,
+  ToyStatus,
+} from '../types/database';
 
 function generateLocalId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
@@ -15,9 +20,44 @@ function generateLocalId(): string {
   return `toy-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+export function normalizeToyIncludedItems(raw: unknown): ToyIncludedItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: ToyIncludedItem[] = [];
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (trimmed) {
+        items.push({ name: trimmed, quantity: 1 });
+      }
+      continue;
+    }
+    if (entry && typeof entry === 'object') {
+      const obj = entry as Record<string, unknown>;
+      const rawName =
+        typeof obj.name === 'string'
+          ? obj.name
+          : typeof obj.item === 'string'
+            ? obj.item
+            : '';
+      const cleanName = rawName.trim();
+      if (!cleanName) continue;
+      const rawQty = Number(obj.quantity ?? obj.qty ?? 1);
+      const safeQty =
+        Number.isFinite(rawQty) && rawQty >= 1 ? Math.round(rawQty) : 1;
+      items.push({ name: cleanName, quantity: safeQty });
+    }
+  }
+  return items;
+}
+
 function normalizeToyRow(row: Toy): Toy {
   return {
     ...row,
+    subcategory:
+      typeof row.subcategory === 'string' && row.subcategory.trim()
+        ? row.subcategory.trim()
+        : null,
+    included_items: normalizeToyIncludedItems(row.included_items),
     price_weekday: Number(row.price_weekday),
     price_weekend: Number(row.price_weekend),
     default_duration_hours: Math.max(
@@ -102,6 +142,14 @@ export function useToys(): UseToysReturn {
           Math.round(Number(values.default_duration_hours) || 4),
         );
 
+        const cleanSubcategory =
+          typeof values.subcategory === 'string' && values.subcategory.trim()
+            ? values.subcategory.trim()
+            : null;
+        const cleanIncludedItems = normalizeToyIncludedItems(
+          values.included_items,
+        );
+
         const supabase = getSupabaseClient();
         if (supabase) {
           const { data, error: insertError } = await supabase
@@ -112,6 +160,8 @@ export function useToys(): UseToysReturn {
               slug: slugifyToyName(values.name),
               description: values.description.trim() || null,
               category: values.category,
+              subcategory: cleanSubcategory,
+              included_items: cleanIncludedItems,
               price_weekday: values.price_weekday,
               price_weekend: values.price_weekend,
               default_duration_hours: durationHours,
@@ -119,12 +169,15 @@ export function useToys(): UseToysReturn {
               photos: finalPhotos,
             })
             .select()
-            .returns<Toy[]>()
-            .single();
+            .returns<Toy[]>();
 
           if (insertError) throw insertError;
+          const savedRow = data?.[0];
+          if (!savedRow) {
+            throw new Error('Não foi possível confirmar o cadastro do brinquedo.');
+          }
 
-          const created = normalizeToyRow(data);
+          const created = normalizeToyRow(savedRow);
           setToys((prev) => [created, ...prev]);
           return created;
         }
@@ -134,6 +187,8 @@ export function useToys(): UseToysReturn {
           name: values.name.trim(),
           description: values.description.trim() || null,
           category: values.category,
+          subcategory: cleanSubcategory,
+          included_items: cleanIncludedItems,
           price_weekday: values.price_weekday,
           price_weekend: values.price_weekend,
           default_duration_hours: durationHours,
@@ -175,6 +230,14 @@ export function useToys(): UseToysReturn {
           Math.round(Number(values.default_duration_hours) || 4),
         );
 
+        const cleanSubcategory =
+          typeof values.subcategory === 'string' && values.subcategory.trim()
+            ? values.subcategory.trim()
+            : null;
+        const cleanIncludedItems = normalizeToyIncludedItems(
+          values.included_items,
+        );
+
         const supabase = getSupabaseClient();
         if (supabase) {
           const { data, error: updateError } = await supabase
@@ -184,6 +247,8 @@ export function useToys(): UseToysReturn {
               slug: slugifyToyName(values.name),
               description: values.description.trim() || null,
               category: values.category,
+              subcategory: cleanSubcategory,
+              included_items: cleanIncludedItems,
               price_weekday: values.price_weekday,
               price_weekend: values.price_weekend,
               default_duration_hours: durationHours,
@@ -192,12 +257,15 @@ export function useToys(): UseToysReturn {
             })
             .eq('id', id)
             .select()
-            .returns<Toy[]>()
-            .single();
+            .returns<Toy[]>();
 
           if (updateError) throw updateError;
+          const savedRow = data?.[0];
+          if (!savedRow) {
+            throw new Error('Brinquedo não encontrado após atualização.');
+          }
 
-          const updated = normalizeToyRow(data);
+          const updated = normalizeToyRow(savedRow);
           setToys((prev) => prev.map((t) => (t.id === id ? updated : t)));
           return updated;
         }
@@ -211,6 +279,8 @@ export function useToys(): UseToysReturn {
               name: values.name.trim(),
               description: values.description.trim() || null,
               category: values.category,
+              subcategory: cleanSubcategory,
+              included_items: cleanIncludedItems,
               price_weekday: values.price_weekday,
               price_weekend: values.price_weekend,
               default_duration_hours: durationHours,

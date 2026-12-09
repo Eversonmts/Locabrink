@@ -17,7 +17,7 @@ import {
   buildPixCopyPastePayload,
   buildWhatsAppHref,
   formatBRL,
-  formatShortDate,
+  formatRentalDatesLabel,
   formatTimeRange,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
@@ -306,7 +306,7 @@ export function PublicSignView({
         } - ${formatBRL(selectedPixAmount)}) da reserva #${rental.id.slice(
           0,
           8,
-        )} para ${formatShortDate(rental.start_date)}.`,
+        )} para ${formatRentalDatesLabel(rental)}.`,
       )}`
     : null;
 
@@ -480,10 +480,10 @@ export function PublicSignView({
 
             <div>
               <dt className="text-xs font-medium text-slate-500">
-                Data e Horário do Evento
+                Data(s) e Horário do Evento
               </dt>
               <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
-                {formatShortDate(rental.start_date)} ·{' '}
+                {formatRentalDatesLabel(rental)} ·{' '}
                 {formatTimeRange(rental.start_date, rental.end_date)}
               </dd>
             </div>
@@ -921,11 +921,11 @@ export function PublicSignView({
                   Reserva Confirmada!
                 </h2>
                 <p className="mt-1 text-sm text-slate-700">
-                  Contrato assinado e pagamento ({payStatusMeta.label}) registrado. Sua data{' '}
+                  Contrato assinado e pagamento ({payStatusMeta.label}) registrado. Sua(s) data(s){' '}
                   <strong className="font-mono">
-                    {formatShortDate(rental.start_date)}
+                    {formatRentalDatesLabel(rental)}
                   </strong>{' '}
-                  está garantida na agenda da {settings.company_name}.
+                  estão garantidas na agenda da {settings.company_name}.
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-center gap-2.5">

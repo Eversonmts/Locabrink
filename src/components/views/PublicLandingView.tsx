@@ -638,7 +638,8 @@ export function PublicLandingView({
 
                     <div className="flex flex-1 flex-col p-5">
                       <p className="text-xs font-medium text-slate-500">
-                        {toy.category} · {specs}
+                        {toy.category}
+                        {toy.subcategory ? ` · ${toy.subcategory}` : ''} · {specs}
                       </p>
 
                       <h3 className="font-display mt-1.5 text-lg font-bold tracking-tight text-slate-900">
@@ -654,6 +655,15 @@ export function PublicLandingView({
                       {toy.description && (
                         <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-slate-600">
                           {toy.description}
+                        </p>
+                      )}
+
+                      {(toy.included_items?.length ?? 0) > 0 && (
+                        <p className="mt-2 truncate text-xs font-medium text-slate-500">
+                          <span className="font-semibold text-slate-700">Acompanha:</span>{' '}
+                          {toy.included_items!
+                            .map((item) => `${item.quantity}x ${item.name}`)
+                            .join(', ')}
                         </p>
                       )}
 

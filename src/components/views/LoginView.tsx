@@ -15,6 +15,7 @@ import {
   ensureSupabaseClient,
   verifyAdminSession,
   type AdminSessionUser,
+  type VerifyAdminSessionResult,
 } from '../../lib/supabase';
 
 interface LoginViewProps {
@@ -22,6 +23,11 @@ interface LoginViewProps {
   initialError?: string | null;
   onAuthenticated: (user: AdminSessionUser) => void;
   onOpenCatalog: () => void;
+  redirectPath?: string;
+  panelTitle?: string;
+  panelSubtitle?: string;
+  sidebarFooterLabel?: string;
+  sessionVerifier?: (accessToken?: string) => Promise<VerifyAdminSessionResult>;
 }
 
 function BrandMark() {
@@ -174,6 +180,11 @@ export function LoginView({
   initialError = null,
   onAuthenticated,
   onOpenCatalog,
+  redirectPath = '/admin',
+  panelTitle = 'Entrar no painel',
+  panelSubtitle = 'Informe seu e-mail de administrador para receber o link de acesso direto.',
+  sidebarFooterLabel,
+  sessionVerifier = verifyAdminSession,
 }: LoginViewProps) {
   const [mode, setMode] = useState<'login' | 'bootstrap'>('login');
   const [fullName, setFullName] = useState('');
@@ -234,7 +245,7 @@ export function LoginView({
       const token = data.session?.access_token;
       if (!token || !active) return;
 
-      const verification = await verifyAdminSession(token);
+      const verification = await sessionVerifier(token);
       if (!active) return;
       if (verification.ok && verification.user) {
         onAuthenticated(verification.user);
@@ -252,7 +263,7 @@ export function LoginView({
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('storage', handleFocus);
     };
-  }, [sentToEmail, onAuthenticated]);
+  }, [sentToEmail, onAuthenticated, sessionVerifier]);
 
   const mapMagicLinkError = (message: string): string => {
     const lower = message.toLowerCase();
@@ -289,7 +300,7 @@ export function LoginView({
 
     const redirectUrl =
       typeof window !== 'undefined'
-        ? `${window.location.origin}/admin`
+        ? `${window.location.origin}${redirectPath}`
         : undefined;
 
     const { error } = await client.auth.signInWithOtp({
@@ -406,7 +417,7 @@ export function LoginView({
         </div>
 
         <div className="hidden text-xs text-blue-100/90 lg:block">
-          Painel administrativo · {companyName}
+          {sidebarFooterLabel || `Painel administrativo · ${companyName}`}
         </div>
       </aside>
 
@@ -417,14 +428,14 @@ export function LoginView({
             <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
               {mode === 'bootstrap'
                 ? 'Criar primeiro administrador'
-                : 'Entrar no painel'}
+                : panelTitle}
             </h1>
             <p className="mt-2 text-sm text-slate-600">
               {mode === 'bootstrap'
                 ? 'Cadastre o e-mail principal de administrador para liberar o acesso.'
                 : sentToEmail
                   ? 'Link enviado. Basta clicar no link recebido no seu e-mail para entrar — sem senha e sem código.'
-                  : 'Informe seu e-mail de administrador para receber o link de acesso direto.'}
+                  : panelSubtitle}
             </p>
           </header>
 

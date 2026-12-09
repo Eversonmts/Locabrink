@@ -8,7 +8,7 @@ import {
 } from './documentTemplates';
 import {
   formatBRL,
-  formatShortDate,
+  formatRentalDatesLabel,
   formatTimeRange,
   hexToRgbTuple,
   normalizePrimaryColor,
@@ -213,7 +213,7 @@ function createDocumentPdf({
   doc.text(wrappedAddr.slice(0, 2), margin + 4, y + 22);
 
   doc.text(
-    `Período: ${formatShortDate(rental.start_date)} (${formatTimeRange(
+    `Data(s): ${formatRentalDatesLabel(rental)} (${formatTimeRange(
       rental.start_date,
       rental.end_date,
     )})`,
@@ -242,7 +242,8 @@ function createDocumentPdf({
   y += 5;
 
   toys.forEach((toy, idx) => {
-    ensureSpace(8);
+    const kit = Array.isArray(toy.included_items) ? toy.included_items : [];
+    ensureSpace(8 + kit.length * 4.5);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
@@ -251,8 +252,29 @@ function createDocumentPdf({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(toy.category, pageWidth - margin - 2, y, { align: 'right' });
-    y += 6;
+    doc.text(
+      `${toy.category}${toy.subcategory ? ` · ${toy.subcategory}` : ''}`,
+      pageWidth - margin - 2,
+      y,
+      { align: 'right' },
+    );
+    y += 5;
+
+    if (kit.length > 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(71, 85, 105);
+      kit.forEach((item) => {
+        ensureSpace(4.5);
+        doc.text(
+          `• ${Math.max(1, Number(item.quantity) || 1)}x ${item.name}`,
+          margin + 7,
+          y,
+        );
+        y += 4;
+      });
+    }
+    y += 2;
   });
 
   if (docType === 'contract') {
@@ -364,7 +386,7 @@ function createDocumentPdf({
     doc.text('CHECK-LIST DE MONTAGEM E ENTREGA NO LOCAL', margin, y);
     y += 6;
 
-    const items = buildDeliveryInspectionItems();
+    const items = buildDeliveryInspectionItems(toys);
     items.forEach((line) => {
       const wrapped = doc.splitTextToSize(line, contentWidth - 10);
       ensureSpace(wrapped.length * 4.5 + 4);
@@ -398,7 +420,7 @@ function createDocumentPdf({
     doc.text('VISTORIA DE RETIRADA E DEVOLUÇÃO DE EQUIPAMENTOS', margin, y);
     y += 6;
 
-    const items = buildPickupInspectionItems();
+    const items = buildPickupInspectionItems(toys);
     items.forEach((line) => {
       const wrapped = doc.splitTextToSize(line, contentWidth - 10);
       ensureSpace(wrapped.length * 4.5 + 4);

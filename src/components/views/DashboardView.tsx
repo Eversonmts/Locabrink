@@ -32,11 +32,13 @@ import {
   type Rental,
   type Settings,
   type Toy,
+  type ToyCategoryRecord,
 } from '../../types/database';
 import { ToyMedia } from '../ui/ToyMedia';
 
 interface DashboardViewProps {
   toys: Toy[];
+  categories?: ToyCategoryRecord[];
   customers: Customer[];
   rentals: Rental[];
   settings?: Settings;
@@ -61,6 +63,7 @@ function toDayKey(date: Date): string {
 
 export function DashboardView({
   toys,
+  categories,
   customers,
   rentals,
   settings,
@@ -176,7 +179,11 @@ export function DashboardView({
 
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<string, { revenue: number; bookings: number; toyCount: number }>();
-    for (const cat of TOY_CATEGORIES) {
+    const initialCats =
+      categories && categories.length > 0
+        ? categories.map((c) => c.name)
+        : [...TOY_CATEGORIES];
+    for (const cat of initialCats) {
       totals.set(cat, { revenue: 0, bookings: 0, toyCount: 0 });
     }
 
@@ -214,7 +221,7 @@ export function DashboardView({
     }));
     const maxRevenue = Math.max(1, ...list.map((item) => item.revenue));
     return { list, maxRevenue };
-  }, [toys, rentals, toyMap]);
+  }, [categories, toys, rentals, toyMap]);
 
   const actionQueue = useMemo(() => {
     const items: Array<{

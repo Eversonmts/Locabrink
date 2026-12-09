@@ -1,18 +1,48 @@
-import { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Star, Trash2, UploadCloud, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  TOY_CATEGORIES,
-  type Toy,
-  type ToyFormValues,
-  type ToyStatus,
+  Check,
+  Edit3,
+  FolderCog,
+  ImagePlus,
+  PackagePlus,
+  Plus,
+  Star,
+  Trash2,
+  UploadCloud,
+  X,
+} from 'lucide-react';
+import type {
+  Toy,
+  ToyCategoryRecord,
+  ToyFormValues,
+  ToyIncludedItem,
+  ToyStatus,
 } from '../../types/database';
 
 interface ToyFormModalProps {
   isOpen: boolean;
   editingToy: Toy | null;
+  categories: ToyCategoryRecord[];
   isSaving: boolean;
   onClose: () => void;
   onSubmit: (values: ToyFormValues, newFiles: File[]) => Promise<void>;
+  onCreateCategory: (
+    name: string,
+    subcategories?: string[],
+  ) => Promise<ToyCategoryRecord>;
+  onUpdateCategory: (
+    id: string,
+    updates: { name?: string; subcategories?: string[] },
+  ) => Promise<ToyCategoryRecord>;
+  onDeleteCategory: (id: string) => Promise<void>;
+  onAddSubcategory: (
+    categoryId: string,
+    subcategoryName: string,
+  ) => Promise<ToyCategoryRecord>;
+  onRemoveSubcategory: (
+    categoryId: string,
+    subcategoryName: string,
+  ) => Promise<ToyCategoryRecord>;
 }
 
 interface PhotoSlot {
@@ -21,21 +51,43 @@ interface PhotoSlot {
   file?: File;
 }
 
+interface IncludedItemRow {
+  id: string;
+  name: string;
+  quantity: string;
+}
+
 const MAX_PHOTOS = 4;
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
+
+const QUICK_KIT_PRESETS = [
+  'Motor Soprador',
+  'Extensão Elétrica 10m',
+  'Lona de Proteção',
+  'Pacote de Bolinhas Coloridas',
+  'Kit Ancoragem / Estacas',
+];
 
 export function ToyFormModal({
   isOpen,
   editingToy,
+  categories,
   isSaving,
   onClose,
   onSubmit,
+  onCreateCategory,
+  onUpdateCategory,
+  onDeleteCategory,
+  onAddSubcategory,
+  onRemoveSubcategory,
 }: ToyFormModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState<string>(TOY_CATEGORIES[0]);
+  const [category, setCategory] = useState<string>('');
+  const [subcategory, setSubcategory] = useState<string>('');
+  const [includedItems, setIncludedItems] = useState<IncludedItemRow[]>([]);
   const [status, setStatus] = useState<ToyStatus>('available');
   const [priceWeekday, setPriceWeekday] = useState('280');
   const [priceWeekend, setPriceWeekend] = useState('390');
@@ -45,13 +97,41 @@ export function ToyFormModal({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // Quick-add & Manage Categories/Subcategories state
+  const [showNewCategoryInput, setShowNewCategoryInput] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+
+  const [showNewSubcategoryInput, setShowNewSubcategoryInput] = useState(false);
+  const [newSubcategoryName, setNewSubcategoryName] = useState('');
+  const [isCreatingSubcategory, setIsCreatingSubcategory] = useState(false);
+
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [renamingCategoryId, setRenamingCategoryId] = useState<string | null>(
+    null,
+  );
+  const [renamingCategoryValue, setRenamingCategoryValue] = useState('');
+  const [categoryFeedback, setCategoryFeedback] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+
+    const defaultCategory = categories[0]?.name ?? 'Infláveis';
 
     if (editingToy) {
       setName(editingToy.name);
       setDescription(editingToy.description ?? '');
-      setCategory(editingToy.category);
+      setCategory(editingToy.category || defaultCategory);
+      setSubcategory(editingToy.subcategory ?? '');
+      const existingKit = Array.isArray(editingToy.included_items)
+        ? editingToy.included_items.map((item, idx) => ({
+            id: `kit-${idx}-${Date.now()}`,
+            name: item.name,
+            quantity: String(Math.max(1, Number(item.quantity) || 1)),
+          }))
+        : [];
+      setIncludedItems(existingKit);
       setStatus(editingToy.status);
       setPriceWeekday(String(editingToy.price_weekday));
       setPriceWeekend(String(editingToy.price_weekend));
@@ -65,7 +145,15 @@ export function ToyFormModal({
     } else {
       setName('');
       setDescription('');
-      setCategory(TOY_CATEGORIES[0]);
+      setCategory(defaultCategory);
+      setSubcategory('');
+      setIncludedItems([
+        {
+          id: `kit-init-${Date.now()}`,
+          name: 'Motor Soprador',
+          quantity: '1',
+        },
+      ]);
       setStatus('available');
       setPriceWeekday('280');
       setPriceWeekend('390');
@@ -74,6 +162,14 @@ export function ToyFormModal({
     }
     setErrors({});
     setSubmitError(null);
+    setShowNewCategoryInput(false);
+    setNewCategoryName('');
+    setShowNewSubcategoryInput(false);
+    setNewSubcategoryName('');
+    setShowCategoryManager(false);
+    setRenamingCategoryId(null);
+    setCategoryFeedback(null);
+    setCategoryError(null);
   }, [isOpen, editingToy]);
 
   useEffect(() => {
@@ -86,7 +182,155 @@ export function ToyFormModal({
     };
   }, [photoSlots]);
 
+  const categoryOptions = useMemo(() => {
+    const names = categories.map((c) => c.name);
+    if (category && !names.some((n) => n.toLowerCase() === category.toLowerCase())) {
+      return [...names, category];
+    }
+    return names;
+  }, [categories, category]);
+
+  const selectedCategoryRecord = useMemo(
+    () =>
+      categories.find(
+        (c) => c.name.toLowerCase() === category.trim().toLowerCase(),
+      ) ?? null,
+    [categories, category],
+  );
+
+  const subcategoryOptions = useMemo(() => {
+    const list = selectedCategoryRecord?.subcategories ?? [];
+    if (
+      subcategory &&
+      !list.some((s) => s.toLowerCase() === subcategory.toLowerCase())
+    ) {
+      return [...list, subcategory];
+    }
+    return list;
+  }, [selectedCategoryRecord, subcategory]);
+
   if (!isOpen) return null;
+
+  const handleCreateNewCategory = async () => {
+    setCategoryError(null);
+    setCategoryFeedback(null);
+    const trimmed = newCategoryName.trim();
+    if (trimmed.length < 2) {
+      setCategoryError('Informe um nome de categoria com pelo menos 2 caracteres.');
+      return;
+    }
+    setIsCreatingCategory(true);
+    try {
+      const created = await onCreateCategory(trimmed);
+      setCategory(created.name);
+      setSubcategory('');
+      setNewCategoryName('');
+      setShowNewCategoryInput(false);
+      setCategoryFeedback(`Categoria "${created.name}" salva no banco.`);
+    } catch (err) {
+      setCategoryError(
+        err instanceof Error ? err.message : 'Erro ao criar categoria.',
+      );
+    } finally {
+      setIsCreatingCategory(false);
+    }
+  };
+
+  const handleCreateNewSubcategory = async () => {
+    setCategoryError(null);
+    setCategoryFeedback(null);
+    if (!selectedCategoryRecord) {
+      setCategoryError(
+        'Salve ou selecione uma categoria cadastrada antes de adicionar subcategorias.',
+      );
+      return;
+    }
+    const trimmed = newSubcategoryName.trim();
+    if (trimmed.length < 2) {
+      setCategoryError('Informe um nome de subcategoria com pelo menos 2 caracteres.');
+      return;
+    }
+    setIsCreatingSubcategory(true);
+    try {
+      await onAddSubcategory(selectedCategoryRecord.id, trimmed);
+      setSubcategory(trimmed);
+      setNewSubcategoryName('');
+      setShowNewSubcategoryInput(false);
+      setCategoryFeedback(`Subcategoria "${trimmed}" adicionada em ${selectedCategoryRecord.name}.`);
+    } catch (err) {
+      setCategoryError(
+        err instanceof Error ? err.message : 'Erro ao criar subcategoria.',
+      );
+    } finally {
+      setIsCreatingSubcategory(false);
+    }
+  };
+
+  const handleRenameCategorySave = async (cat: ToyCategoryRecord) => {
+    setCategoryError(null);
+    setCategoryFeedback(null);
+    const trimmed = renamingCategoryValue.trim();
+    if (trimmed.length < 2) {
+      setCategoryError('Informe um nome válido para a categoria.');
+      return;
+    }
+    try {
+      const updated = await onUpdateCategory(cat.id, { name: trimmed });
+      if (category.toLowerCase() === cat.name.toLowerCase()) {
+        setCategory(updated.name);
+      }
+      setRenamingCategoryId(null);
+      setRenamingCategoryValue('');
+      setCategoryFeedback(`Categoria renomeada para "${updated.name}".`);
+    } catch (err) {
+      setCategoryError(
+        err instanceof Error ? err.message : 'Erro ao renomear categoria.',
+      );
+    }
+  };
+
+  const handleDeleteCategoryItem = async (cat: ToyCategoryRecord) => {
+    setCategoryError(null);
+    setCategoryFeedback(null);
+    try {
+      await onDeleteCategory(cat.id);
+      if (category.toLowerCase() === cat.name.toLowerCase()) {
+        const remaining = categories.filter((c) => c.id !== cat.id);
+        setCategory(remaining[0]?.name ?? '');
+        setSubcategory('');
+      }
+      setCategoryFeedback(`Categoria "${cat.name}" removida.`);
+    } catch (err) {
+      setCategoryError(
+        err instanceof Error ? err.message : 'Erro ao excluir categoria.',
+      );
+    }
+  };
+
+  const handleAddKitRow = (presetName = '') => {
+    setIncludedItems((prev) => [
+      ...prev,
+      {
+        id: `kit-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        name: presetName,
+        quantity: '1',
+      },
+    ]);
+  };
+
+  const handleUpdateKitRow = (
+    rowId: string,
+    field: 'name' | 'quantity',
+    value: string,
+  ) => {
+    setIncludedItems((prev) =>
+      prev.map((row) => (row.id === rowId ? { ...row, [field]: value } : row)),
+    );
+  };
+
+  const handleRemoveKitRow = (rowId: string) => {
+    setIncludedItems((prev) => prev.filter((row) => row.id !== rowId));
+  };
 
   const handleFilesAdded = (fileList: FileList | null) => {
     if (!fileList) return;
@@ -175,7 +419,7 @@ export function ToyFormModal({
       nextErrors.name = 'Informe um nome com pelo menos 3 caracteres.';
     }
     if (!category.trim()) {
-      nextErrors.category = 'Selecione uma categoria.';
+      nextErrors.category = 'Selecione ou cadastre uma categoria.';
     }
     if (Number.isNaN(weekdayVal) || weekdayVal <= 0) {
       nextErrors.priceWeekday = 'Informe um valor de dia útil maior que zero.';
@@ -212,12 +456,21 @@ export function ToyFormModal({
       .map((s) => s.file)
       .filter((f): f is File => Boolean(f));
 
+    const parsedKit: ToyIncludedItem[] = includedItems
+      .map((row) => ({
+        name: row.name.trim(),
+        quantity: Math.max(1, Math.round(Number(row.quantity) || 1)),
+      }))
+      .filter((item) => item.name.length > 0);
+
     try {
       await onSubmit(
         {
           name: name.trim(),
           description: description.trim(),
-          category,
+          category: category.trim(),
+          subcategory: subcategory.trim() || null,
+          included_items: parsedKit,
           price_weekday: Number(priceWeekday),
           price_weekend: Number(priceWeekend),
           default_duration_hours: Math.max(
@@ -246,7 +499,7 @@ export function ToyFormModal({
       aria-labelledby="toy-form-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
     >
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
             <h2
@@ -256,7 +509,7 @@ export function ToyFormModal({
               {editingToy ? 'Editar Brinquedo' : 'Cadastrar Brinquedo'}
             </h2>
             <p className="text-xs text-slate-500">
-              Preencha especificações, tarifas por período e até 4 fotos.
+              Preencha categoria/subcategoria, itens inclusos no kit, tarifas e até 4 fotos.
             </p>
           </div>
           <button
@@ -279,7 +532,7 @@ export function ToyFormModal({
             </div>
           )}
 
-          {/* Nome, Categoria e Status */}
+          {/* Nome, Categoria, Subcategoria e Status */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label
@@ -293,7 +546,7 @@ export function ToyFormModal({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Ex: Castelo Pula-Pula Imperial 4x4m"
+                placeholder="Ex: Piscina de Bolinhas Inflável 4x4m"
                 className={`mt-1.5 h-10 w-full rounded-lg border px-3 text-sm text-slate-900 focus:outline-none ${
                   errors.name
                     ? 'border-[#ef4444] focus:border-[#ef4444]'
@@ -305,31 +558,291 @@ export function ToyFormModal({
               )}
             </div>
 
+            {/* Campo Categoria Dinâmico + Nova Categoria + Gerenciar */}
             <div>
-              <label
-                htmlFor="toy-category"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Categoria *
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="toy-category"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Categoria *
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewCategoryInput((v) => !v);
+                      setCategoryError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563eb] hover:underline"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>+ Nova Categoria</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoryManager((v) => !v)}
+                    title="Gerenciar categorias e subcategorias"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900"
+                  >
+                    <FolderCog className="h-3 w-3" />
+                    <span>Editar</span>
+                  </button>
+                </div>
+              </div>
+
               <select
                 id="toy-category"
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => {
+                  setCategory(e.target.value);
+                  setSubcategory('');
+                }}
                 className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
               >
-                {TOY_CATEGORIES.map((cat) => (
+                {categoryOptions.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
                 ))}
               </select>
+
+              {showNewCategoryInput && (
+                <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-[#2563eb]/30 bg-[#2563eb]/5 p-2">
+                  <input
+                    type="text"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    placeholder="Nome da nova categoria..."
+                    className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isCreatingCategory}
+                    onClick={() => void handleCreateNewCategory()}
+                    className="h-8 shrink-0 rounded-md bg-[#2563eb] px-2.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
+                  >
+                    {isCreatingCategory ? '...' : 'Salvar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewCategoryInput(false);
+                      setNewCategoryName('');
+                    }}
+                    aria-label="Cancelar nova categoria"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               {errors.category && (
                 <p className="mt-1 text-xs text-[#ef4444]">{errors.category}</p>
               )}
             </div>
 
+            {/* Campo Subcategoria Dinâmico + Nova Subcategoria */}
             <div>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="toy-subcategory"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Subcategoria
+                </label>
+                {selectedCategoryRecord && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewSubcategoryInput((v) => !v);
+                      setCategoryError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563eb] hover:underline"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>+ Nova Subcategoria</span>
+                  </button>
+                )}
+              </div>
+
+              <select
+                id="toy-subcategory"
+                value={subcategory}
+                onChange={(e) => setSubcategory(e.target.value)}
+                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+              >
+                <option value="">Sem subcategoria</option>
+                {subcategoryOptions.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+              </select>
+
+              {showNewSubcategoryInput && (
+                <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/70 p-2">
+                  <input
+                    type="text"
+                    value={newSubcategoryName}
+                    onChange={(e) => setNewSubcategoryName(e.target.value)}
+                    placeholder={`Subcategoria em ${selectedCategoryRecord?.name}...`}
+                    className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isCreatingSubcategory}
+                    onClick={() => void handleCreateNewSubcategory()}
+                    className="h-8 shrink-0 rounded-md bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {isCreatingSubcategory ? '...' : 'Salvar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewSubcategoryInput(false);
+                      setNewSubcategoryName('');
+                    }}
+                    aria-label="Cancelar nova subcategoria"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {categoryFeedback && (
+              <div className="sm:col-span-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                {categoryFeedback}
+              </div>
+            )}
+            {categoryError && (
+              <div
+                role="alert"
+                className="sm:col-span-2 rounded-lg border border-[#ef4444]/30 bg-[#ef4444]/5 px-3 py-2 text-xs font-medium text-[#ef4444]"
+              >
+                {categoryError}
+              </div>
+            )}
+
+            {/* Mini-gerenciador inline de Categorias / Subcategorias */}
+            {showCategoryManager && (
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-[#f8fafc] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Gerenciar Categorias e Subcategorias ({categories.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoryManager(false)}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-900"
+                  >
+                    Fechar
+                  </button>
+                </div>
+
+                <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                  {categories.map((cat) => {
+                    const isRenaming = renamingCategoryId === cat.id;
+                    return (
+                      <div
+                        key={cat.id}
+                        className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          {isRenaming ? (
+                            <div className="flex flex-1 items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={renamingCategoryValue}
+                                onChange={(e) =>
+                                  setRenamingCategoryValue(e.target.value)
+                                }
+                                className="h-7 flex-1 rounded border border-slate-300 px-2 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleRenameCategorySave(cat)}
+                                aria-label="Confirmar nome"
+                                className="flex h-7 w-7 items-center justify-center rounded bg-emerald-600 text-white"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingCategoryId(null)}
+                                aria-label="Cancelar edição"
+                                className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-500"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <span className="font-semibold text-slate-900">
+                                {cat.name}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenamingCategoryId(cat.id);
+                                    setRenamingCategoryValue(cat.name);
+                                  }}
+                                  aria-label={`Renomear ${cat.name}`}
+                                  className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-[#2563eb]"
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteCategoryItem(cat)}
+                                  aria-label={`Excluir ${cat.name}`}
+                                  className="rounded p-1 text-slate-500 hover:bg-[#ef4444]/10 hover:text-[#ef4444]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        {cat.subcategories.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {cat.subcategories.map((sub) => (
+                              <span
+                                key={sub}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
+                              >
+                                <span>{sub}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void onRemoveSubcategory(cat.id, sub).then(
+                                      () => {
+                                        if (subcategory === sub) setSubcategory('');
+                                      },
+                                    )
+                                  }
+                                  aria-label={`Remover subcategoria ${sub}`}
+                                  className="text-slate-400 hover:text-[#ef4444]"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="sm:col-span-2">
               <label
                 htmlFor="toy-status"
                 className="block text-xs font-semibold text-slate-700"
@@ -347,6 +860,95 @@ export function ToyFormModal({
                 <option value="maintenance">Manutenção</option>
                 <option value="inactive">Inativo</option>
               </select>
+            </div>
+          </div>
+
+          {/* Seção: Itens Inclusos / Kit do Brinquedo */}
+          <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-1.5 font-display text-xs font-semibold text-slate-800">
+                  <PackagePlus className="h-4 w-4 text-[#2563eb]" />
+                  <span>Itens Inclusos / Kit do Brinquedo</span>
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Componentes que acompanham o equipamento (exibidos no catálogo e conferidos no transporte).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleAddKitRow()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#2563eb]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#2563eb] hover:bg-[#2563eb]/5"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>+ Adicionar Item</span>
+              </button>
+            </div>
+
+            {includedItems.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3 text-center text-xs text-slate-500">
+                Nenhum item incluso cadastrado ainda. Clique em &ldquo;+ Adicionar Item&rdquo; ou use um atalho abaixo.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {includedItems.map((row, index) => (
+                  <div
+                    key={row.id}
+                    className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <input
+                        type="text"
+                        aria-label={`Nome do item ${index + 1}`}
+                        value={row.name}
+                        onChange={(e) =>
+                          handleUpdateKitRow(row.id, 'name', e.target.value)
+                        }
+                        placeholder="Ex: Motor Soprador, Pacote de Bolinhas Coloridas..."
+                        className="h-9 w-full rounded-md border border-slate-200 px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563eb] focus:outline-none sm:text-sm"
+                      />
+                    </div>
+                    <div className="w-20 shrink-0">
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        aria-label={`Quantidade do item ${index + 1}`}
+                        value={row.quantity}
+                        onChange={(e) =>
+                          handleUpdateKitRow(row.id, 'quantity', e.target.value)
+                        }
+                        className="h-9 w-full rounded-md border border-slate-200 px-2 text-center font-mono text-xs text-slate-900 tabular-nums focus:border-[#2563eb] focus:outline-none sm:text-sm"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveKitRow(row.id)}
+                      aria-label={`Remover item ${index + 1}`}
+                      title="Remover item"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-400 hover:border-[#ef4444]/40 hover:bg-[#ef4444]/5 hover:text-[#ef4444]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[11px] font-medium text-slate-500">
+                Atalhos:
+              </span>
+              {QUICK_KIT_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleAddKitRow(preset)}
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-[#2563eb]/40 hover:text-[#2563eb]"
+                >
+                  + {preset}
+                </button>
+              ))}
             </div>
           </div>
 

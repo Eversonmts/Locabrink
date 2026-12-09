@@ -166,11 +166,12 @@ export function PublicCatalogCard({
       {/* Corpo do Card */}
       <div className="flex flex-1 flex-col p-5">
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-medium tracking-wide text-slate-500">
-            {toy.category} · {dimensions}
+          <span className="truncate font-medium tracking-wide text-slate-500">
+            {toy.category}
+            {toy.subcategory ? ` · ${toy.subcategory}` : ''} · {dimensions}
           </span>
           <span
-            className={`font-semibold ${
+            className={`shrink-0 font-semibold ${
               isAvailable ? 'text-emerald-700' : 'text-[#ef4444]'
             }`}
           >
@@ -191,6 +192,15 @@ export function PublicCatalogCard({
             'Equipamento higienizado com motor soprador e acompanhamento de montagem.'}
         </p>
 
+        {(toy.included_items?.length ?? 0) > 0 && (
+          <p className="mt-2 truncate text-[11px] font-medium text-slate-500">
+            <span className="font-semibold text-slate-700">Acompanha:</span>{' '}
+            {toy.included_items!
+              .map((item) => `${item.quantity}x ${item.name}`)
+              .join(', ')}
+          </p>
+        )}
+
         {!isAvailable && unavailableReason && (
           <p className="mt-2 text-xs font-medium text-[#ef4444]">
             {unavailableReason}
@@ -204,9 +214,21 @@ export function PublicCatalogCard({
               <span className="block text-xs text-slate-500">
                 {periodLabel}
               </span>
-              <span className="font-mono text-xl font-bold text-slate-900 tabular-nums">
-                {formatBRL(pricing.totalPrice)}
-              </span>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="font-mono text-xl font-bold text-slate-900 tabular-nums">
+                  {formatBRL(pricing.totalPrice)}
+                </span>
+                {pricing.discountAmount > 0 && (
+                  <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                    {formatBRL(pricing.subtotalWithoutDiscount)}
+                  </span>
+                )}
+              </div>
+              {pricing.discountAmount > 0 && (
+                <span className="mt-1 inline-flex rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 tabular-nums">
+                  Economia de {formatBRL(pricing.discountAmount)} ({pricing.totalDays} datas)
+                </span>
+              )}
             </div>
 
             <div className="text-right font-mono text-[11px] text-slate-500 tabular-nums">

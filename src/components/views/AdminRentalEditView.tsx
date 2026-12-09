@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   formatBRL,
+  formatRentalDatesLabel,
   formatShortDate,
   formatTimeRange,
   PAYMENT_STATUS_META,
@@ -21,6 +22,7 @@ import {
 import {
   addHoursToDateAndTime,
   calculateContractAdjustedTotal,
+  calculateMultiDateRentalPricing,
   calculateRentalPricing,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
@@ -186,10 +188,15 @@ export function AdminRentalEditView({
     return !Number.isNaN(s) && !Number.isNaN(e) && e > s;
   }, [startIso, endIso]);
 
-  const basePricing = useMemo(
-    () => calculateRentalPricing(rentalToys, startDate, endDate),
-    [rentalToys, startDate, endDate],
-  );
+  const hasMultiEventDates =
+    Array.isArray(rental?.event_dates) && rental.event_dates.length > 1;
+
+  const basePricing = useMemo(() => {
+    if (hasMultiEventDates && rental?.event_dates) {
+      return calculateMultiDateRentalPricing(rentalToys, rental.event_dates);
+    }
+    return calculateRentalPricing(rentalToys, startDate, endDate);
+  }, [hasMultiEventDates, rental?.event_dates, rentalToys, startDate, endDate]);
 
   const adjustedBreakdown = useMemo(
     () =>
@@ -272,6 +279,7 @@ export function AdminRentalEditView({
         toy_ids: rental.toy_ids,
         start_date: startIso,
         end_date: endIso,
+        event_dates: rental.event_dates ?? null,
         total_price: adjustedBreakdown.finalTotal,
         extra_hours: extraHoursVal,
         extra_hour_rate: extraHourRateVal,
@@ -615,27 +623,49 @@ export function AdminRentalEditView({
                   return (
                     <div
                       key={toy.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3"
+                      className="px-4 py-3 space-y-2"
                     >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <ToyMedia
-                          src={toy.photos[0]}
-                          alt={toy.name}
-                          category={toy.category}
-                          className="h-10 w-12 shrink-0 rounded-md border border-slate-200"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-slate-900">
-                            {toy.name}
-                          </p>
-                          <p className="text-[11px] text-slate-500 tabular-nums">
-                            {toy.category} · Duração padrão: {toy.default_duration_hours ?? 4}h
-                          </p>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <ToyMedia
+                            src={toy.photos[0]}
+                            alt={toy.name}
+                            category={toy.category}
+                            className="h-10 w-12 shrink-0 rounded-md border border-slate-200"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-slate-900">
+                              {toy.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              {toy.category}
+                              {toy.subcategory ? ` · ${toy.subcategory}` : ''} · Duração padrão: {toy.default_duration_hours ?? 4}h
+                            </p>
+                          </div>
                         </div>
+                        <span className="shrink-0 font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                          {formatBRL(rowBreakdown?.subtotal ?? 0)}
+                        </span>
                       </div>
-                      <span className="shrink-0 font-mono text-xs font-semibold text-slate-800 tabular-nums">
-                        {formatBRL(rowBreakdown?.subtotal ?? 0)}
-                      </span>
+
+                      {(toy.included_items?.length ?? 0) > 0 && (
+                        <div className="pl-[60px] flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-medium text-slate-500">
+                            Kit do galpão:
+                          </span>
+                          {toy.included_items!.map((item, idx) => (
+                            <span
+                              key={`${toy.id}-kit-${idx}`}
+                              className="rounded border border-slate-200 bg-[#f8fafc] px-2 py-0.5 text-[11px] text-slate-700"
+                            >
+                              <strong className="font-mono text-[#2563eb] tabular-nums">
+                                {item.quantity}x
+                              </strong>{' '}
+                              {item.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -722,10 +752,14 @@ export function AdminRentalEditView({
             </h2>
 
             <dl className="mt-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
-                <dt className="text-slate-600">Período configurado</dt>
-                <dd className="font-mono font-medium text-slate-900 tabular-nums">
-                  {formatShortDate(startIso)} · {formatTimeRange(startIso, endIso)}
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-600">
+                  {hasMultiEventDates ? 'Datas contratadas' : 'Período configurado'}
+                </dt>
+                <dd className="text-right font-mono font-medium text-slate-900 tabular-nums">
+                  {hasMultiEventDates && rental
+                    ? formatRentalDatesLabel(rental)
+                    : `${formatShortDate(startIso)} · ${formatTimeRange(startIso, endIso)}`}
                 </dd>
               </div>
 

@@ -724,6 +724,88 @@ export async function verifyAdminSession(
   }
 }
 
+export async function verifyTeamSession(
+  accessToken?: string,
+): Promise<VerifyAdminSessionResult> {
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    return {
+      ok: false,
+      error:
+        'Supabase não configurado. Verifique as variáveis de ambiente do projeto.',
+      status: 503,
+    };
+  }
+
+  let token = accessToken;
+  if (!token) {
+    const { data: sessionData } = await client.auth.getSession();
+    token = sessionData.session?.access_token;
+  }
+
+  if (!token) {
+    return {
+      ok: false,
+      error: 'Nenhuma sessão ativa encontrada.',
+      status: 401,
+    };
+  }
+
+  try {
+    const { data: userData, error: userErr } = await client.auth.getUser(token);
+    if (userErr || !userData.user) {
+      return {
+        ok: false,
+        error: 'Sessão inválida ou expirada.',
+        status: 401,
+      };
+    }
+
+    const { data: profile, error: profileErr } = await client
+      .from('profiles')
+      .select('id, full_name, email, role, active')
+      .eq('id', userData.user.id)
+      .maybeSingle();
+
+    if (profileErr || !profile) {
+      return {
+        ok: false,
+        error: 'Perfil não encontrado na tabela public.profiles.',
+        status: 403,
+      };
+    }
+
+    if (!profile.active) {
+      return {
+        ok: false,
+        error: 'Esta conta da equipe está desativada.',
+        status: 403,
+      };
+    }
+
+    return {
+      ok: true,
+      user: {
+        id: String(profile.id),
+        email: String(profile.email),
+        full_name: String(profile.full_name || profile.email),
+        role: String(profile.role),
+        active: Boolean(profile.active),
+      },
+      status: 200,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao verificar permissões da equipe.',
+      status: 500,
+    };
+  }
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

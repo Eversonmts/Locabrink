@@ -10,12 +10,50 @@ export function formatBRL(value: number): string {
 }
 
 export function formatShortDate(iso: string): string {
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (ymdMatch) {
+    return `${ymdMatch[3]}/${ymdMatch[2]}/${ymdMatch[1]}`;
+  }
   const date = new Date(iso);
   return date.toLocaleDateString('pt-BR', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
   });
+}
+
+export function formatRentalDatesList(rental: {
+  start_date: string;
+  end_date: string;
+  event_dates?: string[] | null;
+}): string[] {
+  if (Array.isArray(rental.event_dates) && rental.event_dates.length > 0) {
+    const cleaned = Array.from(
+      new Set(
+        rental.event_dates
+          .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()))
+          .map((d) => d.trim()),
+      ),
+    ).sort();
+    if (cleaned.length > 0) {
+      return cleaned.map((d) => formatShortDate(d));
+    }
+  }
+  return [formatShortDate(rental.start_date)];
+}
+
+export function formatRentalDatesLabel(rental: {
+  start_date: string;
+  end_date: string;
+  event_dates?: string[] | null;
+}): string {
+  const list = formatRentalDatesList(rental);
+  if (list.length > 1) {
+    return list.join(', ');
+  }
+  const startLabel = formatShortDate(rental.start_date);
+  const endLabel = formatShortDate(rental.end_date);
+  return startLabel !== endLabel ? `${startLabel} – ${endLabel}` : startLabel;
 }
 
 export function formatTimeRange(startIso: string, endIso: string): string {

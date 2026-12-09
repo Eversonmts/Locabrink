@@ -74,9 +74,16 @@ function persistCachedSettings(next: Settings) {
 
 function normalizeRentalRow(row: Rental): Rental {
   const rate = Number(row.extra_hour_rate ?? row.extra_hour_price ?? 0);
+  const rawDates = Array.isArray(row.event_dates)
+    ? row.event_dates.filter(
+        (d): d is string =>
+          typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()),
+      )
+    : null;
   return {
     ...row,
     toy_ids: Array.isArray(row.toy_ids) ? row.toy_ids : [],
+    event_dates: rawDates && rawDates.length > 0 ? Array.from(new Set(rawDates)).sort() : null,
     total_price: Number(row.total_price ?? 0),
     down_payment: Number(row.down_payment ?? 0),
     extra_hours: Number(row.extra_hours ?? 0),
@@ -166,8 +173,18 @@ export function useFinancialData() {
     async (payload: Omit<Rental, 'id' | 'created_at'>): Promise<Rental> => {
       const targetId = generateLocalId();
       const extraRate = Number(payload.extra_hour_rate ?? payload.extra_hour_price ?? 0);
+      const cleanedDates = Array.isArray(payload.event_dates)
+        ? Array.from(
+            new Set(
+              payload.event_dates
+                .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()))
+                .map((d) => d.trim()),
+            ),
+          ).sort()
+        : undefined;
       const normalizedPayload = {
         ...payload,
+        ...(cleanedDates ? { event_dates: cleanedDates } : {}),
         extra_hours: Number(payload.extra_hours ?? 0),
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
@@ -175,15 +192,35 @@ export function useFinancialData() {
       };
       const supabase = getSupabaseClient();
       if (supabase) {
-        const { data, error: insertError } = await supabase
+        const firstRes = await supabase
           .from('rentals')
           .insert({ ...normalizedPayload, id: targetId })
           .select()
-          .returns<Rental[]>()
-          .single();
+          .returns<Rental[]>();
+        let savedRow = firstRes.data?.[0] ?? null;
+        let insertError = firstRes.error;
+
+        if (
+          insertError &&
+          'event_dates' in normalizedPayload &&
+          /event_dates/i.test(insertError.message || '')
+        ) {
+          const { event_dates: _omit, ...fallbackPayload } = normalizedPayload;
+          const retryRes = await supabase
+            .from('rentals')
+            .insert({ ...fallbackPayload, id: targetId })
+            .select()
+            .returns<Rental[]>();
+          savedRow = retryRes.data?.[0] ?? null;
+          insertError = retryRes.error;
+        }
 
         if (insertError) throw insertError;
-        const normalized = normalizeRentalRow(data);
+        if (!savedRow) throw new Error('Não foi possível confirmar a gravação da reserva.');
+        const normalized = normalizeRentalRow({
+          ...savedRow,
+          event_dates: savedRow.event_dates ?? cleanedDates ?? null,
+        });
         setRentals((prev) => [normalized, ...prev]);
         return normalized;
       }
@@ -205,8 +242,18 @@ export function useFinancialData() {
       payload: Omit<Rental, 'id' | 'created_at'>,
     ) => {
       const extraRate = Number(payload.extra_hour_rate ?? payload.extra_hour_price ?? 0);
+      const cleanedDates = Array.isArray(payload.event_dates)
+        ? Array.from(
+            new Set(
+              payload.event_dates
+                .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()))
+                .map((d) => d.trim()),
+            ),
+          ).sort()
+        : undefined;
       const normalizedPayload = {
         ...payload,
+        ...(cleanedDates ? { event_dates: cleanedDates } : {}),
         extra_hours: Number(payload.extra_hours ?? 0),
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
@@ -214,17 +261,42 @@ export function useFinancialData() {
       };
       const supabase = getSupabaseClient();
       if (supabase) {
-        const { data, error: updateError } = await supabase
+        const firstRes = await supabase
           .from('rentals')
           .update(normalizedPayload)
           .eq('id', rentalId)
           .select()
-          .returns<Rental[]>()
-          .single();
+          .returns<Rental[]>();
+        let savedRow = firstRes.data?.[0] ?? null;
+        let updateError = firstRes.error;
+
+        if (
+          updateError &&
+          'event_dates' in normalizedPayload &&
+          /event_dates/i.test(updateError.message || '')
+        ) {
+          const { event_dates: _omit, ...fallbackPayload } = normalizedPayload;
+          const retryRes = await supabase
+            .from('rentals')
+            .update(fallbackPayload)
+            .eq('id', rentalId)
+            .select()
+            .returns<Rental[]>();
+          savedRow = retryRes.data?.[0] ?? null;
+          updateError = retryRes.error;
+        }
 
         if (updateError) throw updateError;
+        if (!savedRow) throw new Error('Reserva não encontrada após atualização.');
         setRentals((prev) =>
-          prev.map((r) => (r.id === rentalId ? normalizeRentalRow(data) : r)),
+          prev.map((r) =>
+            r.id === rentalId
+              ? normalizeRentalRow({
+                  ...savedRow,
+                  event_dates: savedRow.event_dates ?? cleanedDates ?? null,
+                })
+              : r,
+          ),
         );
         return;
       }

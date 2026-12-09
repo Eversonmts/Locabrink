@@ -1,7 +1,7 @@
 import {
   buildWhatsAppHref,
   formatBRL,
-  formatShortDate,
+  formatRentalDatesLabel,
   formatTimeRange,
 } from './formatters';
 import type { Customer, Rental, Settings, Toy } from '../types/database';
@@ -56,6 +56,47 @@ export interface ChecklistItem {
   detail: string;
 }
 
+export interface RentalKitChecklistItem {
+  id: string;
+  toyId: string;
+  toyName: string;
+  isKitComponent: boolean;
+  quantity: number;
+  label: string;
+  detail: string;
+}
+
+export function buildRentalKitChecklistItems(
+  toys: Toy[],
+): RentalKitChecklistItem[] {
+  const result: RentalKitChecklistItem[] = [];
+  for (const toy of toys) {
+    result.push({
+      id: `toy-${toy.id}`,
+      toyId: toy.id,
+      toyName: toy.name,
+      isKitComponent: false,
+      quantity: 1,
+      label: toy.name,
+      detail: `${toy.category}${toy.subcategory ? ` · ${toy.subcategory}` : ''} — Equipamento principal`,
+    });
+    const kit = Array.isArray(toy.included_items) ? toy.included_items : [];
+    kit.forEach((item, idx) => {
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      result.push({
+        id: `toy-${toy.id}-kit-${idx}`,
+        toyId: toy.id,
+        toyName: toy.name,
+        isKitComponent: true,
+        quantity: qty,
+        label: `${qty}x ${item.name}`,
+        detail: `Kit de ${toy.name}`,
+      });
+    });
+  }
+  return result;
+}
+
 export function buildPreparationChecklist(toys: Toy[]): ChecklistItem[] {
   const baseItems: ChecklistItem[] = [
     {
@@ -80,17 +121,35 @@ export function buildPreparationChecklist(toys: Toy[]): ChecklistItem[] {
     },
   ];
 
-  const toyItems: ChecklistItem[] = toys.map((toy) => ({
-    id: `prep-toy-${toy.id}`,
-    label: `Brinquedo: ${toy.name}`,
-    detail: `${toy.category} · conferir lona, zíperes de esvaziamento e rede de proteção`,
-  }));
+  const toyItems: ChecklistItem[] = [];
+  for (const toy of toys) {
+    toyItems.push({
+      id: `prep-toy-${toy.id}`,
+      label: `Brinquedo: ${toy.name}`,
+      detail: `${toy.category}${toy.subcategory ? ` · ${toy.subcategory}` : ''} · conferir lona, zíperes de esvaziamento e rede de proteção`,
+    });
+    const kit = Array.isArray(toy.included_items) ? toy.included_items : [];
+    kit.forEach((item, idx) => {
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      toyItems.push({
+        id: `prep-toy-${toy.id}-kit-${idx}`,
+        label: `${qty}x ${item.name}`,
+        detail: `Componente do kit de ${toy.name}`,
+      });
+    });
+  }
 
   return [...toyItems, ...baseItems];
 }
 
-export function buildDeliveryInspectionItems(): string[] {
+export function buildDeliveryInspectionItems(toys: Toy[] = []): string[] {
+  const kitLines = buildRentalKitChecklistItems(toys).map((item) =>
+    item.isKitComponent
+      ? `Componente conferido na entrega: ${item.label} (${item.detail})`
+      : `Brinquedo entregue e montado: ${item.label}`,
+  );
   return [
+    ...kitLines,
     'Equipamento instalado em superfície plana, limpa e livre de objetos cortantes.',
     'Motor soprador ligado em tomada compatível e protegido contra umidade.',
     'Sistema de ancoragem devidamente fixado antes da liberação para uso.',
@@ -98,8 +157,14 @@ export function buildDeliveryInspectionItems(): string[] {
   ];
 }
 
-export function buildPickupInspectionItems(): string[] {
+export function buildPickupInspectionItems(toys: Toy[] = []): string[] {
+  const kitLines = buildRentalKitChecklistItems(toys).map((item) =>
+    item.isKitComponent
+      ? `Componente recolhido na devolução: ${item.label} (${item.detail})`
+      : `Brinquedo recolhido íntegro: ${item.label}`,
+  );
   return [
+    ...kitLines,
     'Equipamentos recolhidos íntegros, sem rasgos, furos ou queimaduras.',
     'Motores sopradores, extensões e acessórios conferidos e recolhidos.',
     'Eventuais ocorrências ou danos identificados foram registrados abaixo.',
@@ -138,7 +203,7 @@ export function buildRentalWhatsAppShareUrl(params: {
     `Olá, ${customer.full_name}! Tudo bem?`,
     `Aqui é da *${settings.company_name}*. Sua pré-reserva foi analisada! Seguem os detalhes:`,
     '',
-    `📅 *Data:* ${formatShortDate(rental.start_date)} (${formatTimeRange(
+    `📅 *Data(s):* ${formatRentalDatesLabel(rental)} (${formatTimeRange(
       rental.start_date,
       rental.end_date,
     )})`,

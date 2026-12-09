@@ -11,11 +11,13 @@ import {
 } from 'lucide-react';
 import {
   formatBRL,
+  formatRentalDatesLabel,
   formatShortDate,
   formatTimeRange,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
 } from '../../lib/formatters';
+import { doesRentalOccupyYmd } from '../../lib/rentalScheduling';
 import type { Customer, Rental, RentalStatus, Toy } from '../../types/database';
 import { RentalBookingModal } from '../rentals/RentalBookingModal';
 
@@ -60,27 +62,7 @@ function toYmd(date: Date): string {
 }
 
 function rentalCoversDay(rental: Rental, dayDate: Date): boolean {
-  const dayStart = new Date(
-    dayDate.getFullYear(),
-    dayDate.getMonth(),
-    dayDate.getDate(),
-    0,
-    0,
-    0,
-    0,
-  ).getTime();
-  const dayEnd = new Date(
-    dayDate.getFullYear(),
-    dayDate.getMonth(),
-    dayDate.getDate(),
-    23,
-    59,
-    59,
-    999,
-  ).getTime();
-  const rStart = new Date(rental.start_date).getTime();
-  const rEnd = new Date(rental.end_date).getTime();
-  return rStart <= dayEnd && rEnd >= dayStart;
+  return doesRentalOccupyYmd(rental, toYmd(dayDate));
 }
 
 export function RentalsCalendarView({
@@ -668,11 +650,11 @@ export function RentalsCalendarView({
                           <td className="max-w-xs px-4 py-3.5 text-xs text-slate-700">
                             {toyNames}
                           </td>
-                          <td className="px-4 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          <td className="px-4 py-3.5 text-xs text-slate-600 tabular-nums">
                             <div className="font-medium text-slate-900">
-                              {formatShortDate(rental.start_date)}
+                              {formatRentalDatesLabel(rental)}
                             </div>
-                            <div>
+                            <div className="whitespace-nowrap">
                               {formatTimeRange(
                                 rental.start_date,
                                 rental.end_date,
