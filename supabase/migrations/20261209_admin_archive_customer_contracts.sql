@@ -74,16 +74,24 @@ SET search_path = public, pg_temp
 AS $function$
 DECLARE
   v_is_active boolean;
+  v_customer_tenant_id uuid;
 BEGIN
   IF TG_OP = 'INSERT' OR NEW.customer_id IS DISTINCT FROM OLD.customer_id THEN
-    SELECT c.is_active INTO v_is_active
+    SELECT c.is_active, c.tenant_id
+      INTO v_is_active, v_customer_tenant_id
     FROM public.customers c
-    WHERE c.id = NEW.customer_id
-      AND (c.tenant_id IS NULL OR NEW.tenant_id IS NULL OR c.tenant_id = NEW.tenant_id);
+    WHERE c.id = NEW.customer_id;
 
     IF COALESCE(v_is_active, false) = false THEN
-      RAISE EXCEPTION 'Não é possível criar ou transferir contrato para um cliente inativo.'
+      RAISE EXCEPTION 'Não é possível criar ou transferir contrato para um cliente inativo ou inexistente.'
         USING ERRCODE = '23514';
+    END IF;
+
+    IF NEW.tenant_id IS NULL THEN
+      NEW.tenant_id := v_customer_tenant_id;
+    ELSIF v_customer_tenant_id IS NOT NULL AND NEW.tenant_id IS DISTINCT FROM v_customer_tenant_id THEN
+      RAISE EXCEPTION 'O cliente e o contrato devem pertencer à mesma unidade.'
+        USING ERRCODE = '42501';
     END IF;
   END IF;
   RETURN NEW;
