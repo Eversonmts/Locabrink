@@ -43,10 +43,13 @@ function normalizeCheckedItems(raw: unknown): DeliveryCheckedItem[] {
 }
 
 function normalizeDeliveryRow(row: DeliveryRecord): DeliveryRecord {
+  const raw = row as unknown as Record<string, unknown>;
   return {
     ...row,
-    checked_items: normalizeCheckedItems(row.checked_items),
-    notes: row.notes ?? null,
+    checked_items: normalizeCheckedItems(raw.checked_items ?? raw.checklist),
+    notes:
+      (typeof raw.notes === 'string' ? raw.notes : undefined) ??
+      (typeof raw.driver_notes === 'string' ? raw.driver_notes : null),
     operator_id: row.operator_id ?? null,
     operator_name: row.operator_name?.trim() || 'Operador',
     operator_signature_url: row.operator_signature_url,
@@ -58,6 +61,7 @@ function normalizeDeliveryRow(row: DeliveryRecord): DeliveryRecord {
 export interface SaveDeliveryChecklistInput {
   existingId?: string | null;
   rentalId: string;
+  scheduledDate: string;
   type: DeliveryType;
   checkedItems: DeliveryCheckedItem[];
   notes: string;
@@ -153,9 +157,10 @@ export function useDeliveries() {
         const nowIso = new Date().toISOString();
         const payload = {
           rental_id: input.rentalId,
+          scheduled_date: input.scheduledDate,
           type: input.type,
-          checked_items: input.checkedItems,
-          notes: input.notes.trim() || null,
+          checklist: input.checkedItems,
+          driver_notes: input.notes.trim() || null,
           operator_id: input.operatorId || null,
           operator_name: input.operatorName.trim(),
           operator_signature_url: operatorSigUrl,
@@ -190,9 +195,28 @@ export function useDeliveries() {
             return normalized;
           }
 
+          const {
+            data: { user },
+            error: authError,
+          } = await supabase.auth.getUser();
+          if (authError) throw authError;
+          if (!user) {
+            throw new Error('Sessão não autenticada. Entre novamente para salvar o checklist.');
+          }
+
+          const { data: profile, error: profileError } = await supabase
+            .from('profiles')
+            .select('tenant_id')
+            .eq('id', user.id)
+            .single();
+          if (profileError) throw profileError;
+          if (!profile?.tenant_id) {
+            throw new Error('Não foi possível identificar a unidade responsável pelo checklist.');
+          }
+
           const { data, error: insertError } = await supabase
             .from('deliveries')
-            .insert(payload)
+            .insert({ ...payload, tenant_id: profile.tenant_id })
             .select()
             .returns<DeliveryRecord[]>();
 
