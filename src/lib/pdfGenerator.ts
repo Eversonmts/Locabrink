@@ -250,11 +250,19 @@ function createDocumentPdf({
 
   toys.forEach((toy, idx) => {
     const kit = Array.isArray(toy.included_items) ? toy.included_items : [];
+    const qty = Math.max(
+      1,
+      Math.round(Number(rental.items_quantities?.[toy.id] ?? 1)),
+    );
     ensureSpace(8 + kit.length * 4.5);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${idx + 1}. ${toy.name}`, margin + 2, y);
+    doc.text(
+      `${idx + 1}. ${qty > 1 ? `${qty}x ` : ''}${toy.name}`,
+      margin + 2,
+      y,
+    );
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);

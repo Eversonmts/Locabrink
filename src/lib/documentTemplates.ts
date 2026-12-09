@@ -121,21 +121,44 @@ export function interpolateContractTemplate(
 
   const toysText =
     toys.length > 0
-      ? toys.map((t) => t.name).join(', ')
+      ? toys
+          .map((t) => {
+            const qty = Math.max(
+              1,
+              Math.round(Number(rental.items_quantities?.[t.id] ?? 1)),
+            );
+            return qty > 1 ? `${qty}x ${t.name}` : t.name;
+          })
+          .join(', ')
       : 'Brinquedos da locação';
-  const datesText = `${formatRentalDatesLabel(rental)} (${formatTimeRange(
-    rental.start_date,
-    rental.end_date,
-  )})`;
+  const timeRangeText = formatTimeRange(rental.start_date, rental.end_date);
+  const datesText = `${formatRentalDatesLabel(rental)} (${timeRangeText})`;
+  const eventAddress =
+    rental.event_address?.trim() ||
+    customer.event_address?.trim() ||
+    customer.address?.trim() ||
+    'A confirmar';
+  const depositAmount = Number((rental.total_price * 0.5).toFixed(2));
   const unitText =
     settings.unit_name?.trim() || settings.company_name?.trim() || 'LocaBrink';
 
   return source
     .replace(/\{\{\s*cliente_nome\s*\}\}/gi, customer.full_name)
     .replace(/\{\{\s*cliente_cpf\s*\}\}/gi, customer.cpf_cnpj)
+    .replace(/\{\{\s*cliente_telefone\s*\}\}/gi, customer.phone)
+    .replace(/\{\{\s*cliente_whatsapp\s*\}\}/gi, customer.phone)
+    .replace(/\{\{\s*cliente_email\s*\}\}/gi, customer.email || 'Não informado')
+    .replace(/\{\{\s*cliente_endereco\s*\}\}/gi, customer.address || eventAddress)
+    .replace(/\{\{\s*endereco_evento\s*\}\}/gi, eventAddress)
     .replace(/\{\{\s*brinquedos\s*\}\}/gi, toysText)
     .replace(/\{\{\s*datas_evento\s*\}\}/gi, datesText)
+    .replace(/\{\{\s*horario_evento\s*\}\}/gi, timeRangeText)
     .replace(/\{\{\s*valor_total\s*\}\}/gi, formatBRL(rental.total_price))
+    .replace(/\{\{\s*valor_sinal\s*\}\}/gi, formatBRL(depositAmount))
+    .replace(
+      /\{\{\s*contrato_numero\s*\}\}/gi,
+      rental.contract_number?.trim() || `#${rental.id.slice(0, 8)}`,
+    )
     .replace(/\{\{\s*unidade_nome\s*\}\}/gi, unitText);
 }
 
@@ -235,9 +258,20 @@ export function buildRentalWhatsAppShareUrl(params: {
   const baseHref = buildWhatsAppHref(customer.phone);
   if (!baseHref) return null;
 
-  const toyListText = toys.map((t) => `• ${t.name}`).join('\n');
+  const toyListText = toys
+    .map((t) => {
+      const qty = Math.max(
+        1,
+        Math.round(Number(rental.items_quantities?.[t.id] ?? 1)),
+      );
+      return qty > 1 ? `• ${qty}x ${t.name}` : `• ${t.name}`;
+    })
+    .join('\n');
   const eventAddress =
-    customer.event_address || customer.address || 'Endereço a confirmar';
+    rental.event_address ||
+    customer.event_address ||
+    customer.address ||
+    'Endereço a confirmar';
   const signUrl = getPublicSignUrl(rental.id);
 
   const depositAmount = rental.total_price * 0.5;

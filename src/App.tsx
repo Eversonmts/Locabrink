@@ -914,11 +914,14 @@ export default function App() {
             customers={customers}
             toys={toys}
             settings={settings}
+            deliveries={deliveries}
+            profiles={teamProfiles}
+            currentOperator={teamUser ?? adminUser}
             onOpenPublicSign={handleOpenPublicSign}
             onEditRentalContract={handleOpenRentalContractEdit}
-            onReleaseContract={(id) => {
-              void updateRentalStatus(id, 'pending');
-            }}
+            onUpdateRentalStatus={updateRentalStatus}
+            onSaveDeliveryChecklist={saveDeliveryChecklist}
+            onUpdateRental={updateRental}
           />
         )}
 
