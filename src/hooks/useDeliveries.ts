@@ -7,6 +7,7 @@ import {
 } from '../lib/supabase';
 import type {
   DeliveryCheckedItem,
+  DeliveryDatabaseRecord,
   DeliveryRecord,
   DeliveryType,
 } from '../types/database';
@@ -42,7 +43,9 @@ function normalizeCheckedItems(raw: unknown): DeliveryCheckedItem[] {
   return items;
 }
 
-function normalizeDeliveryRow(row: DeliveryRecord): DeliveryRecord {
+function normalizeDeliveryRow(
+  row: DeliveryRecord | DeliveryDatabaseRecord,
+): DeliveryRecord {
   const raw = row as unknown as Record<string, unknown>;
   return {
     ...row,
@@ -93,7 +96,7 @@ export function useDeliveries() {
         .from('deliveries')
         .select('*')
         .order('signed_at', { ascending: false })
-        .returns<DeliveryRecord[]>();
+         .returns<DeliveryDatabaseRecord[]>();
 
       if (fetchError) throw fetchError;
       if (Array.isArray(data)) {
@@ -178,7 +181,7 @@ export function useDeliveries() {
               .update(payload)
               .eq('id', input.existingId)
               .select()
-              .returns<DeliveryRecord[]>();
+               .returns<DeliveryDatabaseRecord[]>();
             if (updateError) throw updateError;
             const updated = data?.[0];
             if (!updated) {
@@ -231,10 +234,19 @@ export function useDeliveries() {
         }
 
         const localRecord = normalizeDeliveryRow({
-          ...payload,
           id: input.existingId || generateLocalId(),
+          rental_id: input.rentalId,
+          type: input.type,
+          checked_items: input.checkedItems,
+          notes: input.notes.trim() || null,
+          operator_id: input.operatorId || null,
+          operator_name: input.operatorName.trim(),
+          operator_signature_url: operatorSigUrl,
+          signed_at: nowIso,
+          client_signature_url: clientSigUrl,
+          proof_photo_url: proofPhotoUrl,
           created_at: nowIso,
-        });
+        } as DeliveryRecord);
         setDeliveries((prev) =>
           input.existingId
             ? prev.map((d) => (d.id === localRecord.id ? localRecord : d))
