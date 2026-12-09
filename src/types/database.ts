@@ -287,6 +287,28 @@ export interface DeliveryCheckedItem {
   toyName?: string;
 }
 
+export interface DeliveryDatabaseRecord {
+  id: string;
+  rental_id: string | null;
+  driver_id: string | null;
+  type: DeliveryType;
+  scheduled_date: string;
+  scheduled_time: string | null;
+  status: string | null;
+  checklist: DeliveryCheckedItem[] | null;
+  proof_photo_url: string | null;
+  client_signature_url: string | null;
+  driver_notes: string | null;
+  operator_id: string | null;
+  operator_name: string | null;
+  operator_signature_url: string | null;
+  signed_at: string | null;
+  completed_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  tenant_id: string;
+}
+
 export interface DeliveryRecord {
   id: string;
   rental_id: string;
@@ -385,12 +407,12 @@ export interface Database {
         Relationships: [];
       };
       deliveries: {
-        Row: DeliveryRecord;
-        Insert: Omit<DeliveryRecord, 'id' | 'created_at'> & {
+        Row: DeliveryDatabaseRecord;
+        Insert: Omit<DeliveryDatabaseRecord, 'id' | 'created_at'> & {
           id?: string;
-          created_at?: string;
+          created_at?: string | null;
         };
-        Update: Partial<Omit<DeliveryRecord, 'id'>>;
+        Update: Partial<Omit<DeliveryDatabaseRecord, 'id'>>;
         Relationships: [
           {
             foreignKeyName: 'deliveries_rental_id_fkey';
