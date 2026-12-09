@@ -102,10 +102,10 @@ export function ContractsView({
 
   const tabCounts = useMemo(() => {
     return {
-      all: rentals.length,
-      pending: rentals.filter((r) => matchesStatusTab(r.status, 'pending')).length,
-      active: rentals.filter((r) => matchesStatusTab(r.status, 'active')).length,
-      completed: rentals.filter((r) => matchesStatusTab(r.status, 'completed'))
+      all: rentals.filter((r) => !r.archived_at).length,
+      pending: rentals.filter((r) => !r.archived_at && matchesStatusTab(r.status, 'pending')).length,
+      active: rentals.filter((r) => !r.archived_at && matchesStatusTab(r.status, 'active')).length,
+      completed: rentals.filter((r) => !r.archived_at && matchesStatusTab(r.status, 'completed'))
         .length,
     };
   }, [rentals]);
@@ -113,6 +113,7 @@ export function ContractsView({
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rentals.filter((rental) => {
+      if (rental.archived_at) return false;
       if (!matchesStatusTab(rental.status, activeTab)) return false;
       if (!q) return true;
 
