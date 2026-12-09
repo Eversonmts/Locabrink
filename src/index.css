@@ -27,3 +27,24 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes castle-breathe {
+  0%, 100% {
+    transform: scale(1, 1) translateY(0);
+  }
+  50% {
+    transform: scale(1.018, 1.028) translateY(-2px);
+  }
+}
+
+.animate-castle-breathe {
+  transform-origin: center bottom;
+  animation: castle-breathe 4.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-castle-breathe {
+    animation: none;
+    transform: none;
+  }
+}

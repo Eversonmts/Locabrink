@@ -249,7 +249,8 @@ export function SupabaseConnectionPanel({
 
   const isBootstrapMode = (report?.adminCount ?? 0) === 0;
   const canSubmitNewUser = Boolean(
-    report?.hasServiceRoleKey && (isBootstrapMode || accessToken),
+    (report?.hasServiceRoleKey && (isBootstrapMode || accessToken)) ||
+      (report?.clientReachable && accessToken),
   );
 
   return (
@@ -783,7 +784,9 @@ export function SupabaseConnectionPanel({
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <span className="text-xs text-slate-500">
                 {!report?.hasServiceRoleKey
-                  ? 'Aguardando SUPABASE_SERVICE_ROLE_KEY no servidor'
+                  ? accessToken
+                    ? 'Modo direto via Supabase Auth (sem Service Role)'
+                    : 'Faça login ou configure SUPABASE_SERVICE_ROLE_KEY'
                   : isBootstrapMode
                     ? 'Modo inicial: cria o primeiro administrador'
                     : accessToken

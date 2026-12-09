@@ -94,6 +94,26 @@ export function getSupabaseClient(): SupabaseClient | null {
   return cachedClient;
 }
 
+function isJsonResponse(res: Response): boolean {
+  const contentType = res.headers.get('content-type') || '';
+  return contentType.toLowerCase().includes('application/json');
+}
+
+const DIAGNOSTIC_TABLES = [
+  'toys',
+  'customers',
+  'rentals',
+  'settings',
+  'notifications',
+  'profiles',
+] as const;
+
+const DIAGNOSTIC_BUCKETS = [
+  'toy-photos',
+  'signatures',
+  'brand-assets',
+] as const;
+
 export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
   const existing = getSupabaseClient();
   if (existing) return existing;
@@ -106,7 +126,7 @@ export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
     pendingConfigPromise = (async () => {
       try {
         const res = await fetch('/api/supabase/public-config');
-        if (!res.ok) return null;
+        if (!res.ok || !isJsonResponse(res)) return null;
         const data = (await res.json()) as {
           configured?: boolean;
           url?: string | null;
@@ -132,6 +152,7 @@ export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
 }
 
 export async function testSupabaseConnection(): Promise<SupabaseDiagnosticReport> {
+  let hasServerReport = false;
   let serverReport: Omit<
     SupabaseDiagnosticReport,
     'clientReachable' | 'clientLatencyMs' | 'clientError'
@@ -150,14 +171,14 @@ export async function testSupabaseConnection(): Promise<SupabaseDiagnosticReport
 
   try {
     const res = await fetch('/api/supabase/status');
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       serverReport = (await res.json()) as typeof serverReport;
-    } else {
+      hasServerReport = true;
+    } else if (res.status !== 404 && isJsonResponse(res)) {
       serverReport.error = `HTTP ${res.status} ao verificar /api/supabase/status`;
     }
-  } catch (err) {
-    serverReport.error =
-      err instanceof Error ? err.message : 'Falha ao consultar diagnóstico do servidor.';
+  } catch {
+    // Sem backend Express/Serverless ativo — segue diagnóstico direto via cliente Supabase
   }
 
   const client = await ensureSupabaseClient();
@@ -183,6 +204,60 @@ export async function testSupabaseConnection(): Promise<SupabaseDiagnosticReport
       clientError =
         err instanceof Error ? err.message : 'Falha na consulta direta via Anon Key.';
     }
+
+    if (!hasServerReport) {
+      const tableResults = await Promise.all(
+        DIAGNOSTIC_TABLES.map(async (tableName) => {
+          try {
+            const { count, error } = await client
+              .from(tableName)
+              .select('*', { count: 'exact', head: true });
+            return {
+              name: tableName,
+              ok: !error,
+              count: error ? null : (count ?? 0),
+              error: error ? error.message : null,
+            };
+          } catch (err) {
+            return {
+              name: tableName,
+              ok: false,
+              count: null,
+              error: err instanceof Error ? err.message : 'Erro ao consultar tabela.',
+            };
+          }
+        }),
+      );
+
+      let adminCount = 0;
+      let profileCount = 0;
+      const profilesDiag = tableResults.find((t) => t.name === 'profiles');
+      if (profilesDiag?.ok) {
+        profileCount = profilesDiag.count ?? 0;
+        const { count: admins } = await client
+          .from('profiles')
+          .select('*', { count: 'exact', head: true })
+          .eq('role', 'admin')
+          .eq('active', true);
+        adminCount = admins ?? 0;
+      }
+
+      serverReport = {
+        ...serverReport,
+        hasUrl: Boolean(config.url),
+        hasAnonKey: Boolean(config.anonKey),
+        connected: clientReachable,
+        adminCount,
+        profileCount,
+        tables: tableResults,
+        buckets: DIAGNOSTIC_BUCKETS.map((name) => ({
+          name,
+          ok: false,
+          public: null,
+        })),
+        checkedAt: new Date().toISOString(),
+      };
+    }
   }
 
   return {
@@ -198,19 +273,42 @@ export async function testSupabaseConnection(): Promise<SupabaseDiagnosticReport
 export async function fetchTeamUsers(
   accessToken: string,
 ): Promise<TeamProfile[]> {
-  const res = await fetch('/api/admin/users', {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    users?: TeamProfile[];
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.error || 'Erro ao carregar usuários da equipe.');
+  try {
+    const res = await fetch('/api/admin/users', {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (isJsonResponse(res) && res.status !== 404 && res.status !== 503) {
+      const data = (await res.json().catch(() => ({}))) as {
+        users?: TeamProfile[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao carregar usuários da equipe.');
+      }
+      return data.users ?? [];
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('fetch')) {
+      throw err;
+    }
   }
-  return data.users ?? [];
+
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    throw new Error('Supabase não configurado neste ambiente.');
+  }
+
+  const { data, error } = await client
+    .from('profiles')
+    .select('id, full_name, email, phone, role, active, created_at')
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  return (data ?? []) as TeamProfile[];
 }
 
 export async function createTeamUser(
@@ -230,24 +328,149 @@ export async function createTeamUser(
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
-  const res = await fetch('/api/admin/users', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    success?: boolean;
-    bootstrap?: boolean;
-    user?: TeamProfile;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.error || 'Erro ao cadastrar usuário.');
+  try {
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+
+    if (isJsonResponse(res) && res.status !== 404 && res.status !== 503) {
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        bootstrap?: boolean;
+        user?: TeamProfile;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao cadastrar usuário.');
+      }
+      return {
+        success: Boolean(data.success),
+        bootstrap: Boolean(data.bootstrap),
+        user: data.user,
+      };
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('fetch')) {
+      throw err;
+    }
   }
+
+  // Fallback direto via Supabase Auth (signUp sem sobrescrever sessão atual) + public.profiles
+  const client = await ensureSupabaseClient();
+  const { url, anonKey, isConfigured } = getSupabaseConfig();
+  if (!client || !isConfigured || !url || !anonKey) {
+    throw new Error(
+      'Supabase não configurado. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.',
+    );
+  }
+
+  const fullName = payload.full_name.trim();
+  const email = payload.email.trim().toLowerCase();
+  const password = payload.password;
+  const phone = payload.phone?.trim() ? payload.phone.trim().slice(0, 30) : null;
+
+  if (fullName.length < 2) {
+    throw new Error('O nome completo deve ter pelo menos 2 caracteres.');
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Informe um e-mail válido.');
+  }
+  if (password.length < 6) {
+    throw new Error('A senha deve ter no mínimo 6 caracteres.');
+  }
+
+  const { count: existingAdmins } = await client
+    .from('profiles')
+    .select('*', { count: 'exact', head: true })
+    .eq('role', 'admin');
+  const isBootstrap = (existingAdmins ?? 0) === 0;
+
+  if (!isBootstrap && !accessToken) {
+    throw new Error(
+      'Faça login como administrador para cadastrar novos membros da equipe.',
+    );
+  }
+
+  const tempClient = createClient(url, anonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+
+  const { data: signUpData, error: signUpError } = await tempClient.auth.signUp({
+    email,
+    password,
+    options: {
+      data: {
+        full_name: fullName,
+        role: payload.role,
+      },
+    },
+  });
+
+  if (signUpError) {
+    const msg = signUpError.message.toLowerCase();
+    if (msg.includes('already registered')) {
+      throw new Error('Este e-mail já está cadastrado no Supabase Auth.');
+    }
+    if (msg.includes('signups not allowed')) {
+      throw new Error(
+        'Cadastros diretos estão desativados no Supabase Auth. Configure SUPABASE_SERVICE_ROLE_KEY no servidor para criar membros.',
+      );
+    }
+    throw new Error(signUpError.message);
+  }
+
+  if (!signUpData.user) {
+    throw new Error('Não foi possível criar a conta no Supabase Auth.');
+  }
+
+  const writerClient = accessToken
+    ? client
+    : signUpData.session
+      ? tempClient
+      : null;
+
+  if (!writerClient) {
+    throw new Error(
+      'Conta criada no Auth, mas a confirmação de e-mail está ativa no Supabase. Confirme o e-mail antes de entrar ou configure SUPABASE_SERVICE_ROLE_KEY.',
+    );
+  }
+
+  const { data: profileData, error: profileError } = await writerClient
+    .from('profiles')
+    .upsert({
+      id: signUpData.user.id,
+      full_name: fullName,
+      email,
+      phone,
+      role: payload.role,
+      active: true,
+    })
+    .select('id, full_name, email, phone, role, active, created_at')
+    .single();
+
+  if (profileError) {
+    throw new Error(
+      `Usuário criado no Auth, mas falhou ao salvar na tabela profiles (${profileError.message}).`,
+    );
+  }
+
   return {
-    success: Boolean(data.success),
-    bootstrap: Boolean(data.bootstrap),
-    user: data.user,
+    success: true,
+    bootstrap: isBootstrap,
+    user: (profileData as TeamProfile) ?? {
+      id: signUpData.user.id,
+      email,
+      full_name: fullName,
+      phone,
+      role: payload.role,
+      active: true,
+      created_at: new Date().toISOString(),
+    },
   };
 }
 
@@ -256,26 +479,95 @@ export async function updateTeamUser(
   updates: { active?: boolean; role?: TeamRole },
   accessToken: string,
 ): Promise<{ success: boolean; user?: TeamProfile }> {
-  const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify(updates),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    success?: boolean;
-    user?: TeamProfile;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.error || 'Erro ao atualizar usuário.');
+  try {
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(updates),
+    });
+    if (isJsonResponse(res) && res.status !== 404 && res.status !== 503) {
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        user?: TeamProfile;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao atualizar usuário.');
+      }
+      return {
+        success: Boolean(data.success),
+        user: data.user,
+      };
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('fetch')) {
+      throw err;
+    }
   }
+
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    throw new Error('Supabase não configurado neste ambiente.');
+  }
+
+  const { data, error } = await client
+    .from('profiles')
+    .update(updates)
+    .eq('id', userId)
+    .select('id, full_name, email, phone, role, active, created_at')
+    .single();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
   return {
-    success: Boolean(data.success),
-    user: data.user,
+    success: true,
+    user: data as TeamProfile,
   };
+}
+
+export async function deleteTeamUser(
+  userId: string,
+  accessToken: string,
+): Promise<{ success: boolean }> {
+  try {
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (isJsonResponse(res) && res.status !== 404 && res.status !== 503) {
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao excluir usuário.');
+      }
+      return { success: Boolean(data.success) };
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('fetch')) {
+      throw err;
+    }
+  }
+
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    throw new Error('Supabase não configurado neste ambiente.');
+  }
+
+  const { error } = await client.from('profiles').delete().eq('id', userId);
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return { success: true };
 }
 
 export interface AdminSessionUser {
@@ -326,17 +618,20 @@ export async function verifyAdminSession(
         Authorization: `Bearer ${token}`,
       },
     });
-    const data = (await res.json().catch(() => ({}))) as {
-      authenticated?: boolean;
-      user?: AdminSessionUser;
-      error?: string;
-    };
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.toLowerCase().includes('application/json');
 
-    if (res.ok && data.authenticated && data.user) {
-      return { ok: true, user: data.user, status: 200 };
-    }
+    if (isJson && res.status !== 404 && res.status !== 503) {
+      const data = (await res.json().catch(() => ({}))) as {
+        authenticated?: boolean;
+        user?: AdminSessionUser;
+        error?: string;
+      };
 
-    if (res.status !== 503) {
+      if (res.ok && data.authenticated && data.user) {
+        return { ok: true, user: data.user, status: 200 };
+      }
+
       return {
         ok: false,
         error:
@@ -346,7 +641,7 @@ export async function verifyAdminSession(
       };
     }
   } catch {
-    // fallback only when backend /api/admin/session is unavailable
+    // fallback when backend /api/admin/session is unavailable or returns non-JSON
   }
 
   // Fallback direto no Supabase quando SERVICE_ROLE não estiver configurada no servidor

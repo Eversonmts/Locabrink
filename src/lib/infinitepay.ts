@@ -72,10 +72,15 @@ export function isSafeHttpsUrl(rawUrl: string | null | undefined): rawUrl is str
   }
 }
 
+function isJsonResponse(res: Response): boolean {
+  const contentType = res.headers.get('content-type') || '';
+  return contentType.toLowerCase().includes('application/json');
+}
+
 export async function getInfinitePayStatus(): Promise<InfinitePayServerStatus | null> {
   try {
     const res = await fetch('/api/payments/infinitepay/status');
-    if (!res.ok) return null;
+    if (!res.ok || !isJsonResponse(res)) return null;
     return (await res.json()) as InfinitePayServerStatus;
   } catch {
     return null;
@@ -94,6 +99,14 @@ export async function testInfinitePayConnection(params?: {
       apiKey: params?.apiKey,
     }),
   });
+  if (!isJsonResponse(res) || res.status === 404) {
+    return {
+      ok: false,
+      status: res.status,
+      error:
+        'Endpoint /api/payments/infinitepay/test indisponível. Verifique se as funções /api estão ativas na Vercel ou no servidor Express.',
+    };
+  }
   const data = (await res.json().catch(() => ({}))) as InfinitePayTestResult;
   if (!res.ok) {
     return {
@@ -113,6 +126,12 @@ export async function createInfinitePayLink(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+
+  if (!isJsonResponse(res) || res.status === 404) {
+    throw new Error(
+      'Endpoint /api/payments/infinitepay/create-link indisponível. Verifique se as funções /api estão ativas na Vercel ou no servidor Express.',
+    );
+  }
 
   const data = (await res.json().catch(() => ({}))) as Partial<CreateInfinitePayLinkResult> & {
     error?: string;
@@ -145,6 +164,13 @@ export async function verifyInfinitePayPayment(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+  if (!isJsonResponse(res) || res.status === 404) {
+    return {
+      paid: false,
+      error:
+        'Endpoint /api/payments/infinitepay/verify indisponível. Verifique se as funções /api estão ativas na Vercel ou no servidor Express.',
+    };
+  }
   const data = (await res.json().catch(() => ({}))) as VerifyInfinitePayResult;
   if (!res.ok) {
     return {

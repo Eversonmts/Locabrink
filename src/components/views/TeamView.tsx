@@ -4,6 +4,7 @@ import {
   Search,
   Shield,
   ShoppingBag,
+  Trash2,
   Truck,
   UserPlus,
   Users,
@@ -14,6 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { maskWhatsAppPhone } from '../../lib/formatters';
 import {
   createTeamUser,
+  deleteTeamUser,
   ensureSupabaseClient,
   fetchTeamUsers,
   testSupabaseConnection,
@@ -206,6 +208,26 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
         err instanceof Error
           ? err.message
           : 'Erro ao atualizar status do usuário.',
+      );
+    }
+  };
+
+  const handleDeleteMember = async (member: TeamProfile) => {
+    if (!accessToken) {
+      setBannerError(
+        'Faça login como administrador para excluir membros da equipe.',
+      );
+      return;
+    }
+    setBannerError(null);
+    setBannerMessage(null);
+    try {
+      await deleteTeamUser(member.id, accessToken);
+      setTeam((prev) => prev.filter((u) => u.id !== member.id));
+      setBannerMessage(`Usuário ${member.full_name} excluído com sucesso.`);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : 'Erro ao excluir usuário.',
       );
     }
   };
@@ -418,13 +440,24 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
                         )}
                       </td>
                       <td className="px-5 py-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleActive(user)}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          {user.active ? 'Desativar' : 'Reativar'}
-                        </button>
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleActive(user)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {user.active ? 'Desativar' : 'Reativar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMember(user)}
+                            aria-label={`Excluir ${user.full_name}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-semibold text-[#ef4444] hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Excluir</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
