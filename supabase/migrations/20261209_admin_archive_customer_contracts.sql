@@ -55,7 +55,7 @@ BEGIN
   IF TG_OP = 'INSERT' OR NEW.customer_id IS DISTINCT FROM OLD.customer_id THEN
     SELECT c.is_active INTO v_is_active
     FROM public.customers c
-    WHERE c.id = NEW.customer_id AND (NEW.tenant_id IS NULL OR c.tenant_id = NEW.tenant_id);
+    WHERE c.id = NEW.customer_id AND (c.tenant_id IS NULL OR NEW.tenant_id IS NULL OR c.tenant_id = NEW.tenant_id);
     IF COALESCE(v_is_active, false) = false THEN
       RAISE EXCEPTION 'Não é possível criar ou transferir contrato para um cliente inativo.' USING ERRCODE = '23514';
     END IF;
