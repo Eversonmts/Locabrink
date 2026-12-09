@@ -398,16 +398,15 @@ export function useCustomers(): UseCustomersReturn {
   const deleteCustomer = useCallback(async (id: string) => {
     setError(null);
     const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
-    if (supabase) {
-      const { error: deleteError } = await supabase
-        .from('customers')
-        .delete()
-        .eq('id', id);
-
-      if (deleteError) {
-        setError(deleteError.message);
-        throw deleteError;
-      }
+    if (!supabase) {
+      throw new Error('Conexão com o Supabase indisponível. Nenhum dado foi excluído.');
+    }
+    const { error: deleteError } = await supabase.rpc('admin_delete_customer', {
+      p_customer_id: id,
+    });
+    if (deleteError) {
+      setError(deleteError.message);
+      throw deleteError;
     }
     setCustomers((prev) => prev.filter((c) => c.id !== id));
   }, []);
