@@ -102,7 +102,7 @@ export function RentalsCalendarView({
 
   const filteredRentals = useMemo(() => {
     return rentals.filter(
-      (r) => statusFilter === 'all' || r.status === statusFilter,
+      (r) => !r.archived_at && (statusFilter === 'all' || r.status === statusFilter),
     );
   }, [rentals, statusFilter]);
 
