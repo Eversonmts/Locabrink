@@ -214,6 +214,7 @@ export default function App() {
     refreshFinancial,
     createRental,
     updateRental,
+    deleteRental,
     updateRentalStatus,
     updatePaymentStatus,
     markContractSigned,
@@ -888,7 +889,6 @@ export default function App() {
             onClearError={clearCustomersError}
             onCreateCustomer={createCustomer}
             onUpdateCustomer={updateCustomer}
-            onDeleteCustomer={deleteCustomer}
             externalCreateOpen={customerCreateOpen}
             onCloseExternalCreate={() => setCustomerCreateOpen(false)}
           />
@@ -985,6 +985,11 @@ export default function App() {
         {activeSection === 'configuracoes' && (
           <SettingsView
             settings={settings}
+            customers={customers}
+            rentals={rentals}
+            isAdmin={adminUser?.role === 'admin'}
+            onDeleteCustomer={deleteCustomer}
+            onDeleteContract={deleteRental}
             onSaveSettings={saveSettings}
             onSyncAllData={async () => {
               await Promise.all([
