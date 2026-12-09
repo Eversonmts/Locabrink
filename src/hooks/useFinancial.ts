@@ -979,22 +979,6 @@ export function useFinancialData() {
     [settings],
   );
 
-  const deleteRental = useCallback(async (rentalId: string) => {
-    setError(null);
-    const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
-    if (!supabase) {
-      throw new Error('Conexão com o Supabase indisponível. Nenhum contrato foi excluído.');
-    }
-    const { error: deleteError } = await supabase.rpc('admin_delete_contract', {
-      p_rental_id: rentalId,
-    });
-    if (deleteError) {
-      setError(deleteError.message);
-      throw deleteError;
-    }
-    setRentals((prev) => prev.filter((r) => r.id !== rentalId));
-  }, []);
-
   return {
     rentals,
     settings,
@@ -1004,7 +988,6 @@ export function useFinancialData() {
     refreshFinancial: refreshAll,
     createRental,
     updateRental,
-    deleteRental,
     updateRentalStatus,
     updatePaymentStatus,
     markContractSigned,
