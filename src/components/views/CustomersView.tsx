@@ -82,7 +82,7 @@ export function CustomersView({
   }, [activeCustomers, search]);
 
   const selectedCustomer =
-    customers.find((c) => c.id === selectedId) ?? filteredCustomers[0] ?? null;
+    activeCustomers.find((c) => c.id === selectedId) ?? filteredCustomers[0] ?? null;
 
   const rentalsByCustomer = useMemo(() => {
     const map = new Map<string, Rental[]>();
