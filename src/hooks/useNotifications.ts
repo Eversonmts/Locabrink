@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { INITIAL_NOTIFICATIONS } from '../data/stage1Data';
 import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { AdminNotification, NotificationType } from '../types/database';
 
@@ -13,17 +12,20 @@ function generateNotificationId(): string {
 }
 
 function loadCachedNotifications(): AdminNotification[] {
-  if (typeof window === 'undefined') return INITIAL_NOTIFICATIONS;
+  if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-    if (!raw) return INITIAL_NOTIFICATIONS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as AdminNotification[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return INITIAL_NOTIFICATIONS;
-    }
-    return parsed;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item) =>
+        item &&
+        typeof item.id === 'string' &&
+        !item.id.startsWith('e5000000-0000-4000-8000-'),
+    );
   } catch {
-    return INITIAL_NOTIFICATIONS;
+    return [];
   }
 }
 

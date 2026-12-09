@@ -17,7 +17,10 @@ import {
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
 } from '../../lib/formatters';
-import { doesRentalOccupyYmd } from '../../lib/rentalScheduling';
+import {
+  doesRentalOccupyYmd,
+  getTodayLocalDateStr,
+} from '../../lib/rentalScheduling';
 import type { Customer, Rental, RentalStatus, Toy } from '../../types/database';
 import { RentalBookingModal } from '../rentals/RentalBookingModal';
 
@@ -78,8 +81,10 @@ export function RentalsCalendarView({
 }: RentalsCalendarViewProps) {
   const [viewMode, setViewMode] = useState<CalendarViewMode>('month');
   const [statusFilter, setStatusFilter] = useState<'all' | RentalStatus>('all');
-  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date(2026, 11, 7));
-  const [selectedDayYmd, setSelectedDayYmd] = useState<string>('2026-12-12');
+  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
+  const [selectedDayYmd, setSelectedDayYmd] = useState<string>(() =>
+    getTodayLocalDateStr(),
+  );
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [editingRental, setEditingRental] = useState<Rental | null>(null);
@@ -315,8 +320,8 @@ export function RentalsCalendarView({
             <button
               type="button"
               onClick={() => {
-                setAnchorDate(new Date(2026, 11, 7));
-                setSelectedDayYmd('2026-12-07');
+                setAnchorDate(new Date());
+                setSelectedDayYmd(getTodayLocalDateStr());
               }}
               className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >

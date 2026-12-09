@@ -196,7 +196,8 @@ function isValidCpfDigits(digits: string): boolean {
 }
 
 function normalizePixKeyForEmv(rawKey: string): string {
-  const trimmed = rawKey.trim() || '41996284825';
+  const trimmed = rawKey.trim();
+  if (!trimmed) return '';
   const digits = trimmed.replace(/\D/g, '');
   if (
     !trimmed.includes('@') &&
@@ -216,6 +217,7 @@ export function buildPixCopyPastePayload(params: {
   referenceId: string;
 }): string {
   const cleanKey = normalizePixKeyForEmv(params.pixKey);
+  if (!cleanKey) return '';
   const cleanName = params.merchantName
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -238,30 +240,11 @@ export function buildPixCopyPastePayload(params: {
     formatEmvField('54', amountStr) +
     formatEmvField('58', 'BR') +
     formatEmvField('59', cleanName) +
-    formatEmvField('60', 'SAO PAULO') +
+    formatEmvField('60', 'CURITIBA') +
     formatEmvField('62', additionalData) +
     '6304';
 
   return `${body}${crc16Ccitt(body)}`;
-}
-
-export function extractToyDimensions(toy: {
-  name: string;
-  description: string | null;
-  category: string;
-}): string {
-  const combined = `${toy.name} ${toy.description ?? ''}`;
-  const rectMatch = /\b(\d+(?:[.,]\d+)?\s*x\s*\d+(?:[.,]\d+)?\s*m)\b/i.exec(
-    combined,
-  );
-  if (rectMatch) return rectMatch[1].replace(/\s+/g, '');
-
-  const singleDimMatch = /\b(\d+(?:[.,]\d+)?\s*m)\b/i.exec(combined);
-  if (singleDimMatch) return singleDimMatch[1].replace(/\s+/g, '');
-
-  if (toy.category === 'Cama Elástica') return 'Diâmetro padrão 3,0m–4,27m';
-  if (toy.category === 'Piscina de Bolinhas') return '2,0m x 2,0m (área livre)';
-  return '4,0m x 3,5m (área mínima recomendada)';
 }
 
 export function normalizePrimaryColor(color?: string | null): string {

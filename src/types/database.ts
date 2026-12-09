@@ -151,9 +151,18 @@ export interface PaymentGatewaysConfig {
   infinitepay?: InfinitePayGatewayConfig;
 }
 
+export interface ActivePaymentMethods {
+  pix_manual: boolean;
+  infinitepay_checkout: boolean;
+}
+
 export interface Settings {
   id: string;
   company_name: string;
+  unit_name?: string | null;
+  ceo_name?: string | null;
+  ceo_role?: string | null;
+  ceo_photo_url?: string | null;
   domain: string | null;
   whatsapp_number: string | null;
   logo_url: string | null;
@@ -166,11 +175,19 @@ export interface Settings {
   instagram_handle?: string | null;
   instagram_url: string | null;
   default_contract_clause: string;
+  pre_rental_contract_template?: string | null;
+  prep_checklist_template?: string[] | null;
+  delivery_checklist_template?: string[] | null;
+  pickup_checklist_template?: string[] | null;
+  pix_key?: string | null;
+  pix_beneficiary?: string | null;
+  pix_copy_paste?: string | null;
   enable_whatsapp_float?: boolean;
   use_mock_data?: boolean;
   infinitepay_handle?: string | null;
   infinitepay_api_key?: string | null;
   enable_infinitepay?: boolean;
+  active_payment_methods?: ActivePaymentMethods | null;
   payment_gateways_config: PaymentGatewaysConfig;
   tenant_id?: string | null;
   created_at?: string;
@@ -220,6 +237,33 @@ export interface TeamProfile {
 }
 
 export type Profile = TeamProfile;
+
+export type DeliveryType = 'preparation' | 'delivery' | 'pickup';
+
+export interface DeliveryCheckedItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  source?: 'template' | 'kit' | 'toy_kit';
+  quantity?: number;
+  toyName?: string;
+}
+
+export interface DeliveryRecord {
+  id: string;
+  rental_id: string;
+  type: DeliveryType;
+  checked_items: DeliveryCheckedItem[];
+  notes: string | null;
+  operator_id: string | null;
+  operator_name: string;
+  operator_signature_url: string;
+  signed_at: string;
+  client_signature_url: string | null;
+  proof_photo_url: string | null;
+  created_at: string;
+  updated_at?: string;
+}
 
 export type AdminSection =
   | 'dashboard'
@@ -301,6 +345,23 @@ export interface Database {
         };
         Update: Partial<Omit<TeamProfile, 'id'>>;
         Relationships: [];
+      };
+      deliveries: {
+        Row: DeliveryRecord;
+        Insert: Omit<DeliveryRecord, 'id' | 'created_at'> & {
+          id?: string;
+          created_at?: string;
+        };
+        Update: Partial<Omit<DeliveryRecord, 'id'>>;
+        Relationships: [
+          {
+            foreignKeyName: 'deliveries_rental_id_fkey';
+            columns: ['rental_id'];
+            isOneToOne: false;
+            referencedRelation: 'rentals';
+            referencedColumns: ['id'];
+          },
+        ];
       };
     };
     Views: Record<string, never>;

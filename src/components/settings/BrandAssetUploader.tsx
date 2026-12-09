@@ -6,10 +6,10 @@ interface BrandAssetUploaderProps {
   id: string;
   label: string;
   helperText: string;
-  assetType: 'logo' | 'signature';
+  assetType: 'logo' | 'signature' | 'ceo_photo';
   value: string | null;
   accept?: string;
-  previewAspect?: 'logo' | 'signature';
+  previewAspect?: 'logo' | 'signature' | 'avatar';
   onChange: (nextUrl: string | null) => void;
 }
 
@@ -119,14 +119,22 @@ export function BrandAssetUploader({
           <div className="flex w-full flex-col items-center gap-3">
             <div
               className={`flex w-full items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-3 ${
-                previewAspect === 'signature' ? 'h-24' : 'h-28'
+                previewAspect === 'signature'
+                  ? 'h-24'
+                  : previewAspect === 'avatar'
+                    ? 'h-28'
+                    : 'h-28'
               }`}
             >
               <img
                 src={value}
                 alt={label}
                 referrerPolicy="no-referrer"
-                className="max-h-full max-w-full object-contain"
+                className={
+                  previewAspect === 'avatar'
+                    ? 'h-20 w-20 rounded-full object-cover border border-slate-200'
+                    : 'max-h-full max-w-full object-contain'
+                }
               />
             </div>
 

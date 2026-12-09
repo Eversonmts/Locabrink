@@ -20,6 +20,7 @@ import { TeamView } from './components/views/TeamView';
 import { TransportView } from './components/views/TransportView';
 import { CartProvider } from './context/CartContext';
 import { useCustomers } from './hooks/useCustomers';
+import { useDeliveries } from './hooks/useDeliveries';
 import { useFinancialData } from './hooks/useFinancial';
 import { useNotifications } from './hooks/useNotifications';
 import { useToyCategories } from './hooks/useToyCategories';
@@ -31,7 +32,12 @@ import {
   verifyTeamSession,
   type AdminSessionUser,
 } from './lib/supabase';
-import type { AdminSection, CustomerFormValues, Rental } from './types/database';
+import type {
+  AdminSection,
+  CustomerFormValues,
+  Rental,
+  TeamProfile,
+} from './types/database';
 
 const SECTION_PATH_MAP: Record<AdminSection, string> = {
   dashboard: '/admin',
@@ -215,10 +221,17 @@ export default function App() {
     verifyInfinitePayReturn,
   } = useFinancialData();
 
+  const {
+    deliveries,
+    refreshDeliveries,
+    saveDeliveryChecklist,
+  } = useDeliveries();
+
   const [adminAuthLoading, setAdminAuthLoading] = useState(true);
   const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
   const [teamUser, setTeamUser] = useState<AdminSessionUser | null>(null);
   const [teamAuthError, setTeamAuthError] = useState<string | null>(null);
+  const [teamProfiles, setTeamProfiles] = useState<TeamProfile[]>([]);
 
   const isAdminViewport = publicRoute.kind === 'none';
   const {
@@ -325,6 +338,18 @@ export default function App() {
 
       unsubscribe = () => subscription.unsubscribe();
       await validateSession();
+
+      if (!cancelled) {
+        const { data: profileRows } = await client
+          .from('profiles')
+          .select('*')
+          .eq('active', true)
+          .order('full_name', { ascending: true })
+          .returns<TeamProfile[]>();
+        if (!cancelled && Array.isArray(profileRows)) {
+          setTeamProfiles(profileRows);
+        }
+      }
     }
 
     void initAuth();
@@ -726,6 +751,10 @@ export default function App() {
         customers={customers}
         toys={toys}
         settings={settings}
+        deliveries={deliveries}
+        profiles={teamProfiles}
+        currentOperator={teamUser}
+        onSaveDeliveryChecklist={saveDeliveryChecklist}
         onUpdateRental={updateRental}
         isStandalone
         teamUser={teamUser}
@@ -766,6 +795,11 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={handleSelectSection}
         companyName={settings.company_name}
+        unitName={settings.unit_name}
+        ceoName={settings.ceo_name}
+        ceoRole={settings.ceo_role}
+        ceoPhotoUrl={settings.ceo_photo_url}
+        logoUrl={settings.logo_url}
         adminName={adminUser?.full_name}
         adminEmail={adminUser?.email}
         onSignOut={
@@ -886,6 +920,10 @@ export default function App() {
             customers={customers}
             toys={toys}
             settings={settings}
+            deliveries={deliveries}
+            profiles={teamProfiles}
+            currentOperator={teamUser ?? adminUser}
+            onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={updateRental}
           />
         )}
@@ -921,6 +959,7 @@ export default function App() {
                 refreshToyCategories(),
                 refreshCustomers(),
                 refreshFinancial(),
+                refreshDeliveries(),
                 refreshNotifications(),
               ]);
             }}

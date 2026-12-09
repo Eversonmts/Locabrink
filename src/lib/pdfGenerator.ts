@@ -4,6 +4,7 @@ import {
   buildPickupInspectionItems,
   buildPreparationChecklist,
   DOCUMENT_TYPES,
+  interpolateContractTemplate,
   type DocumentType,
 } from './documentTemplates';
 import {
@@ -155,12 +156,18 @@ function createDocumentPdf({
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
   doc.setTextColor(15, 23, 42);
-  doc.text(settings.company_name, headerTextX, y);
+  doc.text(settings.unit_name || settings.company_name, headerTextX, y);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(100, 116, 139);
-  const contactLine = [settings.domain, settings.whatsapp_number]
+  const contactLine = [
+    settings.unit_name && settings.unit_name !== settings.company_name
+      ? settings.company_name
+      : null,
+    settings.domain,
+    settings.whatsapp_number,
+  ]
     .filter(Boolean)
     .join('  ·  ');
   if (contactLine) {
@@ -326,27 +333,30 @@ function createDocumentPdf({
       y += 18;
     }
 
-    // Cláusulas Contratuais
+    // Cláusulas Contratuais (modelo editável da unidade com variáveis interpoladas)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(15, 23, 42);
     doc.text('CLÁUSULAS E CONDIÇÕES GERAIS', margin, y);
     y += 6;
 
-    const clauseBody = customClause || settings.default_contract_clause;
-    const clauses = [
-      `1. RESPONSABILIDADE DE USO: ${clauseBody}`,
-      '2. ENERGIA E MONITORIA: O LOCATÁRIO compromete-se a disponibilizar ponto de energia compatível (110V ou 220V conforme equipamento) e manter supervisão adulta contínua durante todo o evento.',
-      '3. INTEMPÉRIES E CANCELAMENTO: Em caso de chuvas fortes ou ventos intensos, os motores deverão ser desligados imediatamente por segurança. Alterações de data seguem a disponibilidade de agenda.',
-      '4. VISTORIA: O equipamento é entregue limpo, testado e em perfeito estado de conservação, devendo retornar nas mesmas condições ao término do período contratado.',
-    ];
+    const interpolatedTemplate = interpolateContractTemplate(
+      customClause ||
+        settings.pre_rental_contract_template ||
+        settings.default_contract_clause,
+      { rental, customer, toys, settings },
+    );
+    const paragraphs = interpolatedTemplate
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(51, 65, 85);
 
-    for (const clause of clauses) {
-      const lines = doc.splitTextToSize(clause, contentWidth);
+    for (const paragraph of paragraphs) {
+      const lines = doc.splitTextToSize(paragraph, contentWidth);
       ensureSpace(lines.length * 4.5 + 4);
       doc.text(lines, margin, y);
       y += lines.length * 4.5 + 3;
@@ -360,7 +370,10 @@ function createDocumentPdf({
     doc.text('ORDEM DE SEPARAÇÃO E CONFERÊNCIA NO DEPÓSITO', margin, y);
     y += 6;
 
-    const items = buildPreparationChecklist(toys);
+    const items = buildPreparationChecklist(
+      toys,
+      settings.prep_checklist_template,
+    );
     items.forEach((item) => {
       ensureSpace(12);
       doc.setDrawColor(148, 163, 184);
@@ -386,7 +399,10 @@ function createDocumentPdf({
     doc.text('CHECK-LIST DE MONTAGEM E ENTREGA NO LOCAL', margin, y);
     y += 6;
 
-    const items = buildDeliveryInspectionItems(toys);
+    const items = buildDeliveryInspectionItems(
+      toys,
+      settings.delivery_checklist_template,
+    );
     items.forEach((line) => {
       const wrapped = doc.splitTextToSize(line, contentWidth - 10);
       ensureSpace(wrapped.length * 4.5 + 4);
@@ -420,7 +436,10 @@ function createDocumentPdf({
     doc.text('VISTORIA DE RETIRADA E DEVOLUÇÃO DE EQUIPAMENTOS', margin, y);
     y += 6;
 
-    const items = buildPickupInspectionItems(toys);
+    const items = buildPickupInspectionItems(
+      toys,
+      settings.pickup_checklist_template,
+    );
     items.forEach((line) => {
       const wrapped = doc.splitTextToSize(line, contentWidth - 10);
       ensureSpace(wrapped.length * 4.5 + 4);
@@ -475,11 +494,17 @@ function createDocumentPdf({
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(settings.company_name, margin, y + 24);
+  doc.text(settings.unit_name || settings.company_name, margin, y + 24);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
-  doc.text('LOCADORA / EQUIPE TÉCNICA', margin, y + 28.5);
+  doc.text(
+    settings.ceo_name
+      ? `${settings.ceo_name}${settings.ceo_role ? ` · ${settings.ceo_role}` : ''}`
+      : 'LOCADORA / EQUIPE TÉCNICA',
+    margin,
+    y + 28.5,
+  );
   doc.setDrawColor(148, 163, 184);
   doc.line(margin, y + 19, margin + sigBoxWidth, y + 19);
 

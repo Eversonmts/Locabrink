@@ -28,6 +28,7 @@ import {
   combineDateAndTimeToIso,
   extractLocalDateInput,
   extractLocalTimeInput,
+  getTodayLocalDateStr,
   resolveDefaultDurationHours,
 } from '../../lib/rentalScheduling';
 import type {
@@ -85,9 +86,9 @@ export function AdminRentalEditView({
     [rentalToys],
   );
 
-  const [startDate, setStartDate] = useState('2026-12-12');
+  const [startDate, setStartDate] = useState(() => getTodayLocalDateStr());
   const [startTime, setStartTime] = useState('14:00');
-  const [endDate, setEndDate] = useState('2026-12-12');
+  const [endDate, setEndDate] = useState(() => getTodayLocalDateStr());
   const [endTime, setEndTime] = useState('18:00');
   const [manualEndOverride, setManualEndOverride] = useState(false);
 

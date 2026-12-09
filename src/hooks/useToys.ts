@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { INITIAL_TOYS } from '../data/stage1Data';
 import { slugifyToyName } from '../lib/formatters';
 import {
   ensureSupabaseClient,
@@ -50,7 +49,16 @@ export function normalizeToyIncludedItems(raw: unknown): ToyIncludedItem[] {
   return items;
 }
 
-function normalizeToyRow(row: Toy): Toy {
+function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
+  const rawPhotos = Array.isArray(row.photos)
+    ? row.photos
+    : Array.isArray(row.images)
+      ? row.images
+      : [];
+  const cleanPhotos = rawPhotos
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+
   return {
     ...row,
     subcategory:
@@ -64,7 +72,7 @@ function normalizeToyRow(row: Toy): Toy {
       1,
       Math.round(Number(row.default_duration_hours) || 4),
     ),
-    photos: row.photos ?? [],
+    photos: cleanPhotos,
   };
 }
 
@@ -83,8 +91,8 @@ export interface UseToysReturn {
 }
 
 export function useToys(): UseToysReturn {
-  const [toys, setToys] = useState<Toy[]>(INITIAL_TOYS);
-  const [isLoading, setIsLoading] = useState(false);
+  const [toys, setToys] = useState<Toy[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,7 +101,10 @@ export function useToys(): UseToysReturn {
 
   const refreshToys = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      setIsLoading(false);
+      return;
+    }
 
     setIsLoading(true);
     setError(null);

@@ -4,11 +4,15 @@ import { Eraser } from 'lucide-react';
 interface SignatureCanvasProps {
   onChange: (dataUrl: string | null) => void;
   disabled?: boolean;
+  label?: string;
+  heightClass?: string;
 }
 
 export function SignatureCanvas({
   onChange,
   disabled = false,
+  label = 'Assine dentro da área abaixo (dedo, mouse ou caneta)',
+  heightClass = 'h-44',
 }: SignatureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
@@ -20,7 +24,7 @@ export function SignatureCanvas({
     const rect = canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(300, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(160, Math.floor(rect.height * dpr));
+    canvas.height = Math.max(130, Math.floor(rect.height * dpr));
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.scale(dpr, dpr);
@@ -99,15 +103,13 @@ export function SignatureCanvas({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-slate-700">
-          Assine dentro da área abaixo (dedo, mouse ou caneta)
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-700">{label}</span>
         <button
           type="button"
           onClick={handleClear}
           disabled={!hasSignature || disabled}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40"
         >
           <Eraser className="h-3.5 w-3.5" />
           <span>Limpar</span>
@@ -121,7 +123,7 @@ export function SignatureCanvas({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className="h-44 w-full touch-none cursor-crosshair block"
+          className={`${heightClass} w-full touch-none cursor-crosshair block`}
         />
         <div
           aria-hidden="true"

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { INITIAL_RENTALS, INITIAL_SETTINGS } from '../data/stage1Data';
+import {
+  DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+  DEFAULT_EMPTY_SETTINGS,
+  DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+  DEFAULT_PREP_CHECKLIST_TEMPLATE,
+  DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE,
+} from '../data/stage1Data';
 import {
   createInfinitePayLink,
   verifyInfinitePayPayment,
@@ -13,6 +19,7 @@ import {
   uploadSignatureToStorage,
 } from '../lib/supabase';
 import type {
+  ActivePaymentMethods,
   Customer,
   PaymentGatewaysConfig,
   PaymentStatus,
@@ -29,37 +36,149 @@ function generateLocalId(): string {
   return `rent-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-const SETTINGS_STORAGE_KEY = 'locabrink_settings_v1';
+const SETTINGS_STORAGE_KEY = 'locabrink_settings_v2';
+
+function normalizeChecklistTemplate(
+  raw: unknown,
+  fallback: string[],
+): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  return raw
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function normalizeSettingsRecord(
+  raw?: Partial<Settings> | null,
+): Settings {
+  const base = DEFAULT_EMPTY_SETTINGS;
+  const rawGateways = raw?.payment_gateways_config;
+  const mergedGateways: PaymentGatewaysConfig = {
+    pix: {
+      ...base.payment_gateways_config.pix,
+      ...(rawGateways?.pix ?? {}),
+    },
+    credit_card: {
+      ...base.payment_gateways_config.credit_card,
+      ...(rawGateways?.credit_card ?? {}),
+    },
+    boleto: {
+      ...base.payment_gateways_config.boleto,
+      ...(rawGateways?.boleto ?? {}),
+    },
+    mercadopago: {
+      enabled: false,
+      sandbox: true,
+      public_key: '',
+      access_token: '',
+      ...(base.payment_gateways_config.mercadopago ?? {}),
+      ...(rawGateways?.mercadopago ?? {}),
+    },
+    infinitepay: {
+      enabled: false,
+      infinite_tap_handle: '',
+      api_key: '',
+      ...(base.payment_gateways_config.infinitepay ?? {}),
+      ...(rawGateways?.infinitepay ?? {}),
+    },
+  };
+
+  const resolvedPixKey =
+    (typeof raw?.pix_key === 'string' && raw.pix_key.trim()) ||
+    mergedGateways.pix.key_label?.trim() ||
+    '';
+
+  const resolvedInfiniteHandle =
+    (typeof raw?.infinitepay_handle === 'string' && raw.infinitepay_handle.trim()) ||
+    mergedGateways.infinitepay?.infinite_tap_handle?.trim() ||
+    '';
+
+  const resolvedInfiniteApiKey =
+    (typeof raw?.infinitepay_api_key === 'string' && raw.infinitepay_api_key.trim()) ||
+    mergedGateways.infinitepay?.api_key?.trim() ||
+    '';
+
+  const activeMethods: ActivePaymentMethods = {
+    pix_manual:
+      raw?.active_payment_methods?.pix_manual ??
+      Boolean(mergedGateways.pix.enabled),
+    infinitepay_checkout:
+      raw?.active_payment_methods?.infinitepay_checkout ??
+      Boolean(mergedGateways.infinitepay?.enabled ?? raw?.enable_infinitepay),
+  };
+
+  const mergedSignature =
+    raw?.responsible_signature_url ?? raw?.signature_url ?? null;
+  const mergedInstagram =
+    raw?.instagram_url ?? raw?.instagram_handle ?? null;
+
+  return {
+    ...base,
+    ...raw,
+    id: raw?.id || base.id,
+    company_name: raw?.company_name?.trim() || base.company_name,
+    unit_name: raw?.unit_name?.trim() || raw?.company_name?.trim() || base.unit_name,
+    ceo_name: raw?.ceo_name ?? null,
+    ceo_role: raw?.ceo_role ?? null,
+    ceo_photo_url: raw?.ceo_photo_url ?? null,
+    domain: raw?.domain ?? null,
+    whatsapp_number: raw?.whatsapp_number ?? null,
+    logo_url: raw?.logo_url ?? null,
+    responsible_signature_url: mergedSignature,
+    signature_url: raw?.signature_url ?? mergedSignature,
+    primary_color: raw?.primary_color || base.primary_color,
+    instagram_url: mergedInstagram,
+    instagram_handle: raw?.instagram_handle ?? mergedInstagram,
+    default_contract_clause:
+      raw?.default_contract_clause ?? base.default_contract_clause,
+    pre_rental_contract_template:
+      raw?.pre_rental_contract_template?.trim() ||
+      DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE,
+    prep_checklist_template: normalizeChecklistTemplate(
+      raw?.prep_checklist_template,
+      DEFAULT_PREP_CHECKLIST_TEMPLATE,
+    ),
+    delivery_checklist_template: normalizeChecklistTemplate(
+      raw?.delivery_checklist_template,
+      DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+    ),
+    pickup_checklist_template: normalizeChecklistTemplate(
+      raw?.pickup_checklist_template,
+      DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+    ),
+    pix_key: resolvedPixKey || null,
+    pix_beneficiary: raw?.pix_beneficiary?.trim() || null,
+    pix_copy_paste: raw?.pix_copy_paste?.trim() || null,
+    active_payment_methods: activeMethods,
+    infinitepay_handle: resolvedInfiniteHandle || null,
+    infinitepay_api_key: resolvedInfiniteApiKey || null,
+    enable_infinitepay: activeMethods.infinitepay_checkout,
+    payment_gateways_config: {
+      ...mergedGateways,
+      pix: {
+        ...mergedGateways.pix,
+        enabled: activeMethods.pix_manual,
+        key_label: resolvedPixKey,
+      },
+      infinitepay: {
+        enabled: activeMethods.infinitepay_checkout,
+        infinite_tap_handle: resolvedInfiniteHandle,
+        api_key: resolvedInfiniteApiKey,
+      },
+    },
+  };
+}
 
 function loadCachedSettings(): Settings {
-  if (typeof window === 'undefined') return INITIAL_SETTINGS;
+  if (typeof window === 'undefined') return normalizeSettingsRecord(null);
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return INITIAL_SETTINGS;
+    if (!raw) return normalizeSettingsRecord(null);
     const parsed = JSON.parse(raw) as Partial<Settings>;
-    const mergedGateways = {
-      ...INITIAL_SETTINGS.payment_gateways_config,
-      ...(parsed.payment_gateways_config ?? {}),
-    };
-    const rawPixKey = mergedGateways.pix?.key_label?.trim();
-    const resolvedPixKey =
-      !rawPixKey || rawPixKey === 'financeiro@locabrink.com.br'
-        ? '41996284825'
-        : rawPixKey;
-    return {
-      ...INITIAL_SETTINGS,
-      ...parsed,
-      payment_gateways_config: {
-        ...mergedGateways,
-        pix: {
-          ...INITIAL_SETTINGS.payment_gateways_config.pix,
-          ...(mergedGateways.pix ?? {}),
-          key_label: resolvedPixKey,
-        },
-      },
-    };
+    return normalizeSettingsRecord(parsed);
   } catch {
-    return INITIAL_SETTINGS;
+    return normalizeSettingsRecord(null);
   }
 }
 
@@ -94,15 +213,20 @@ function normalizeRentalRow(row: Rental): Rental {
 }
 
 export function useFinancialData() {
-  const [rentals, setRentals] = useState<Rental[]>(INITIAL_RENTALS);
+  const [rentals, setRentals] = useState<Rental[]>([]);
   const [settings, setSettings] = useState<Settings>(loadCachedSettings);
+  const [isLoading, setIsLoading] = useState(true);
   const [isSavingGateways, setIsSavingGateways] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refreshAll = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      setIsLoading(false);
+      return;
+    }
 
+    setIsLoading(true);
     try {
       const [rentalsRes, settingsRes] = await Promise.all([
         supabase
@@ -119,36 +243,7 @@ export function useFinancialData() {
       }
 
       if (!settingsRes.error && settingsRes.data && settingsRes.data[0]) {
-        const remote = settingsRes.data[0];
-        const mergedSignature =
-          remote.responsible_signature_url ?? remote.signature_url ?? null;
-        const mergedInstagram =
-          remote.instagram_url ?? remote.instagram_handle ?? null;
-        const remoteGateways = {
-          ...INITIAL_SETTINGS.payment_gateways_config,
-          ...(remote.payment_gateways_config ?? {}),
-        };
-        const remotePixKey = remoteGateways.pix?.key_label?.trim();
-        const merged: Settings = {
-          ...INITIAL_SETTINGS,
-          ...remote,
-          responsible_signature_url: mergedSignature,
-          signature_url: remote.signature_url ?? mergedSignature,
-          instagram_url: mergedInstagram,
-          instagram_handle: remote.instagram_handle ?? mergedInstagram,
-          primary_color: remote.primary_color || INITIAL_SETTINGS.primary_color,
-          payment_gateways_config: {
-            ...remoteGateways,
-            pix: {
-              ...INITIAL_SETTINGS.payment_gateways_config.pix,
-              ...(remoteGateways.pix ?? {}),
-              key_label:
-                !remotePixKey || remotePixKey === 'financeiro@locabrink.com.br'
-                  ? '41996284825'
-                  : remotePixKey,
-            },
-          },
-        };
+        const merged = normalizeSettingsRecord(settingsRes.data[0]);
         setSettings(merged);
         persistCachedSettings(merged);
       }
@@ -158,6 +253,8 @@ export function useFinancialData() {
           ? err.message
           : 'Não foi possível sincronizar dados financeiros.',
       );
+    } finally {
+      setIsLoading(false);
     }
   }, []);
 
@@ -417,36 +514,73 @@ export function useFinancialData() {
       setIsSavingGateways(true);
       setError(null);
       try {
-        const ipCfg = updated.payment_gateways_config?.infinitepay;
-        const normalizedUpdated: Settings = {
-          ...updated,
-          infinitepay_handle: ipCfg?.infinite_tap_handle ?? updated.infinitepay_handle ?? null,
-          infinitepay_api_key: ipCfg?.api_key ?? updated.infinitepay_api_key ?? null,
-          enable_infinitepay: ipCfg?.enabled ?? updated.enable_infinitepay ?? false,
+        const normalizedUpdated = normalizeSettingsRecord(updated);
+        const dbPayload = {
+          company_name: normalizedUpdated.company_name,
+          unit_name: normalizedUpdated.unit_name ?? null,
+          ceo_name: normalizedUpdated.ceo_name ?? null,
+          ceo_role: normalizedUpdated.ceo_role ?? null,
+          ceo_photo_url: normalizedUpdated.ceo_photo_url ?? null,
+          domain: normalizedUpdated.domain,
+          whatsapp_number: normalizedUpdated.whatsapp_number,
+          logo_url: normalizedUpdated.logo_url,
+          signature_url: normalizedUpdated.responsible_signature_url,
+          responsible_signature_url: normalizedUpdated.responsible_signature_url,
+          primary_color: normalizedUpdated.primary_color,
+          instagram_handle: normalizedUpdated.instagram_url,
+          instagram_url: normalizedUpdated.instagram_url,
+          default_contract_clause: normalizedUpdated.default_contract_clause,
+          pre_rental_contract_template:
+            normalizedUpdated.pre_rental_contract_template ?? null,
+          prep_checklist_template:
+            normalizedUpdated.prep_checklist_template ?? [],
+          delivery_checklist_template:
+            normalizedUpdated.delivery_checklist_template ?? [],
+          pickup_checklist_template:
+            normalizedUpdated.pickup_checklist_template ?? [],
+          pix_key: normalizedUpdated.pix_key ?? null,
+          pix_beneficiary: normalizedUpdated.pix_beneficiary ?? null,
+          pix_copy_paste: normalizedUpdated.pix_copy_paste ?? null,
+          active_payment_methods: normalizedUpdated.active_payment_methods ?? {
+            pix_manual: false,
+            infinitepay_checkout: false,
+          },
+          payment_gateways_config: normalizedUpdated.payment_gateways_config,
+          infinitepay_handle: normalizedUpdated.infinitepay_handle,
+          infinitepay_api_key: normalizedUpdated.infinitepay_api_key,
+          enable_infinitepay: normalizedUpdated.enable_infinitepay,
+          updated_at: new Date().toISOString(),
         };
+
         const supabase = getSupabaseClient();
         if (supabase) {
-          const { error: updateError } = await supabase
+          const { data: existingRows, error: listErr } = await supabase
             .from('settings')
-            .update({
-              company_name: normalizedUpdated.company_name,
-              domain: normalizedUpdated.domain,
-              whatsapp_number: normalizedUpdated.whatsapp_number,
-              logo_url: normalizedUpdated.logo_url,
-              signature_url: normalizedUpdated.responsible_signature_url,
-              responsible_signature_url: normalizedUpdated.responsible_signature_url,
-              primary_color: normalizedUpdated.primary_color,
-              instagram_handle: normalizedUpdated.instagram_url,
-              instagram_url: normalizedUpdated.instagram_url,
-              default_contract_clause: normalizedUpdated.default_contract_clause,
-              payment_gateways_config: normalizedUpdated.payment_gateways_config,
-              infinitepay_handle: normalizedUpdated.infinitepay_handle,
-              infinitepay_api_key: normalizedUpdated.infinitepay_api_key,
-              enable_infinitepay: normalizedUpdated.enable_infinitepay,
-            })
-            .eq('id', normalizedUpdated.id);
+            .select('id')
+            .limit(1)
+            .returns<Array<{ id: string }>>();
 
-          if (updateError) throw updateError;
+          if (listErr) throw listErr;
+          const targetRowId = existingRows?.[0]?.id;
+
+          if (targetRowId) {
+            const { error: updateError } = await supabase
+              .from('settings')
+              .update(dbPayload)
+              .eq('id', targetRowId);
+            if (updateError) throw updateError;
+            normalizedUpdated.id = targetRowId;
+          } else {
+            const { data: inserted, error: insertError } = await supabase
+              .from('settings')
+              .insert({ id: normalizedUpdated.id, ...dbPayload })
+              .select('id')
+              .returns<Array<{ id: string }>>();
+            if (insertError) throw insertError;
+            if (inserted?.[0]?.id) {
+              normalizedUpdated.id = inserted[0].id;
+            }
+          }
         }
         setSettings(normalizedUpdated);
         persistCachedSettings(normalizedUpdated);
@@ -468,6 +602,15 @@ export function useFinancialData() {
     async (gatewaysConfig: PaymentGatewaysConfig) => {
       const nextSettings: Settings = {
         ...settings,
+        pix_key: gatewaysConfig.pix.key_label?.trim() || settings.pix_key || null,
+        infinitepay_handle:
+          gatewaysConfig.infinitepay?.infinite_tap_handle?.trim() || null,
+        infinitepay_api_key: gatewaysConfig.infinitepay?.api_key?.trim() || null,
+        enable_infinitepay: Boolean(gatewaysConfig.infinitepay?.enabled),
+        active_payment_methods: {
+          pix_manual: Boolean(gatewaysConfig.pix.enabled),
+          infinitepay_checkout: Boolean(gatewaysConfig.infinitepay?.enabled),
+        },
         payment_gateways_config: gatewaysConfig,
       };
       await saveSettings(nextSettings);
@@ -572,6 +715,7 @@ export function useFinancialData() {
   return {
     rentals,
     settings,
+    isLoading,
     isSavingGateways,
     error,
     refreshFinancial: refreshAll,

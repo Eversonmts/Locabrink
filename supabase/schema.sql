@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS public.settings (
   default_contract_clause text NOT NULL DEFAULT
     'O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos infláveis durante todo o período da locação, respeitando a capacidade máxima de peso, idade recomendada e supervisão contínua de um adulto responsável.',
   payment_gateways_config jsonb NOT NULL DEFAULT '{
-    "pix": { "enabled": true, "discount_percent": 5, "key_label": "41996284825" },
+    "pix": { "enabled": false, "discount_percent": 5, "key_label": "" },
     "credit_card": { "enabled": true, "max_installments": 6 },
     "boleto": { "enabled": false },
     "mercadopago": { "enabled": false, "sandbox": true, "public_key": "", "access_token": "" },
@@ -142,8 +142,20 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS logo_url text;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS responsible_signature_url text;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS primary_color text NOT NULL DEFAULT '#2563eb';
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS instagram_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS unit_name text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS ceo_name text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS ceo_role text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS ceo_photo_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pre_rental_contract_template text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS prep_checklist_template jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS delivery_checklist_template jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pickup_checklist_template jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pix_key text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pix_beneficiary text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pix_copy_paste text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS active_payment_methods jsonb NOT NULL DEFAULT '{"pix_manual": true, "infinitepay_checkout": false}'::jsonb;
 
-COMMENT ON TABLE public.settings IS 'Parâmetros globais da empresa, identidade visual, redes sociais, contrato padrão e gateways.';
+COMMENT ON TABLE public.settings IS 'Parâmetros globais da empresa, identidade da unidade, modelos de contratos/checklists e gateways.';
 
 -- ----------------------------------------------------------------------------
 -- 5. FUNÇÕES E TRIGGERS DE INTEGRIDADE RELACIONAL
@@ -252,14 +264,10 @@ CREATE POLICY "Admin full access on settings"
 -- ----------------------------------------------------------------------------
 INSERT INTO public.settings (
   company_name,
-  domain,
-  whatsapp_number,
   default_contract_clause
 )
 SELECT
   'LocaBrink Festas & Eventos',
-  'locabrink.com.br',
-  '5511999990000',
   'O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos infláveis durante todo o período da locação, respeitando a capacidade máxima de peso, idade recomendada, desligamento imediato em caso de chuva forte ou ventos acima de 35 km/h e supervisão contínua de um adulto responsável.'
 WHERE NOT EXISTS (SELECT 1 FROM public.settings);
 
@@ -586,6 +594,97 @@ ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS tenant_id uuid;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS avatar_url text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS tenant_id uuid;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
+
+-- ----------------------------------------------------------------------------
+-- 15. TABELA: deliveries (Checklists Online de Preparação, Entrega e Retirada)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.deliveries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  rental_id uuid NOT NULL REFERENCES public.rentals(id) ON DELETE CASCADE,
+  type text NOT NULL CHECK (type IN ('preparation', 'delivery', 'pickup')),
+  checked_items jsonb NOT NULL DEFAULT '[]'::jsonb,
+  notes text,
+  operator_id uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  operator_name text NOT NULL,
+  operator_signature_url text NOT NULL,
+  signed_at timestamptz NOT NULL DEFAULT now(),
+  client_signature_url text,
+  proof_photo_url text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.deliveries IS 'Registros de checklists operacionais (preparação, entrega e retirada) com assinatura digital obrigatória do responsável.';
+CREATE INDEX IF NOT EXISTS idx_deliveries_rental_id ON public.deliveries (rental_id);
+CREATE INDEX IF NOT EXISTS idx_deliveries_type ON public.deliveries (type);
+CREATE INDEX IF NOT EXISTS idx_deliveries_signed_at ON public.deliveries (signed_at DESC);
+
+ALTER TABLE public.deliveries ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Admin and team full access on deliveries" ON public.deliveries;
+CREATE POLICY "Admin and team full access on deliveries"
+  ON public.deliveries
+  FOR ALL
+  TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Operacao read and insert deliveries" ON public.deliveries;
+CREATE POLICY "Operacao read and insert deliveries"
+  ON public.deliveries
+  FOR SELECT
+  TO anon
+  USING (true);
+
+DROP POLICY IF EXISTS "Operacao insert deliveries" ON public.deliveries;
+CREATE POLICY "Operacao insert deliveries"
+  ON public.deliveries
+  FOR INSERT
+  TO anon
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Operacao update deliveries" ON public.deliveries;
+CREATE POLICY "Operacao update deliveries"
+  ON public.deliveries
+  FOR UPDATE
+  TO anon
+  USING (true)
+  WITH CHECK (true);
+
+-- ----------------------------------------------------------------------------
+-- 16. SUPABASE STORAGE: BUCKET delivery-proofs (ASSINATURAS E FOTOS DE VISTORIA)
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'delivery-proofs',
+  'delivery-proofs',
+  true,
+  5242880,
+  ARRAY['image/jpeg', 'image/png', 'image/webp']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for delivery-proofs" ON storage.objects;
+CREATE POLICY "Public read access for delivery-proofs"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'delivery-proofs');
+
+DROP POLICY IF EXISTS "Upload access for delivery-proofs" ON storage.objects;
+CREATE POLICY "Upload access for delivery-proofs"
+  ON storage.objects
+  FOR INSERT
+  TO public
+  WITH CHECK (bucket_id = 'delivery-proofs');
+
+DROP POLICY IF EXISTS "Update access for delivery-proofs" ON storage.objects;
+CREATE POLICY "Update access for delivery-proofs"
+  ON storage.objects
+  FOR UPDATE
+  TO public
+  USING (bucket_id = 'delivery-proofs');
+
 
 
 

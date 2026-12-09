@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
+  Camera,
   CheckCircle2,
   CheckSquare,
   ClipboardCheck,
+  ClipboardList,
   Download,
   ExternalLink,
+  FileSignature,
   LogOut,
   MapPin,
   MessageCircle,
@@ -14,13 +17,16 @@ import {
   Search,
   Square,
   Truck,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
-  buildDeliveryInspectionItems,
-  buildPickupInspectionItems,
-  buildRentalKitChecklistItems,
-} from '../../lib/documentTemplates';
+  DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+  DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+  DEFAULT_PREP_CHECKLIST_TEMPLATE,
+} from '../../data/stage1Data';
+import type { SaveDeliveryChecklistInput } from '../../hooks/useDeliveries';
+import { buildRentalKitChecklistItems } from '../../lib/documentTemplates';
 import {
   buildWhatsAppHref,
   formatBRL,
@@ -30,13 +36,29 @@ import {
 } from '../../lib/formatters';
 import { downloadRentalDocumentPdf } from '../../lib/pdfGenerator';
 import type { AdminSessionUser } from '../../lib/supabase';
-import type { Customer, Rental, Settings, Toy } from '../../types/database';
+import type {
+  Customer,
+  DeliveryCheckedItem,
+  DeliveryRecord,
+  DeliveryType,
+  Rental,
+  Settings,
+  TeamProfile,
+  Toy,
+} from '../../types/database';
+import { SignatureCanvas } from '../sign/SignatureCanvas';
 
 interface TransportViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
   settings: Settings;
+  deliveries?: DeliveryRecord[];
+  profiles?: TeamProfile[];
+  currentOperator?: AdminSessionUser | null;
+  onSaveDeliveryChecklist?: (
+    input: SaveDeliveryChecklistInput,
+  ) => Promise<DeliveryRecord>;
   onUpdateRental: (
     rentalId: string,
     payload: Omit<Rental, 'id' | 'created_at'>,
@@ -48,48 +70,42 @@ interface TransportViewProps {
 }
 
 type TransportFilter = 'all' | 'delivery' | 'pickup' | 'completed';
-type ChecklistMode = 'delivery' | 'pickup';
 
-interface SavedChecklistState {
-  checkedIds: string[];
-  notes: string;
-}
-
-function getStorageKey(rentalId: string, mode: ChecklistMode): string {
-  return `locabrink_transport_checklist_v1_${rentalId}_${mode}`;
-}
-
-function loadChecklistState(
-  rentalId: string,
-  mode: ChecklistMode,
-): SavedChecklistState {
-  if (typeof window === 'undefined') return { checkedIds: [], notes: '' };
-  try {
-    const raw = window.localStorage.getItem(getStorageKey(rentalId, mode));
-    if (!raw) return { checkedIds: [], notes: '' };
-    const parsed = JSON.parse(raw) as Partial<SavedChecklistState>;
-    return {
-      checkedIds: Array.isArray(parsed.checkedIds) ? parsed.checkedIds : [],
-      notes: typeof parsed.notes === 'string' ? parsed.notes : '',
-    };
-  } catch {
-    return { checkedIds: [], notes: '' };
+const MODE_META: Record<
+  DeliveryType,
+  {
+    label: string;
+    shortLabel: string;
+    pdfType: 'checklist' | 'delivery_receipt' | 'pickup_receipt';
   }
-}
+> = {
+  preparation: {
+    label: 'Preparação no Depósito',
+    shortLabel: 'Preparação',
+    pdfType: 'checklist',
+  },
+  delivery: {
+    label: 'Entrega e Montagem',
+    shortLabel: 'Entrega',
+    pdfType: 'delivery_receipt',
+  },
+  pickup: {
+    label: 'Retirada e Devolução',
+    shortLabel: 'Retirada',
+    pdfType: 'pickup_receipt',
+  },
+};
 
-function saveChecklistState(
-  rentalId: string,
-  mode: ChecklistMode,
-  state: SavedChecklistState,
-) {
-  if (typeof window === 'undefined') return;
+function formatSignedTimestamp(iso: string): string {
   try {
-    window.localStorage.setItem(
-      getStorageKey(rentalId, mode),
-      JSON.stringify(state),
-    );
+    return new Date(iso).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   } catch {
-    // ignore storage quota errors
+    return iso;
   }
 }
 
@@ -98,6 +114,10 @@ export function TransportView({
   customers,
   toys,
   settings,
+  deliveries = [],
+  profiles = [],
+  currentOperator = null,
+  onSaveDeliveryChecklist,
   onUpdateRental,
   isStandalone = false,
   teamUser,
@@ -109,10 +129,28 @@ export function TransportView({
 
   const [activeChecklist, setActiveChecklist] = useState<{
     rentalId: string;
-    mode: ChecklistMode;
+    mode: DeliveryType;
   } | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
+
+  // Responsável e Assinaturas
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('');
+  const [operatorNameInput, setOperatorNameInput] = useState<string>('');
+  const [operatorSigDataUrl, setOperatorSigDataUrl] = useState<string | null>(
+    null,
+  );
+  const [resignOperator, setResignOperator] = useState(false);
+
+  const [collectClientSig, setCollectClientSig] = useState(false);
+  const [clientSigDataUrl, setClientSigDataUrl] = useState<string | null>(null);
+  const [resignClient, setResignClient] = useState(false);
+
+  const [proofPhotoFile, setProofPhotoFile] = useState<File | null>(null);
+  const [proofPhotoPreview, setProofPhotoPreview] = useState<string | null>(
+    null,
+  );
+
   const [isSavingChecklist, setIsSavingChecklist] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -122,6 +160,23 @@ export function TransportView({
     [customers],
   );
   const toyMap = useMemo(() => new Map(toys.map((t) => [t.id, t])), [toys]);
+
+  // Indexa o registro mais recente de cada (rental_id, type)
+  const deliveryMap = useMemo(() => {
+    const map = new Map<string, DeliveryRecord>();
+    for (const row of deliveries) {
+      const key = `${row.rental_id}:${row.type}`;
+      const existing = map.get(key);
+      if (
+        !existing ||
+        new Date(row.signed_at).getTime() >
+          new Date(existing.signed_at).getTime()
+      ) {
+        map.set(key, row);
+      }
+    }
+    return map;
+  }, [deliveries]);
 
   const activeRentals = useMemo(
     () =>
@@ -209,112 +264,254 @@ export function TransportView({
       .filter((t): t is Toy => Boolean(t));
   }, [modalRental, toyMap]);
 
+  const existingDeliveryRecord = useMemo(() => {
+    if (!activeChecklist) return null;
+    return (
+      deliveryMap.get(`${activeChecklist.rentalId}:${activeChecklist.mode}`) ??
+      null
+    );
+  }, [activeChecklist, deliveryMap]);
+
   const modalKitItems = useMemo(
     () => buildRentalKitChecklistItems(modalToys),
     [modalToys],
   );
 
-  const modalSafetyItems = useMemo(() => {
+  const modalTemplateItems = useMemo(() => {
     if (!activeChecklist) return [];
-    const lines =
-      activeChecklist.mode === 'delivery'
-        ? buildDeliveryInspectionItems()
-        : buildPickupInspectionItems();
-    return lines.map((label, idx) => ({
-      id: `safety-${activeChecklist.mode}-${idx}`,
-      label,
-    }));
-  }, [activeChecklist]);
+    const sourceList =
+      activeChecklist.mode === 'preparation'
+        ? settings.prep_checklist_template?.length
+          ? settings.prep_checklist_template
+          : DEFAULT_PREP_CHECKLIST_TEMPLATE
+        : activeChecklist.mode === 'delivery'
+          ? settings.delivery_checklist_template?.length
+            ? settings.delivery_checklist_template
+            : DEFAULT_DELIVERY_CHECKLIST_TEMPLATE
+          : settings.pickup_checklist_template?.length
+            ? settings.pickup_checklist_template
+            : DEFAULT_PICKUP_CHECKLIST_TEMPLATE;
+
+    return sourceList
+      .map((label) => label.trim())
+      .filter(Boolean)
+      .map((label, idx) => ({
+        id: `tpl-${activeChecklist.mode}-${idx}`,
+        label,
+      }));
+  }, [
+    activeChecklist,
+    settings.prep_checklist_template,
+    settings.delivery_checklist_template,
+    settings.pickup_checklist_template,
+  ]);
 
   const allModalCheckboxIds = useMemo(
     () => [
       ...modalKitItems.map((i) => i.id),
-      ...modalSafetyItems.map((s) => s.id),
+      ...modalTemplateItems.map((s) => s.id),
     ],
-    [modalKitItems, modalSafetyItems],
+    [modalKitItems, modalTemplateItems],
   );
 
   useEffect(() => {
+    return () => {
+      if (proofPhotoPreview?.startsWith('blob:')) {
+        URL.revokeObjectURL(proofPhotoPreview);
+      }
+    };
+  }, [proofPhotoPreview]);
+
+  // Inicializa o estado do modal sempre que abre ou alterna de modo
+  useEffect(() => {
     if (!activeChecklist) return;
-    const saved = loadChecklistState(
-      activeChecklist.rentalId,
-      activeChecklist.mode,
-    );
-    setCheckedIds(saved.checkedIds);
-    setNotes(saved.notes || modalRental?.delivery_notes || '');
+
+    const record =
+      deliveryMap.get(`${activeChecklist.rentalId}:${activeChecklist.mode}`) ??
+      null;
+
+    if (record) {
+      const checkedSet = new Set(
+        record.checked_items.filter((i) => i.checked).map((i) => i.id),
+      );
+      const checkedLabels = new Set(
+        record.checked_items.filter((i) => i.checked).map((i) => i.label),
+      );
+      const matchedIds = [
+        ...modalKitItems
+          .filter((i) => checkedSet.has(i.id) || checkedLabels.has(i.label))
+          .map((i) => i.id),
+        ...modalTemplateItems
+          .filter((s) => checkedSet.has(s.id) || checkedLabels.has(s.label))
+          .map((s) => s.id),
+      ];
+      setCheckedIds(matchedIds);
+      setNotes(record.notes ?? '');
+      setSelectedProfileId(record.operator_id ?? currentOperator?.id ?? '');
+      setOperatorNameInput(
+        record.operator_name ||
+          currentOperator?.full_name ||
+          settings.ceo_name?.trim() ||
+          '',
+      );
+      setOperatorSigDataUrl(null);
+      setResignOperator(false);
+      setCollectClientSig(Boolean(record.client_signature_url));
+      setClientSigDataUrl(null);
+      setResignClient(false);
+      setProofPhotoFile(null);
+      setProofPhotoPreview(record.proof_photo_url ?? null);
+    } else {
+      setCheckedIds([]);
+      setNotes(modalRental?.delivery_notes || '');
+      const fallbackProfile =
+        currentOperator ??
+        (profiles.length === 1 ? profiles[0] : null);
+      setSelectedProfileId(fallbackProfile?.id ?? '');
+      setOperatorNameInput(
+        currentOperator?.full_name ||
+          fallbackProfile?.full_name ||
+          settings.ceo_name?.trim() ||
+          '',
+      );
+      setOperatorSigDataUrl(null);
+      setResignOperator(true);
+      setCollectClientSig(false);
+      setClientSigDataUrl(null);
+      setResignClient(true);
+      setProofPhotoFile(null);
+      setProofPhotoPreview(null);
+    }
+
     setSaveFeedback(null);
     setSaveError(null);
-  }, [activeChecklist?.rentalId, activeChecklist?.mode]);
+  }, [
+    activeChecklist?.rentalId,
+    activeChecklist?.mode,
+    currentOperator?.id,
+    currentOperator?.full_name,
+  ]);
 
   const handleToggleItem = (itemId: string) => {
-    if (!activeChecklist) return;
-    setCheckedIds((prev) => {
-      const next = prev.includes(itemId)
+    setCheckedIds((prev) =>
+      prev.includes(itemId)
         ? prev.filter((id) => id !== itemId)
-        : [...prev, itemId];
-      saveChecklistState(activeChecklist.rentalId, activeChecklist.mode, {
-        checkedIds: next,
-        notes,
-      });
-      return next;
-    });
+        : [...prev, itemId],
+    );
   };
 
   const handleMarkAll = () => {
-    if (!activeChecklist) return;
     setCheckedIds(allModalCheckboxIds);
-    saveChecklistState(activeChecklist.rentalId, activeChecklist.mode, {
-      checkedIds: allModalCheckboxIds,
-      notes,
-    });
   };
 
   const handleClearAll = () => {
-    if (!activeChecklist) return;
     setCheckedIds([]);
-    saveChecklistState(activeChecklist.rentalId, activeChecklist.mode, {
-      checkedIds: [],
-      notes,
-    });
   };
 
-  const handleNotesChange = (nextNotes: string) => {
-    setNotes(nextNotes);
-    if (activeChecklist) {
-      saveChecklistState(activeChecklist.rentalId, activeChecklist.mode, {
-        checkedIds,
-        notes: nextNotes,
-      });
+  const handleSelectProfile = (profileId: string) => {
+    setSelectedProfileId(profileId);
+    const matched = profiles.find((p) => p.id === profileId);
+    if (matched) {
+      setOperatorNameInput(matched.full_name);
     }
+  };
+
+  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (proofPhotoPreview?.startsWith('blob:')) {
+      URL.revokeObjectURL(proofPhotoPreview);
+    }
+    setProofPhotoFile(file);
+    setProofPhotoPreview(URL.createObjectURL(file));
   };
 
   const handleSaveAndCompleteStep = async (advanceStatus: boolean) => {
     if (!modalRental || !activeChecklist) return;
-    setIsSavingChecklist(true);
     setSaveFeedback(null);
     setSaveError(null);
 
-    const checkedCount = allModalCheckboxIds.filter((id) =>
-      checkedIds.includes(id),
-    ).length;
-    const totalCount = allModalCheckboxIds.length;
-    const modeLabel =
-      activeChecklist.mode === 'delivery' ? 'Entrega' : 'Retirada';
+    const resolvedOperatorName = (
+      teamUser?.full_name || operatorNameInput
+    ).trim();
+    if (!resolvedOperatorName) {
+      setSaveError(
+        'Informe ou selecione o nome do responsável antes de salvar.',
+      );
+      return;
+    }
+
+    const effectiveOperatorSig = resignOperator
+      ? operatorSigDataUrl
+      : existingDeliveryRecord?.operator_signature_url || operatorSigDataUrl;
+
+    if (!effectiveOperatorSig) {
+      setSaveError(
+        'A assinatura digital do responsável é obrigatória para concluir o checklist.',
+      );
+      return;
+    }
+
+    const effectiveClientSig = collectClientSig
+      ? resignClient
+        ? clientSigDataUrl
+        : existingDeliveryRecord?.client_signature_url || clientSigDataUrl
+      : null;
+
+    setIsSavingChecklist(true);
+
+    const serializedItems: DeliveryCheckedItem[] = [
+      ...modalKitItems.map((item) => ({
+        id: item.id,
+        label: item.label,
+        checked: checkedIds.includes(item.id),
+        source: 'kit' as const,
+        quantity: item.quantity,
+        toyName: item.toyName,
+      })),
+      ...modalTemplateItems.map((item) => ({
+        id: item.id,
+        label: item.label,
+        checked: checkedIds.includes(item.id),
+        source: 'template' as const,
+      })),
+    ];
+
+    const checkedCount = serializedItems.filter((i) => i.checked).length;
+    const totalCount = serializedItems.length;
+    const modeShort = MODE_META[activeChecklist.mode].shortLabel;
     const stamp = new Date().toLocaleString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
     });
-    const summaryLine = `[${modeLabel} ${stamp}] ${checkedCount}/${totalCount} itens conferidos${notes.trim() ? ` — Obs: ${notes.trim()}` : ''}`;
-
-    const nextStatus = advanceStatus
-      ? activeChecklist.mode === 'delivery'
-        ? 'in_progress'
-        : 'completed'
-      : modalRental.status;
+    const summaryLine = `[${modeShort} ${stamp} · ${resolvedOperatorName}] ${checkedCount}/${totalCount} itens conferidos${notes.trim() ? ` — Obs: ${notes.trim()}` : ''}`;
 
     try {
+      if (onSaveDeliveryChecklist) {
+        await onSaveDeliveryChecklist({
+          existingId: existingDeliveryRecord?.id ?? null,
+          rentalId: modalRental.id,
+          type: activeChecklist.mode,
+          checkedItems: serializedItems,
+          notes: notes.trim(),
+          operatorId: teamUser?.id || selectedProfileId || currentOperator?.id || null,
+          operatorName: resolvedOperatorName,
+          operatorSignatureDataUrl: effectiveOperatorSig,
+          clientSignatureDataUrl: effectiveClientSig,
+          proofPhotoFile,
+          existingProofPhotoUrl: existingDeliveryRecord?.proof_photo_url ?? null,
+        });
+      }
+
+      const nextStatus =
+        advanceStatus && activeChecklist.mode !== 'preparation'
+          ? activeChecklist.mode === 'delivery'
+            ? 'in_progress'
+            : 'completed'
+          : modalRental.status;
+
       await onUpdateRental(modalRental.id, {
         customer_id: modalRental.customer_id,
         toy_ids: modalRental.toy_ids,
@@ -330,18 +527,22 @@ export function TransportView({
         signature_url: modalRental.signature_url,
         delivery_notes: summaryLine,
       });
+
+      setResignOperator(false);
+      setResignClient(false);
+      setProofPhotoFile(null);
       setSaveFeedback(
-        advanceStatus
-          ? activeChecklist.mode === 'delivery'
-            ? 'Entrega concluída e locação marcada como Em Andamento.'
-            : 'Retirada concluída e locação finalizada!'
-          : 'Conferência salva nas observações da locação.',
+        advanceStatus && activeChecklist.mode === 'delivery'
+          ? 'Entrega assinada e locação marcada como Em Andamento.'
+          : advanceStatus && activeChecklist.mode === 'pickup'
+            ? 'Retirada assinada e locação finalizada!'
+            : `Checklist de ${modeShort} salvo e assinado por ${resolvedOperatorName}.`,
       );
     } catch (err) {
       setSaveError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível salvar a conferência.',
+          : 'Não foi possível salvar o checklist assinado.',
       );
     } finally {
       setIsSavingChecklist(false);
@@ -354,15 +555,21 @@ export function TransportView({
   const totalCount = Math.max(1, allModalCheckboxIds.length);
   const progressPercent = Math.round((checkedCount / totalCount) * 100);
 
+  const hasValidOperatorSig = Boolean(
+    resignOperator
+      ? operatorSigDataUrl
+      : existingDeliveryRecord?.operator_signature_url || operatorSigDataUrl,
+  );
+
   const content = (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-            Equipe de Transporte e Conferência de Kits
+            Equipe de Transporte e Checklists Online
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Roteiro de entregas e retiradas com checklist individual de cada brinquedo e todos os componentes do kit.
+            Preparação no depósito, entrega e retirada com conferência de kits, foto de vistoria e assinatura digital obrigatória do responsável.
           </p>
         </div>
 
@@ -430,10 +637,10 @@ export function TransportView({
         <div className="rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">
           <Truck className="mx-auto h-8 w-8 text-slate-300" />
           <p className="mt-2 font-display text-base font-semibold text-slate-900">
-            Nenhuma rota encontrada
+            Nenhum registro encontrado
           </p>
           <p className="mt-1 text-sm text-slate-500">
-            Ajuste o filtro ou a busca para visualizar outras reservas agendadas.
+            Ajuste o filtro ou cadastre uma nova locação para acompanhar os checklists de preparação, entrega e retirada.
           </p>
         </div>
       ) : (
@@ -455,8 +662,9 @@ export function TransportView({
               ? buildWhatsAppHref(customer.phone)
               : null;
 
-            const deliverySaved = loadChecklistState(rental.id, 'delivery');
-            const pickupSaved = loadChecklistState(rental.id, 'pickup');
+            const prepRecord = deliveryMap.get(`${rental.id}:preparation`);
+            const deliveryRecord = deliveryMap.get(`${rental.id}:delivery`);
+            const pickupRecord = deliveryMap.get(`${rental.id}:pickup`);
 
             return (
               <article
@@ -546,14 +754,79 @@ export function TransportView({
                     </ul>
                   </div>
 
-                  {rental.delivery_notes && (
+                  {/* Status Persistido dos 3 Checklists */}
+                  {(prepRecord || deliveryRecord || pickupRecord) && (
+                    <div className="space-y-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/40 p-3 text-[11px]">
+                      {(
+                        [
+                          { label: 'Preparação', rec: prepRecord },
+                          { label: 'Entrega', rec: deliveryRecord },
+                          { label: 'Retirada', rec: pickupRecord },
+                        ] as const
+                      )
+                        .filter((entry) => Boolean(entry.rec))
+                        .map(({ label, rec }) => (
+                          <div
+                            key={label}
+                            className="flex items-center justify-between gap-2 text-emerald-900"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                              <span className="truncate">
+                                <strong>{label}:</strong> assinado por{' '}
+                                {rec!.operator_name} (
+                                {formatSignedTimestamp(rec!.signed_at)})
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {rec!.proof_photo_url && (
+                                <img
+                                  src={rec!.proof_photo_url}
+                                  alt={`Foto ${label}`}
+                                  referrerPolicy="no-referrer"
+                                  className="h-6 w-8 rounded border border-emerald-200 object-cover"
+                                />
+                              )}
+                              {rec!.operator_signature_url && (
+                                <img
+                                  src={rec!.operator_signature_url}
+                                  alt={`Assinatura ${label}`}
+                                  referrerPolicy="no-referrer"
+                                  className="h-6 w-12 rounded border border-emerald-200 bg-white object-contain px-0.5"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+
+                  {rental.delivery_notes && !prepRecord && !deliveryRecord && !pickupRecord && (
                     <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
                       <strong>Último registro:</strong> {rental.delivery_notes}
                     </p>
                   )}
                 </div>
 
-                <div className="mt-4 grid grid-cols-1 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                <div className="mt-4 grid grid-cols-1 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveChecklist({
+                        rentalId: rental.id,
+                        mode: 'preparation',
+                      })
+                    }
+                    className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                      prepRecord
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ClipboardList className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" />
+                    <span className="truncate">Preparação</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() =>
@@ -562,14 +835,11 @@ export function TransportView({
                         mode: 'delivery',
                       })
                     }
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#2563eb] px-3 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#2563eb] px-2.5 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
                   >
-                    <Truck className="h-3.5 w-3.5" />
-                    <span>
-                      Checklist de Entrega
-                      {deliverySaved.checkedIds.length > 0
-                        ? ` (${deliverySaved.checkedIds.length})`
-                        : ''}
+                    <Truck className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Entrega{deliveryRecord ? ' ✓' : ''}
                     </span>
                   </button>
 
@@ -581,15 +851,14 @@ export function TransportView({
                         mode: 'pickup',
                       })
                     }
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                      pickupRecord
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                    }`}
                   >
-                    <PackageCheck className="h-3.5 w-3.5 text-amber-600" />
-                    <span>
-                      Checklist de Retirada
-                      {pickupSaved.checkedIds.length > 0
-                        ? ` (${pickupSaved.checkedIds.length})`
-                        : ''}
-                    </span>
+                    <PackageCheck className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span className="truncate">Retirada</span>
                   </button>
                 </div>
               </article>
@@ -598,7 +867,7 @@ export function TransportView({
         </div>
       )}
 
-      {/* Modal Interativo de Checklist de Entrega ou Retirada */}
+      {/* Modal Interativo de Checklist Online com Assinatura Obrigatória */}
       {activeChecklist && modalRental && (
         <div
           role="dialog"
@@ -606,59 +875,78 @@ export function TransportView({
           aria-labelledby="transport-checklist-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]"
         >
-          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold uppercase ${
-                      activeChecklist.mode === 'delivery'
-                        ? 'bg-blue-50 text-[#2563eb]'
-                        : 'bg-amber-50 text-amber-800'
-                    }`}
-                  >
-                    {activeChecklist.mode === 'delivery' ? (
-                      <Truck className="h-3 w-3" />
-                    ) : (
-                      <PackageCheck className="h-3 w-3" />
-                    )}
-                    <span>
-                      {activeChecklist.mode === 'delivery'
-                        ? 'Entrega e Montagem'
-                        : 'Retirada e Devolução'}
+          <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="border-b border-slate-200 px-6 py-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs text-slate-400">
+                      #{modalRental.id.slice(0, 8)}
                     </span>
-                  </span>
-                  <span className="font-mono text-xs text-slate-400">
-                    #{modalRental.id.slice(0, 8)}
-                  </span>
+                    <span className="text-xs font-semibold text-[#2563eb]">
+                      {MODE_META[activeChecklist.mode].label}
+                    </span>
+                  </div>
+                  <h2
+                    id="transport-checklist-title"
+                    className="mt-1 font-display text-lg font-bold text-slate-900"
+                  >
+                    {modalCustomer?.full_name ?? 'Cliente'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {modalRental.event_address ||
+                      modalCustomer?.event_address ||
+                      modalCustomer?.address ||
+                      'Endereço a confirmar'}{' '}
+                    · Saldo:{' '}
+                    <strong className="font-mono text-slate-700 tabular-nums">
+                      {modalRental.payment_status === 'paid'
+                        ? 'Quitado'
+                        : formatBRL(modalRental.total_price)}
+                    </strong>
+                  </p>
                 </div>
-                <h2
-                  id="transport-checklist-title"
-                  className="mt-1 font-display text-lg font-bold text-slate-900"
+                <button
+                  type="button"
+                  onClick={() => setActiveChecklist(null)}
+                  aria-label="Fechar checklist"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                 >
-                  {modalCustomer?.full_name ?? 'Cliente'}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {modalRental.event_address ||
-                    modalCustomer?.event_address ||
-                    modalCustomer?.address ||
-                    'Endereço a confirmar'}{' '}
-                  · Saldo:{' '}
-                  <strong className="font-mono text-slate-700 tabular-nums">
-                    {modalRental.payment_status === 'paid'
-                      ? 'Quitado'
-                      : formatBRL(modalRental.total_price)}
-                  </strong>
-                </p>
+                  <X className="h-5 w-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveChecklist(null)}
-                aria-label="Fechar checklist"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
+
+              {/* Alternador entre Preparação / Entrega / Retirada */}
+              <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-100 p-1">
+                {(['preparation', 'delivery', 'pickup'] as const).map(
+                  (mode) => {
+                    const active = activeChecklist.mode === mode;
+                    const done = Boolean(
+                      deliveryMap.get(`${modalRental.id}:${mode}`),
+                    );
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() =>
+                          setActiveChecklist({
+                            rentalId: modalRental.id,
+                            mode,
+                          })
+                        }
+                        className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {MODE_META[mode].shortLabel}
+                        {done ? ' ✓' : ''}
+                      </button>
+                    );
+                  },
+                )}
+              </div>
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto p-6">
@@ -740,16 +1028,18 @@ export function TransportView({
                 </div>
               </div>
 
-              {/* Itens Gerais de Vistoria */}
+              {/* Itens do Template Configurado */}
               <div className="space-y-2.5">
                 <h3 className="font-display text-xs font-bold uppercase tracking-wide text-slate-600">
-                  {activeChecklist.mode === 'delivery'
-                    ? 'Checklist Técnico de Montagem'
-                    : 'Checklist Técnico de Devolução'}
+                  {activeChecklist.mode === 'preparation'
+                    ? 'Checklist de Preparação da Unidade'
+                    : activeChecklist.mode === 'delivery'
+                      ? 'Checklist Técnico de Montagem'
+                      : 'Checklist Técnico de Devolução'}
                 </h3>
 
                 <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
-                  {modalSafetyItems.map((item) => {
+                  {modalTemplateItems.map((item) => {
                     const isChecked = checkedIds.includes(item.id);
                     return (
                       <button
@@ -790,11 +1080,207 @@ export function TransportView({
                   id="transport-notes"
                   rows={2}
                   value={notes}
-                  onChange={(e) => handleNotesChange(e.target.value)}
+                  onChange={(e) => setNotes(e.target.value)}
                   placeholder="Ex: Voltagem confirmada 220V, entregue ao responsável no local..."
                   className="mt-1.5 w-full rounded-lg border border-slate-200 p-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563eb] focus:outline-none"
                 />
               </div>
+
+              {/* Foto de Vistoria / Entrega (Entrega e Retirada) */}
+              {(activeChecklist.mode === 'delivery' ||
+                activeChecklist.mode === 'pickup') && (
+                <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Camera className="h-4 w-4 text-[#2563eb]" />
+                      <span className="text-xs font-bold text-slate-900">
+                        Foto de Vistoria / Montagem (opcional)
+                      </span>
+                    </div>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                      <Camera className="h-3.5 w-3.5" />
+                      <span>
+                        {proofPhotoPreview ? 'Trocar Foto' : 'Anexar Foto'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={handlePhotoFileChange}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {proofPhotoPreview && (
+                    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
+                      <img
+                        src={proofPhotoPreview}
+                        alt="Foto de vistoria"
+                        referrerPolicy="no-referrer"
+                        className="max-h-48 w-full rounded object-cover"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Assinatura Obrigatória do Responsável / Operador */}
+              <div className="rounded-xl border border-[#2563eb]/30 bg-[#2563eb]/5 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <UserCheck className="h-4 w-4 text-[#2563eb]" />
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Assinatura Obrigatória do Responsável *
+                    </h3>
+                  </div>
+                  {teamUser && (
+                    <span className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2563eb] border border-[#2563eb]/20">
+                      Logado: {teamUser.full_name}
+                    </span>
+                  )}
+                </div>
+
+                {!teamUser && (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {profiles.length > 0 && (
+                      <div>
+                        <label
+                          htmlFor="operator-profile-select"
+                          className="block text-[11px] font-semibold text-slate-600"
+                        >
+                          Selecionar Operador da Equipe
+                        </label>
+                        <select
+                          id="operator-profile-select"
+                          value={selectedProfileId}
+                          onChange={(e) => handleSelectProfile(e.target.value)}
+                          className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                        >
+                          <option value="">Selecionar ou digitar ao lado</option>
+                          {profiles.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.full_name} ({p.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className={profiles.length === 0 ? 'sm:col-span-2' : ''}>
+                      <label
+                        htmlFor="operator-name-input"
+                        className="block text-[11px] font-semibold text-slate-600"
+                      >
+                        Nome do Responsável pela Conferência *
+                      </label>
+                      <input
+                        id="operator-name-input"
+                        type="text"
+                        value={operatorNameInput}
+                        onChange={(e) => setOperatorNameInput(e.target.value)}
+                        placeholder="Nome completo do responsável"
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {existingDeliveryRecord?.operator_signature_url &&
+                !resignOperator ? (
+                  <div className="rounded-lg border border-emerald-200 bg-white p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-emerald-800">
+                        Assinado por {existingDeliveryRecord.operator_name} em{' '}
+                        {formatSignedTimestamp(existingDeliveryRecord.signed_at)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResignOperator(true);
+                          setOperatorSigDataUrl(null);
+                        }}
+                        className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Assinar Novamente
+                      </button>
+                    </div>
+                    <img
+                      src={existingDeliveryRecord.operator_signature_url}
+                      alt={`Assinatura de ${existingDeliveryRecord.operator_name}`}
+                      referrerPolicy="no-referrer"
+                      className="mt-2 h-20 rounded border border-slate-100 bg-slate-50 object-contain px-2"
+                    />
+                  </div>
+                ) : (
+                  <SignatureCanvas
+                    label="Assinatura digital do responsável (obrigatória)"
+                    heightClass="h-32"
+                    onChange={setOperatorSigDataUrl}
+                    disabled={isSavingChecklist}
+                  />
+                )}
+              </div>
+
+              {/* Assinatura Opcional do Cliente no Local (Entrega e Retirada) */}
+              {(activeChecklist.mode === 'delivery' ||
+                activeChecklist.mode === 'pickup') && (
+                <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={collectClientSig}
+                      onChange={(e) => {
+                        setCollectClientSig(e.target.checked);
+                        if (
+                          e.target.checked &&
+                          !existingDeliveryRecord?.client_signature_url
+                        ) {
+                          setResignClient(true);
+                        }
+                      }}
+                      className="h-4 w-4 rounded border-slate-300 text-[#2563eb]"
+                    />
+                    <FileSignature className="h-4 w-4 text-slate-500" />
+                    <span>Coletar assinatura do cliente no local (opcional)</span>
+                  </label>
+
+                  {collectClientSig &&
+                    (existingDeliveryRecord?.client_signature_url &&
+                    !resignClient ? (
+                      <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-600">
+                            Assinatura do cliente registrada
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResignClient(true);
+                              setClientSigDataUrl(null);
+                            }}
+                            className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Refazer
+                          </button>
+                        </div>
+                        <img
+                          src={existingDeliveryRecord.client_signature_url}
+                          alt="Assinatura do cliente no local"
+                          referrerPolicy="no-referrer"
+                          className="mt-2 h-16 rounded border border-slate-200 bg-white object-contain px-2"
+                        />
+                      </div>
+                    ) : (
+                      <SignatureCanvas
+                        label="Assinatura do cliente / responsável no evento"
+                        heightClass="h-28"
+                        onChange={setClientSigDataUrl}
+                        disabled={isSavingChecklist}
+                      />
+                    ))}
+                </div>
+              )}
 
               {saveFeedback && (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
@@ -819,10 +1305,7 @@ export function TransportView({
                   type="button"
                   onClick={() =>
                     downloadRentalDocumentPdf({
-                      docType:
-                        activeChecklist.mode === 'delivery'
-                          ? 'delivery_receipt'
-                          : 'pickup_receipt',
+                      docType: MODE_META[activeChecklist.mode].pdfType,
                       rental: modalRental,
                       customer: modalCustomer,
                       toys: modalToys,
@@ -832,7 +1315,7 @@ export function TransportView({
                   className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>Baixar Comprovante PDF</span>
+                  <span>Baixar PDF</span>
                 </button>
               )}
 
@@ -841,25 +1324,34 @@ export function TransportView({
                   type="button"
                   disabled={isSavingChecklist}
                   onClick={() => void handleSaveAndCompleteStep(false)}
-                  className="h-10 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className={`h-10 rounded-lg border px-3.5 text-xs font-semibold disabled:opacity-50 ${
+                    activeChecklist.mode === 'preparation'
+                      ? 'border-[#2563eb] bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  Salvar Conferência
+                  {isSavingChecklist
+                    ? 'Salvando...'
+                    : 'Salvar Checklist Assinado'}
                 </button>
-                <button
-                  type="button"
-                  disabled={isSavingChecklist}
-                  onClick={() => void handleSaveAndCompleteStep(true)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>
-                    {isSavingChecklist
-                      ? 'Salvando...'
-                      : activeChecklist.mode === 'delivery'
-                        ? 'Concluir Entrega'
-                        : 'Concluir Retirada'}
-                  </span>
-                </button>
+
+                {activeChecklist.mode !== 'preparation' && (
+                  <button
+                    type="button"
+                    disabled={isSavingChecklist || !hasValidOperatorSig}
+                    onClick={() => void handleSaveAndCompleteStep(true)}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>
+                      {isSavingChecklist
+                        ? 'Salvando...'
+                        : activeChecklist.mode === 'delivery'
+                          ? 'Concluir Entrega'
+                          : 'Concluir Retirada'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -883,7 +1375,7 @@ export function TransportView({
             </div>
             <div>
               <span className="font-display block text-base font-bold text-slate-900">
-                {settings.company_name || 'LocaBrink'} · Transporte
+                {settings.unit_name || settings.company_name || 'LocaBrink'} · Transporte
               </span>
               {teamUser && (
                 <span className="block text-[11px] text-slate-500">

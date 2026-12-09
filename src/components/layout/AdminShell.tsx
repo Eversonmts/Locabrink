@@ -7,6 +7,11 @@ interface AdminShellProps {
   activeSection: AdminSection;
   onSelectSection: (section: AdminSection) => void;
   companyName: string;
+  unitName?: string | null;
+  ceoName?: string | null;
+  ceoRole?: string | null;
+  ceoPhotoUrl?: string | null;
+  logoUrl?: string | null;
   adminName?: string | null;
   adminEmail?: string | null;
   onSignOut?: () => void;
@@ -25,6 +30,11 @@ export function AdminShell({
   activeSection,
   onSelectSection,
   companyName,
+  unitName,
+  ceoName,
+  ceoRole,
+  ceoPhotoUrl,
+  logoUrl,
   adminName,
   adminEmail,
   onSignOut,
@@ -58,6 +68,11 @@ export function AdminShell({
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
         companyName={companyName}
+        unitName={unitName}
+        ceoName={ceoName}
+        ceoRole={ceoRole}
+        ceoPhotoUrl={ceoPhotoUrl}
+        logoUrl={logoUrl}
         adminName={adminName}
         adminEmail={adminEmail}
         onSignOut={onSignOut}
@@ -66,6 +81,10 @@ export function AdminShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <TopHeader
           activeSection={activeSection}
+          unitName={unitName || companyName}
+          ceoName={ceoName}
+          ceoRole={ceoRole}
+          ceoPhotoUrl={ceoPhotoUrl}
           onOpenMobileMenu={() => setMobileOpen(true)}
           primaryActionLabel={primaryActionLabel}
           onPrimaryAction={onPrimaryAction}

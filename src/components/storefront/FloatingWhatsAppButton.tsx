@@ -12,7 +12,7 @@ export function FloatingWhatsAppButton({
   companyName,
   customMessage,
 }: FloatingWhatsAppButtonProps) {
-  const baseHref = buildWhatsAppHref(whatsappNumber || '5511999990000');
+  const baseHref = buildWhatsAppHref(whatsappNumber ?? '');
   if (!baseHref) return null;
 
   const greeting =

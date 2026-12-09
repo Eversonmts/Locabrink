@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { INITIAL_CUSTOMERS } from '../data/stage1Data';
 import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { Customer, CustomerFormValues } from '../types/database';
 
@@ -36,14 +35,17 @@ export interface UseCustomersReturn {
 }
 
 export function useCustomers(): UseCustomersReturn {
-  const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
-  const [isLoading, setIsLoading] = useState(false);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refreshCustomers = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      setIsLoading(false);
+      return;
+    }
 
     setIsLoading(true);
     setError(null);

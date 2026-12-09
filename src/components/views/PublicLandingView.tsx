@@ -17,11 +17,6 @@ import {
   X,
 } from 'lucide-react';
 import heroPartyImg from '../../assets/images/hero_locabrink_festa_1796783006560.jpg';
-import toyCamaImg from '../../assets/images/toy_cama_elastica_1796663684967.jpg';
-import toyCasteloImg from '../../assets/images/toy_castelo_pula_1796663267897.jpg';
-import toyFutebolImg from '../../assets/images/toy_futebol_sabao_1796663270079.jpg';
-import toyPiscinaImg from '../../assets/images/toy_piscina_bolinhas_1796663684671.jpg';
-import toyToboganImg from '../../assets/images/toy_toboggan_agua_1796663269230.jpg';
 import {
   buildWhatsAppHref,
   formatBRL,
@@ -46,50 +41,9 @@ interface PublicLandingViewProps {
   onOpenAdmin: () => void;
 }
 
-const BUNDLED_IMAGE_MAP: Record<string, string> = {
-  '/src/assets/images/toy_castelo_pula_1796663267897.jpg': toyCasteloImg,
-  '/src/assets/images/toy_toboggan_agua_1796663269230.jpg': toyToboganImg,
-  '/src/assets/images/toy_futebol_sabao_1796663270079.jpg': toyFutebolImg,
-  '/src/assets/images/toy_piscina_bolinhas_1796663684671.jpg': toyPiscinaImg,
-  '/src/assets/images/toy_cama_elastica_1796663684967.jpg': toyCamaImg,
-};
-
-function resolveLandingToyPhoto(toy: Toy): string {
+function resolveLandingToyPhoto(toy: Toy): string | undefined {
   const firstPhoto = toy.photos?.[0]?.trim();
-  if (firstPhoto) {
-    if (firstPhoto in BUNDLED_IMAGE_MAP) {
-      return BUNDLED_IMAGE_MAP[firstPhoto];
-    }
-    return firstPhoto;
-  }
-
-  const normalized = `${toy.name} ${toy.category}`.toLowerCase();
-  if (normalized.includes('tobog') || normalized.includes('escorreg')) {
-    return toyToboganImg;
-  }
-  if (normalized.includes('futebol') || normalized.includes('sab')) {
-    return toyFutebolImg;
-  }
-  if (normalized.includes('piscina') || normalized.includes('bolinha')) {
-    return toyPiscinaImg;
-  }
-  if (normalized.includes('cama')) {
-    return toyCamaImg;
-  }
-  return toyCasteloImg;
-}
-
-function inferToySpecs(toy: Toy): string {
-  if (toy.dimensions && toy.dimensions.trim()) {
-    return toy.dimensions.trim();
-  }
-  const normalized = `${toy.name} ${toy.category}`.toLowerCase();
-  if (normalized.includes('futebol')) return '10m x 5m · Todas as idades';
-  if (normalized.includes('tobog')) return '5,5m x 3,2m · 3 a 12 anos';
-  if (normalized.includes('cama')) return '3,66m · Até 120 kg';
-  if (normalized.includes('piscina')) return '2,2m x 2,2m · 1 a 6 anos';
-  if (normalized.includes('cotonete')) return '5m x 5m · A partir de 6 anos';
-  return '4m x 3m · 2 a 10 anos';
+  return firstPhoto || undefined;
 }
 
 const SERVICE_CITIES = [
@@ -177,24 +131,21 @@ const HOW_IT_WORKS_STEPS = [
   },
 ] as const;
 
-const TESTIMONIALS = [
+const OPERATIONAL_GUARANTEES = [
   {
-    quote:
-      'Contratamos o Castelo Pula-Pula e a Cama Elástica para o aniversário de 5 anos do meu filho no Weissópolis. Entregaram 1 hora antes, lona impecável e super limpa.',
-    author: 'Fernanda Oliveira',
-    context: 'Mãe do Gabriel · Weissópolis, Pinhais',
+    title: 'Contrato digital transparente',
+    description:
+      'Confira os itens da reserva, assine diretamente pelo celular e acompanhe a aprovação pelo Portal do Cliente.',
   },
   {
-    quote:
-      'A facilidade de escolher a data no catálogo online e assinar o contrato pelo WhatsApp fez toda diferença. O Tobogã foi o sucesso da tarde inteira no salão do condomínio.',
-    author: 'Marcelo Henrique Costa',
-    context: 'Evento familiar · Cajuru, Curitiba',
+    title: 'Checklist de preparação e montagem',
+    description:
+      'Nossa equipe valida todos os componentes do kit no galpão, na entrega e na retirada com registro fotográfico.',
   },
   {
-    quote:
-      'Alugamos a Arena Futebol de Sabão para a confraternização escolar. Equipe pontual na montagem e na retirada, com atenção total à segurança das crianças.',
-    author: 'Patricia Almeida',
-    context: 'Coordenação de eventos · São José dos Pinhais',
+    title: 'Desconto progressivo para vários dias',
+    description:
+      'Adicione datas sequenciais no catálogo online e aproveite 25% OFF no 2º dia e 50% OFF a partir do 3º dia.',
   },
 ] as const;
 
@@ -243,18 +194,14 @@ export function PublicLandingView({
     [settings.primary_color],
   );
 
-  const instagramMeta = useMemo(() => {
-    const parsed = parseInstagramLink(settings.instagram_url);
-    if (parsed) return parsed;
-    return {
-      handle: '@loca.brink',
-      url: 'https://www.instagram.com/loca.brink/',
-    };
-  }, [settings.instagram_url]);
+  const instagramMeta = useMemo(
+    () => parseInstagramLink(settings.instagram_url),
+    [settings.instagram_url],
+  );
 
   const whatsappHref = useMemo(() => {
-    const base = buildWhatsAppHref(settings.whatsapp_number || '5541996284825');
-    if (!base) return 'https://wa.me/5541996284825';
+    const base = buildWhatsAppHref(settings.whatsapp_number ?? '');
+    if (!base) return null;
     const text = `Olá ${settings.company_name || 'LocaBrink'}! Gostaria de solicitar um orçamento para festa em Pinhais/Curitiba.`;
     return `${base}?text=${encodeURIComponent(text)}`;
   }, [settings.whatsapp_number, settings.company_name]);
@@ -270,22 +217,25 @@ export function PublicLandingView({
   }, [toys]);
 
   const heroShowcaseItems = useMemo(() => {
-    const defaults = [
-      { label: 'Tobogã Inflável', src: toyToboganImg, slug: '' },
-      { label: 'Castelo Pula-Pula', src: toyCasteloImg, slug: '' },
-      { label: 'Cama Elástica', src: toyCamaImg, slug: '' },
-    ];
-    if (featuredToys.length === 0) return defaults;
-    return [0, 1, 2].map((idx) => {
-      const toy = featuredToys[idx];
-      if (!toy) return defaults[idx];
-      return {
-        label: toy.name,
-        src: resolveLandingToyPhoto(toy),
-        slug: slugifyToyName(toy.name),
-      };
-    });
+    if (featuredToys.length === 0) return [];
+    return featuredToys.slice(0, 3).map((toy) => ({
+      label: toy.name,
+      category: toy.category,
+      src: resolveLandingToyPhoto(toy),
+      slug: slugifyToyName(toy.name),
+    }));
   }, [featuredToys]);
+
+  const paymentSummaryText = useMemo(() => {
+    const pixOn = settings.active_payment_methods?.pix_manual ?? true;
+    const ipOn =
+      settings.active_payment_methods?.infinitepay_checkout ??
+      settings.enable_infinitepay;
+    if (pixOn && ipOn) return 'Pix ou Cartão via InfinitePay';
+    if (pixOn) return 'Pagamento via Pix';
+    if (ipOn) return 'Cartão via InfinitePay';
+    return 'Pagamento combinado na reserva';
+  }, [settings.active_payment_methods, settings.enable_infinitepay]);
 
   return (
     <div
@@ -475,15 +425,17 @@ export function PublicLandingView({
                     <ArrowRight className="h-4 w-4 shrink-0" />
                   </button>
 
-                  <a
-                    href={whatsappHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-bold text-slate-800 transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 whitespace-nowrap shrink-0 sm:text-base"
-                  >
-                    <MessageCircle className="h-4 w-4 shrink-0 text-[#25D366]" />
-                    <span>Falar no WhatsApp</span>
-                  </a>
+                  {whatsappHref && (
+                    <a
+                      href={whatsappHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-bold text-slate-800 transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 whitespace-nowrap shrink-0 sm:text-base"
+                    >
+                      <MessageCircle className="h-4 w-4 shrink-0 text-[#25D366]" />
+                      <span>Falar no WhatsApp</span>
+                    </a>
+                  )}
                 </div>
 
                 <div className="mt-7 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-slate-200/90 pt-5 text-xs font-medium text-slate-600 sm:text-sm">
@@ -495,11 +447,11 @@ export function PublicLandingView({
                   <span aria-hidden="true" className="text-slate-300">
                     ·
                   </span>
-                  <span>Pix ou Cartão via InfinitePay</span>
+                  <span>{paymentSummaryText}</span>
                 </div>
               </div>
 
-              {/* Vitrine Visual do Hero com foto principal e miniaturas reais */}
+              {/* Vitrine Visual do Hero */}
               <div className="lg:col-span-6">
                 <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   <div className="relative aspect-[16/10] w-full flex-1 overflow-hidden bg-slate-100">
@@ -519,36 +471,32 @@ export function PublicLandingView({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 border-t border-slate-200 bg-slate-50 p-2.5">
-                    {heroShowcaseItems.map((item, idx) => (
-                      <button
-                        key={`${item.label}-${idx}`}
-                        type="button"
-                        onClick={() => {
-                          if (item.slug) {
-                            onOpenToySlug(item.slug);
-                          } else {
-                            onOpenCatalog();
-                          }
-                        }}
-                        className="group relative overflow-hidden rounded-xl border border-slate-200 bg-white text-left transition-all duration-200 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
-                      >
-                        <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
-                          <img
-                            src={item.src}
-                            alt={item.label}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          />
-                        </div>
-                        <div className="px-2 py-1.5">
-                          <p className="truncate text-[11px] font-semibold text-slate-800 sm:text-xs">
-                            {item.label}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
+                  {heroShowcaseItems.length > 0 && (
+                    <div className="grid grid-cols-3 gap-2 border-t border-slate-200 bg-slate-50 p-2.5">
+                      {heroShowcaseItems.map((item, idx) => (
+                        <button
+                          key={`${item.label}-${idx}`}
+                          type="button"
+                          onClick={() => onOpenToySlug(item.slug)}
+                          className="group relative overflow-hidden rounded-xl border border-slate-200 bg-white text-left transition-all duration-200 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
+                        >
+                          <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                            <ToyMedia
+                              src={item.src}
+                              alt={item.label}
+                              category={item.category}
+                              className="h-full w-full transition-transform duration-300 group-hover:scale-105"
+                            />
+                          </div>
+                          <div className="px-2 py-1.5">
+                            <p className="truncate text-[11px] font-semibold text-slate-800 sm:text-xs">
+                              {item.label}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -606,18 +554,17 @@ export function PublicLandingView({
           ) : featuredToys.length === 0 ? (
             <div className="mt-8 rounded-2xl border border-slate-200 bg-white p-8 text-center">
               <p className="font-display text-lg font-bold text-slate-900">
-                Catálogo disponível para consulta online
+                Nenhum brinquedo cadastrado no momento
               </p>
               <p className="mt-1 text-sm text-slate-600">
-                Acesse o catálogo completo para verificar disponibilidade de datas
-                ou fale com nossa equipe no WhatsApp.
+                Assim que novos brinquedos forem cadastrados no sistema, eles aparecerão aqui automaticamente.
               </p>
             </div>
           ) : (
             <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {featuredToys.map((toy) => {
                 const photoUrl = resolveLandingToyPhoto(toy);
-                const specs = inferToySpecs(toy);
+                const dimensions = toy.dimensions?.trim();
                 return (
                   <article
                     key={toy.id}
@@ -639,7 +586,8 @@ export function PublicLandingView({
                     <div className="flex flex-1 flex-col p-5">
                       <p className="text-xs font-medium text-slate-500">
                         {toy.category}
-                        {toy.subcategory ? ` · ${toy.subcategory}` : ''} · {specs}
+                        {toy.subcategory ? ` · ${toy.subcategory}` : ''}
+                        {dimensions ? ` · ${dimensions}` : ''}
                       </p>
 
                       <h3 className="font-display mt-1.5 text-lg font-bold tracking-tight text-slate-900">
@@ -652,7 +600,7 @@ export function PublicLandingView({
                         </button>
                       </h3>
 
-                      {toy.description && (
+                      {toy.description?.trim() && (
                         <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-slate-600">
                           {toy.description}
                         </p>
@@ -855,38 +803,31 @@ export function PublicLandingView({
 
               <div className="lg:col-span-7">
                 <p className="text-xs font-bold tracking-wide text-orange-600 sm:text-sm">
-                  Quem já alugou com a gente
+                  Compromisso com seu evento
                 </p>
                 <h2
                   className="font-display mt-1 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl"
                   style={{ textWrap: 'balance' }}
                 >
-                  Festas tranquilas e famílias satisfeitas
+                  Organização do primeiro clique até a retirada
                 </h2>
                 <p className="mt-2 text-sm text-slate-600">
-                  Relatos reais de pais, síndicos e organizadores que contrataram
-                  brinquedos da LocaBrink em Pinhais, Curitiba e região.
+                  Cada locação segue um fluxo padronizado com contrato digital, conferência do kit e acompanhamento da equipe em Pinhais, Curitiba e região.
                 </p>
 
                 <div className="mt-6 space-y-4">
-                  {TESTIMONIALS.map((item) => (
-                    <blockquote
-                      key={item.author}
+                  {OPERATIONAL_GUARANTEES.map((item) => (
+                    <div
+                      key={item.title}
                       className="rounded-2xl border border-slate-200 bg-[#f8fafc] p-5 sm:p-6"
                     >
-                      <p className="text-sm leading-relaxed text-slate-700 sm:text-base">
-                        &ldquo;{item.quote}&rdquo;
+                      <h3 className="font-display text-base font-bold text-slate-900">
+                        {item.title}
+                      </h3>
+                      <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                        {item.description}
                       </p>
-                      <footer className="mt-3 text-xs text-slate-500">
-                        <strong className="font-semibold text-slate-900">
-                          {item.author}
-                        </strong>
-                        <span className="mx-1.5" aria-hidden="true">
-                          ·
-                        </span>
-                        <span>{item.context}</span>
-                      </footer>
-                    </blockquote>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -967,21 +908,22 @@ export function PublicLandingView({
                 <span>Ver Catálogo e Reservar</span>
                 <ArrowRight className="h-4 w-4 shrink-0" />
               </button>
-              <a
-                href={whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-slate-700 whitespace-nowrap"
-              >
-                <MessageCircle className="h-4 w-4 shrink-0 text-[#25D366]" />
-                <span>Chamar no WhatsApp</span>
-              </a>
+              {whatsappHref && (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-slate-700 whitespace-nowrap"
+                >
+                  <MessageCircle className="h-4 w-4 shrink-0 text-[#25D366]" />
+                  <span>Chamar no WhatsApp</span>
+                </a>
+              )}
             </div>
           </div>
         </section>
       </main>
 
-      {/* Rodapé Público com Instagram @loca.brink, link para /catalogo e Acesso Restrito (/admin) */}
       <footer className="border-t border-slate-200 bg-white pb-20 pt-10 sm:pb-10">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-8 border-b border-slate-100 pb-8 md:flex-row md:items-center">
@@ -994,7 +936,7 @@ export function PublicLandingView({
               />
               <div>
                 <p className="font-display text-base font-bold text-slate-900">
-                  {settings.company_name || 'LocaBrink Festas & Eventos'}
+                  {settings.company_name || 'LocaBrink'}
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Locação de brinquedos infláveis em Pinhais, Curitiba e Região
@@ -1023,31 +965,35 @@ export function PublicLandingView({
                 Meus Contratos
               </button>
 
-              <a
-                href={instagramMeta.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-slate-900 hover:underline whitespace-nowrap"
-              >
-                <Instagram className="h-4 w-4 text-pink-600" />
-                <span>{instagramMeta.handle}</span>
-              </a>
+              {instagramMeta && (
+                <a
+                  href={instagramMeta.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-slate-900 hover:underline whitespace-nowrap"
+                >
+                  <Instagram className="h-4 w-4 text-pink-600" />
+                  <span>{instagramMeta.handle}</span>
+                </a>
+              )}
 
-              <a
-                href={whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:underline whitespace-nowrap"
-              >
-                <MessageCircle className="h-4 w-4 text-[#25D366]" />
-                <span>WhatsApp</span>
-              </a>
+              {whatsappHref && (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:underline whitespace-nowrap"
+                >
+                  <MessageCircle className="h-4 w-4 text-[#25D366]" />
+                  <span>WhatsApp</span>
+                </a>
+              )}
             </div>
           </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <p>
-              © {new Date().getFullYear()} LocaBrink · Todos os direitos
+              © {new Date().getFullYear()} {settings.company_name || 'LocaBrink'} · Todos os direitos
               reservados.
             </p>
             <a
@@ -1065,7 +1011,7 @@ export function PublicLandingView({
       </footer>
 
       <FloatingWhatsAppButton
-        whatsappNumber={settings.whatsapp_number || '5541996284825'}
+        whatsappNumber={settings.whatsapp_number}
         companyName={settings.company_name || 'LocaBrink'}
         customMessage="Olá equipe LocaBrink! Vi a página inicial e gostaria de tirar uma dúvida sobre locação de brinquedos."
       />

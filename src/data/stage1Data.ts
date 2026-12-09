@@ -1,368 +1,86 @@
-import type {
-  AdminNotification,
-  Customer,
-  Rental,
-  Settings,
-  Toy,
-} from '../types/database';
+import type { Settings } from '../types/database';
 
-export const OPERATOR_PROFILE = {
-  name: 'Rafael Mendes',
-  role: 'Gestor Operacional',
-  avatarUrl: '/src/assets/images/avatar_admin_locabrink_1796663269268.jpg',
-};
+export const DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE LOCAÇÃO DE BRINQUEDOS
 
-export const INITIAL_TOYS: Toy[] = [
-  {
-    id: 'a1000000-0000-4000-8000-000000000001',
-    name: 'Castelo Pula-Pula Imperial',
-    description:
-      'Inflável clássico com rede de proteção 360°, escorregador frontal e motor 110V/220V incluso. Capacidade para até 6 crianças.',
-    category: 'Pula-Pula',
-    price_weekday: 320,
-    price_weekend: 450,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [
-      '/src/assets/images/toy_castelo_pula_1796663267897.jpg',
-      '/src/assets/images/toy_toboggan_agua_1796663269230.jpg',
-    ],
-    created_at: '2026-11-12T10:00:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000002',
-    name: 'Tobogã Tropical Splash',
-    description:
-      'Tobogã gigante de 5,5m com piscina acoplada para uso seco ou com água. Ideal para festas ao ar livre e chácaras.',
-    category: 'Infláveis',
-    price_weekday: 520,
-    price_weekend: 690,
-    status: 'rented',
-    default_duration_hours: 4,
-    photos: [
-      '/src/assets/images/toy_toboggan_agua_1796663269230.jpg',
-      '/src/assets/images/toy_castelo_pula_1796663267897.jpg',
-    ],
-    created_at: '2026-11-14T14:20:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000003',
-    name: 'Arena Futebol de Sabão 10x5m',
-    description:
-      'Quadra inflável oficial com traves reforçadas e lona antiderrapante nas bordas. Acompanha kit de sabão neutro.',
-    category: 'Infláveis',
-    price_weekday: 650,
-    price_weekend: 850,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: ['/src/assets/images/toy_futebol_sabao_1796663270079.jpg'],
-    created_at: '2026-11-18T09:15:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000004',
-    name: 'Piscina de Bolinhas Octogonal Luxo',
-    description:
-      'Estrutura acolchoada de espuma de alta densidade com 2.500 bolinhas higienizadas. Indicado para área baby e até 6 anos.',
-    category: 'Piscina de Bolinhas',
-    price_weekday: 210,
-    price_weekend: 290,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: ['/src/assets/images/toy_piscina_bolinhas_1796663684671.jpg'],
-    created_at: '2026-11-20T16:40:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000005',
-    name: 'Cama Elástica 3,66m Profissional',
-    description:
-      'Estrutura galvanizada reforçada com 72 molas, protetor de molas colorido e rede de segurança lateral.',
-    category: 'Cama Elástica',
-    price_weekday: 240,
-    price_weekend: 330,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: ['/src/assets/images/toy_cama_elastica_1796663684967.jpg'],
-    created_at: '2026-11-21T11:30:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000006',
-    name: 'Circuito Radical Multijogos',
-    description:
-      'Percurso de obstáculos com túnel, escalada e mini escorregador interno para eventos escolares e corporativos.',
-    category: 'Infláveis',
-    price_weekday: 480,
-    price_weekend: 620,
-    status: 'maintenance',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-22T16:40:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000007',
-    name: 'Pula-Pula Jacaré com Escorrega',
-    description:
-      'Pula-pula temático infantil 4x3m com boca inflável divertida e rampa de saída segura.',
-    category: 'Pula-Pula',
-    price_weekday: 290,
-    price_weekend: 390,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-23T09:00:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000008',
-    name: 'Piscina de Bolinhas Casinha 2x2m',
-    description:
-      'Modelo clássico de lona tensionada com telhado colorido e 1.800 bolinhas atóxicas.',
-    category: 'Piscina de Bolinhas',
-    price_weekday: 180,
-    price_weekend: 250,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-24T10:15:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000009',
-    name: 'Cama Elástica 2,44m Compacta',
-    description:
-      'Perfeita para salões de prédio e garagens cobertas. Suporta até 90kg com escada de acesso inclusa.',
-    category: 'Cama Elástica',
-    price_weekday: 190,
-    price_weekend: 260,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-25T13:30:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000010',
-    name: 'Guerra de Cotonetes Arena Dupla',
-    description:
-      'Arena inflável com dois pedestais e bastões acolchoados para competições de equilíbrio.',
-    category: 'Infláveis',
-    price_weekday: 360,
-    price_weekend: 480,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-26T15:00:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000011',
-    name: 'Tobogã Médio Arco-Íris',
-    description:
-      'Tobogã seco de 3,8m de altura com cores vibrantes e degraus antiderrapantes para crianças de 3 a 10 anos.',
-    category: 'Infláveis',
-    price_weekday: 380,
-    price_weekend: 490,
-    status: 'rented',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-27T11:20:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000012',
-    name: 'Pula-Pula Baby Safari',
-    description:
-      'Espaço seguro com obstáculos suaves internos, piso extra macio e cobertura solar removível.',
-    category: 'Pula-Pula',
-    price_weekday: 260,
-    price_weekend: 350,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-28T09:45:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000013',
-    name: 'Cama Elástica 4,27m Gigante',
-    description:
-      'Nosso maior trampolim com 88 molas reforçadas e capacidade simultânea para até 140kg.',
-    category: 'Cama Elástica',
-    price_weekday: 280,
-    price_weekend: 380,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-29T14:10:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000014',
-    name: 'Piscina de Bolinhas Inflável Ursinho',
-    description:
-      'Piscina inflável temática com entrada em arco e 2.000 bolinhas coloridas de fácil higienização.',
-    category: 'Piscina de Bolinhas',
-    price_weekday: 220,
-    price_weekend: 310,
-    status: 'maintenance',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-11-30T10:05:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000015',
-    name: 'Touro Mecânico Inflável (Base)',
-    description:
-      'Colchão inflável de 5m com controle de velocidade gradual e operador treinado opcional.',
-    category: 'Infláveis',
-    price_weekday: 790,
-    price_weekend: 980,
-    status: 'available',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-12-01T16:30:00.000Z',
-  },
-  {
-    id: 'a1000000-0000-4000-8000-000000000016',
-    name: 'Pula-Pula Pirata Antigo',
-    description:
-      'Modelo em processo de substituição de lona lateral; reservado apenas para eventos internos após revisão.',
-    category: 'Pula-Pula',
-    price_weekday: 250,
-    price_weekend: 340,
-    status: 'inactive',
-    default_duration_hours: 4,
-    photos: [],
-    created_at: '2026-12-02T08:50:00.000Z',
-  },
+LOCADORA: {{unidade_nome}}
+LOCATÁRIO(A): {{cliente_nome}} · CPF/CNPJ: {{cliente_cpf}}
+
+1. OBJETO DA LOCAÇÃO
+Equipamentos contratados: {{brinquedos}}
+Data(s) do evento: {{datas_evento}}
+Valor total acordado: {{valor_total}}
+
+2. OBRIGAÇÕES DE SEGURANÇA E USO
+O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos durante todo o período da locação, respeitando a capacidade máxima de peso, faixa etária recomendada, supervisão contínua de um adulto responsável e desligamento imediato do motor soprador em caso de chuva forte ou ventos acima de 35 km/h.
+
+3. RECEBIMENTO E DEVOLUÇÃO
+Os equipamentos serão entregues higienizados e montados pela equipe técnica da LOCADORA, devendo ser devolvidos nas mesmas condições de conservação ao término do evento.`;
+
+export const DEFAULT_PREP_CHECKLIST_TEMPLATE: string[] = [
+  'Lona e costuras inspecionadas e higienizadas',
+  'Motor soprador compatível (110V/220V) testado',
+  'Extensão elétrica e adaptadores conferidos',
+  'Lona de proteção / tapete de base separado',
+  'Estacas, pesos ou sacos de areia para fixação separados',
+  'Kit completo de acessórios do brinquedo conferido',
 ];
 
-export const INITIAL_CUSTOMERS: Customer[] = [
-  {
-    id: 'b2000000-0000-4000-8000-000000000001',
-    full_name: 'Camila Rodrigues Ferreira',
-    cpf_cnpj: '384.920.118-42',
-    phone: '(11) 98432-1190',
-    email: 'camila.ferreira@email.com',
-    address: 'Rua das Paineiras, 240 - Jardim Paulista, São Paulo/SP',
-    event_address: 'Salão Villa Kids - Av. Ibirapuera, 1420',
-    notes: 'Prefere montagem com 1h30 de antecedência. Condomínio exige placa do veículo.',
-    created_at: '2026-11-10T09:00:00.000Z',
-  },
-  {
-    id: 'b2000000-0000-4000-8000-000000000002',
-    full_name: 'Colégio Horizonte Infantil Ltda',
-    cpf_cnpj: '24.718.502/0001-68',
-    phone: '(11) 97210-4480',
-    email: 'eventos@colegiohorizonte.edu.br',
-    address: 'Av. Santo Amaro, 3100 - Brooklin, São Paulo/SP',
-    event_address: 'Quadra Coberta - Av. Santo Amaro, 3100',
-    notes: 'Emissão de nota fiscal após confirmação. Pagamento via PIX corporativo.',
-    created_at: '2026-11-15T13:45:00.000Z',
-  },
-  {
-    id: 'b2000000-0000-4000-8000-000000000003',
-    full_name: 'Thiago Almeida Costa',
-    cpf_cnpj: '412.509.873-19',
-    phone: '(11) 99123-7745',
-    email: 'thiago.costa@email.com',
-    address: 'Rua Tucuman, 88 - Pinheiros, São Paulo/SP',
-    event_address: 'Chácara Recanto Verde - Estrada do Embu, km 14',
-    notes: 'Evento ao ar livre; ponto de água disponível próximo ao gramado.',
-    created_at: '2026-11-24T17:10:00.000Z',
-  },
-  {
-    id: 'b2000000-0000-4000-8000-000000000004',
-    full_name: 'Juliana Martins Souza',
-    cpf_cnpj: '295.641.330-05',
-    phone: '(11) 96588-3021',
-    email: 'juliana.msouza@email.com',
-    address: 'Alameda dos Anapurus, 910 - Moema, São Paulo/SP',
-    event_address: 'Alameda dos Anapurus, 910 (Área Gourmet)',
-    notes: 'Aniversário de 6 anos, tema Safari.',
-    created_at: '2026-12-01T10:15:00.000Z',
-  },
+export const DEFAULT_DELIVERY_CHECKLIST_TEMPLATE: string[] = [
+  'Local nivelado, limpo e livre de objetos cortantes',
+  'Ponto de energia elétrica testado próximo à montagem',
+  'Lona de proteção instalada sob o brinquedo',
+  'Fixação segura com estacas ou sacos de peso concluída',
+  'Orientações de uso e segurança repassadas ao responsável',
 ];
 
-export const INITIAL_RENTALS: Rental[] = [
-  {
-    id: 'c3000000-0000-4000-8000-000000000001',
-    customer_id: 'b2000000-0000-4000-8000-000000000001',
-    toy_ids: [
-      'a1000000-0000-4000-8000-000000000001',
-      'a1000000-0000-4000-8000-000000000005',
-    ],
-    start_date: '2026-12-12T13:00:00.000Z',
-    end_date: '2026-12-12T19:00:00.000Z',
-    total_price: 780,
-    extra_hours: 0,
-    extra_hour_rate: 0,
-    discount_amount: 0,
-    status: 'confirmed',
-    payment_status: 'paid',
-    signature_url: 'signed://camila-rodrigues-20261212',
-    created_at: '2026-12-02T11:20:00.000Z',
-  },
-  {
-    id: 'c3000000-0000-4000-8000-000000000002',
-    customer_id: 'b2000000-0000-4000-8000-000000000002',
-    toy_ids: ['a1000000-0000-4000-8000-000000000003'],
-    start_date: '2026-12-11T09:00:00.000Z',
-    end_date: '2026-12-11T17:00:00.000Z',
-    total_price: 650,
-    extra_hours: 0,
-    extra_hour_rate: 0,
-    discount_amount: 0,
-    status: 'in_progress',
-    payment_status: 'partial',
-    signature_url: 'signed://colegio-horizonte-20261211',
-    created_at: '2026-12-03T15:05:00.000Z',
-  },
-  {
-    id: 'c3000000-0000-4000-8000-000000000003',
-    customer_id: 'b2000000-0000-4000-8000-000000000003',
-    toy_ids: ['a1000000-0000-4000-8000-000000000002'],
-    start_date: '2026-12-13T10:00:00.000Z',
-    end_date: '2026-12-13T18:00:00.000Z',
-    total_price: 690,
-    extra_hours: 0,
-    extra_hour_rate: 0,
-    discount_amount: 0,
-    status: 'pending',
-    payment_status: 'unpaid',
-    signature_url: null,
-    created_at: '2026-12-05T09:40:00.000Z',
-  },
-  {
-    id: 'c3000000-0000-4000-8000-000000000004',
-    customer_id: 'b2000000-0000-4000-8000-000000000004',
-    toy_ids: ['a1000000-0000-4000-8000-000000000001'],
-    start_date: '2026-12-06T14:00:00.000Z',
-    end_date: '2026-12-06T18:00:00.000Z',
-    total_price: 450,
-    extra_hours: 0,
-    extra_hour_rate: 0,
-    discount_amount: 0,
-    status: 'completed',
-    payment_status: 'paid',
-    signature_url: 'signed://juliana-martins-20261206',
-    created_at: '2026-11-29T16:12:00.000Z',
-  },
+export const DEFAULT_PICKUP_CHECKLIST_TEMPLATE: string[] = [
+  'Equipamento desinflado sem danos ou rasgos aparentes',
+  'Motor soprador, extensões e acessórios recolhidos',
+  'Lona de proteção e fixadores recolhidos',
+  'Local conferido sem pertences da equipe deixados',
 ];
 
-export const INITIAL_SETTINGS: Settings = {
+export const DEFAULT_EMPTY_SETTINGS: Settings = {
   id: 'd4000000-0000-4000-8000-000000000001',
-  company_name: 'LocaBrink Festas & Eventos',
-  domain: 'locabrink.com.br',
-  whatsapp_number: '5511999990000',
+  company_name: 'LocaBrink',
+  unit_name: 'Unidade Principal',
+  ceo_name: null,
+  ceo_role: null,
+  ceo_photo_url: null,
+  domain: null,
+  whatsapp_number: null,
   logo_url: null,
   responsible_signature_url: null,
+  signature_url: null,
   primary_color: '#2563eb',
-  instagram_url: '@locabrink',
+  instagram_url: null,
+  instagram_handle: null,
   default_contract_clause:
     'O LOCATÁRIO compromete-se a zelar pela integridade dos brinquedos infláveis durante todo o período da locação, respeitando a capacidade máxima de peso, idade recomendada, desligamento imediato em caso de chuva forte ou ventos acima de 35 km/h e supervisão contínua de um adulto responsável.',
+  pre_rental_contract_template: DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE,
+  prep_checklist_template: DEFAULT_PREP_CHECKLIST_TEMPLATE,
+  delivery_checklist_template: DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+  pickup_checklist_template: DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+  pix_key: null,
+  pix_beneficiary: null,
+  pix_copy_paste: null,
+  active_payment_methods: {
+    pix_manual: false,
+    infinitepay_checkout: false,
+  },
+  infinitepay_handle: null,
+  infinitepay_api_key: null,
+  enable_infinitepay: false,
   payment_gateways_config: {
     pix: {
-      enabled: true,
-      discount_percent: 5,
-      key_label: '41996284825',
+      enabled: false,
+      discount_percent: 0,
+      key_label: '',
     },
     credit_card: {
-      enabled: true,
+      enabled: false,
       max_installments: 6,
-      provider: 'Mercado Pago / Stripe',
+      provider: 'InfinitePay',
     },
     boleto: {
       enabled: false,
@@ -380,40 +98,3 @@ export const INITIAL_SETTINGS: Settings = {
     },
   },
 };
-
-export const INITIAL_NOTIFICATIONS: AdminNotification[] = [
-  {
-    id: 'e5000000-0000-4000-8000-000000000001',
-    type: 'pre_booking',
-    title: 'Nova Pré-Reserva Recebida',
-    message:
-      'Thiago Almeida Costa solicitou Tobogã Tropical Splash para 13/12/2026.',
-    link: '/admin/rentals/c3000000-0000-4000-8000-000000000003/edit',
-    rental_id: 'c3000000-0000-4000-8000-000000000003',
-    read: false,
-    created_at: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 'e5000000-0000-4000-8000-000000000002',
-    type: 'contract_signed',
-    title: 'Contrato Assinado Digitalmente',
-    message:
-      'Camila Rodrigues Ferreira concluiu a assinatura do contrato #c3000000.',
-    link: '/admin/rentals/c3000000-0000-4000-8000-000000000001/edit',
-    rental_id: 'c3000000-0000-4000-8000-000000000001',
-    read: false,
-    created_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 'e5000000-0000-4000-8000-000000000003',
-    type: 'pix_paid',
-    title: 'Sinal via Pix Confirmado',
-    message:
-      'Colégio Horizonte Infantil Ltda registrou o sinal referente à Arena Futebol de Sabão.',
-    link: '/admin/rentals/c3000000-0000-4000-8000-000000000002/edit',
-    rental_id: 'c3000000-0000-4000-8000-000000000002',
-    read: true,
-    created_at: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
-  },
-];
-

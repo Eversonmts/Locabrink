@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { useCart } from '../../context/CartContext';
 import {
-  extractToyDimensions,
   formatBRL,
   formatShortDate,
   getPublicCatalogToyUrl,
@@ -269,7 +268,7 @@ export function PublicToyDetailView({
   const photos = toy.photos.slice(0, 4);
   const safePhotoIdx = photos.length > 0 ? selectedPhotoIdx % photos.length : 0;
   const activePhoto = photos[safePhotoIdx];
-  const dimensions = extractToyDimensions(toy);
+  const dimensions = toy.dimensions?.trim();
   const isInCart = cartToyIds.includes(toy.id);
 
   const instagramMeta = parseInstagramLink(settings.instagram_url);
@@ -406,7 +405,11 @@ export function PublicToyDetailView({
               </h2>
               <div
                 className={`mt-3 grid grid-cols-1 gap-3 border-b border-slate-100 pb-4 text-xs ${
-                  toy.subcategory ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                  toy.subcategory && dimensions
+                    ? 'sm:grid-cols-3'
+                    : toy.subcategory || dimensions
+                      ? 'sm:grid-cols-2'
+                      : 'sm:grid-cols-1'
                 }`}
               >
                 <div className="rounded-lg bg-[#f8fafc] p-3">
@@ -423,20 +426,23 @@ export function PublicToyDetailView({
                     </span>
                   </div>
                 )}
-                <div className="rounded-lg bg-[#f8fafc] p-3">
-                  <span className="flex items-center gap-1 text-slate-500">
-                    <Ruler className="h-3.5 w-3.5" />
-                    <span>Dimensões / Porte</span>
-                  </span>
-                  <span className="mt-0.5 block font-mono font-semibold text-slate-900">
-                    {dimensions}
-                  </span>
-                </div>
+                {dimensions && (
+                  <div className="rounded-lg bg-[#f8fafc] p-3">
+                    <span className="flex items-center gap-1 text-slate-500">
+                      <Ruler className="h-3.5 w-3.5" />
+                      <span>Dimensões / Porte</span>
+                    </span>
+                    <span className="mt-0.5 block font-mono font-semibold text-slate-900">
+                      {dimensions}
+                    </span>
+                  </div>
+                )}
               </div>
-              <p className="mt-4 text-sm leading-relaxed text-slate-700">
-                {toy.description ||
-                  'Equipamento inflável profissional higienizado, acompanha motor soprador compatível 110V/220V, lona de proteção e kit de ancoragem.'}
-              </p>
+              {toy.description?.trim() && (
+                <p className="mt-4 text-sm leading-relaxed text-slate-700">
+                  {toy.description}
+                </p>
+              )}
 
               {(toy.included_items?.length ?? 0) > 0 && (
                 <div className="mt-5 rounded-xl border border-blue-100 bg-blue-50/50 p-4">

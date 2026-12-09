@@ -26,7 +26,6 @@ import {
   TOY_STATUS_META,
 } from '../../lib/formatters';
 import {
-  TOY_CATEGORIES,
   type AdminSection,
   type Customer,
   type Rental,
@@ -182,7 +181,7 @@ export function DashboardView({
     const initialCats =
       categories && categories.length > 0
         ? categories.map((c) => c.name)
-        : [...TOY_CATEGORIES];
+        : Array.from(new Set(toys.map((t) => t.category).filter(Boolean)));
     for (const cat of initialCats) {
       totals.set(cat, { revenue: 0, bookings: 0, toyCount: 0 });
     }
@@ -622,6 +621,10 @@ export function DashboardView({
                   );
                 })}
               </div>
+            ) : categoryBreakdown.list.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                Nenhum registro de categoria ou brinquedo encontrado no momento.
+              </div>
             ) : (
               <div className="space-y-4">
                 {categoryBreakdown.list.map((item) => {
@@ -924,66 +927,72 @@ export function DashboardView({
             </button>
           </div>
 
-          <div className="divide-y divide-slate-100">
-            {featuredToys.map((toy) => {
-              const statusMeta = TOY_STATUS_META[toy.status];
-              const bookingCount = toyDemandMap.get(toy.id) ?? 0;
-              const isCopied = copiedToyId === toy.id;
+          {featuredToys.length === 0 ? (
+            <div className="px-5 py-10 text-center text-xs text-slate-500">
+              Nenhum brinquedo cadastrado no momento.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {featuredToys.map((toy) => {
+                const statusMeta = TOY_STATUS_META[toy.status];
+                const bookingCount = toyDemandMap.get(toy.id) ?? 0;
+                const isCopied = copiedToyId === toy.id;
 
-              return (
-                <div
-                  key={toy.id}
-                  className="flex items-center gap-3 px-5 py-3.5"
-                >
-                  <ToyMedia
-                    src={toy.photos[0]}
-                    alt={toy.name}
-                    category={toy.category}
-                    className="h-12 w-16 shrink-0 rounded-lg border border-slate-200"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-slate-900">
-                      {toy.name}
-                    </p>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
-                      <span
-                        className={`inline-flex items-center gap-1 font-medium ${statusMeta.colorClass}`}
-                      >
-                        {toy.status === 'maintenance' && (
-                          <Wrench className="h-3 w-3" />
-                        )}
-                        {statusMeta.label}
-                      </span>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="font-mono text-slate-600 tabular-nums">
-                        {formatBRL(toy.price_weekend)} fds
-                      </span>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="text-slate-500 tabular-nums">
-                        {bookingCount} loc. · {toy.default_duration_hours}h
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyToyUrl(toy)}
-                    aria-label={`Copiar link público de ${toy.name}`}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                return (
+                  <div
+                    key={toy.id}
+                    className="flex items-center gap-3 px-5 py-3.5"
                   >
-                    {isCopied ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                    <ToyMedia
+                      src={toy.photos[0]}
+                      alt={toy.name}
+                      category={toy.category}
+                      className="h-12 w-16 shrink-0 rounded-lg border border-slate-200"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-slate-900">
+                        {toy.name}
+                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+                        <span
+                          className={`inline-flex items-center gap-1 font-medium ${statusMeta.colorClass}`}
+                        >
+                          {toy.status === 'maintenance' && (
+                            <Wrench className="h-3 w-3" />
+                          )}
+                          {statusMeta.label}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span className="font-mono text-slate-600 tabular-nums">
+                          {formatBRL(toy.price_weekend)} fds
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span className="text-slate-500 tabular-nums">
+                          {bookingCount} loc. · {toy.default_duration_hours}h
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyToyUrl(toy)}
+                      aria-label={`Copiar link público de ${toy.name}`}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                    >
+                      {isCopied ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {metrics.unsignedRentals.length > 0 && (
             <div className="border-t border-slate-200 px-5 py-4">

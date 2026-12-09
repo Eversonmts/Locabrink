@@ -7,12 +7,12 @@ import {
   Settings,
   ShieldCheck,
   Truck,
+  User,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
-import { OPERATOR_PROFILE } from '../../data/stage1Data';
 import type { AdminSection } from '../../types/database';
 
 export interface NavItem {
@@ -39,6 +39,11 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   companyName: string;
+  unitName?: string | null;
+  ceoName?: string | null;
+  ceoRole?: string | null;
+  ceoPhotoUrl?: string | null;
+  logoUrl?: string | null;
   adminName?: string | null;
   adminEmail?: string | null;
   onSignOut?: () => void;
@@ -80,6 +85,11 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
   companyName,
+  unitName,
+  ceoName,
+  ceoRole,
+  ceoPhotoUrl,
+  logoUrl,
   adminName,
   adminEmail,
   onSignOut,
@@ -88,6 +98,13 @@ export function Sidebar({
     onSelectSection(section);
     onCloseMobile();
   };
+
+  const displayName =
+    adminName?.trim() || ceoName?.trim() || 'Responsável pela Unidade';
+  const displayUnit = unitName?.trim() || companyName || 'LocaBrink';
+  const displaySubtitle =
+    adminEmail?.trim() ||
+    [ceoRole?.trim(), displayUnit].filter(Boolean).join(' · ');
 
   return (
     <>
@@ -109,12 +126,28 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
-            className="flex items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]"
+            className="flex min-w-0 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]"
           >
-            <BrandLogoMark />
-            <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              LocaBrink
-            </span>
+            {logoUrl ? (
+              <img
+                src={logoUrl}
+                alt={companyName || 'LocaBrink'}
+                referrerPolicy="no-referrer"
+                className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+              />
+            ) : (
+              <BrandLogoMark />
+            )}
+            <div className="min-w-0">
+              <span className="block truncate font-display text-base font-bold tracking-tight text-slate-900">
+                {companyName || 'LocaBrink'}
+              </span>
+              {unitName?.trim() && (
+                <span className="block truncate text-[11px] font-medium text-slate-500">
+                  {unitName.trim()}
+                </span>
+              )}
+            </div>
           </button>
 
           <button
@@ -156,18 +189,24 @@ export function Sidebar({
 
         <div className="border-t border-slate-200 p-4 space-y-3">
           <div className="flex items-center gap-3">
-            <img
-              src={OPERATOR_PROFILE.avatarUrl}
-              alt={adminName || OPERATOR_PROFILE.name}
-              referrerPolicy="no-referrer"
-              className="h-9 w-9 shrink-0 rounded-lg object-cover border border-slate-200 bg-slate-100"
-            />
+            {ceoPhotoUrl ? (
+              <img
+                src={ceoPhotoUrl}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                className="h-9 w-9 shrink-0 rounded-lg object-cover border border-slate-200 bg-slate-100"
+              />
+            ) : (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-500">
+                <User className="h-4 w-4" />
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-slate-900">
-                {adminName || OPERATOR_PROFILE.name}
+                {displayName}
               </p>
               <p className="truncate text-xs text-slate-500">
-                {adminEmail || companyName}
+                {displaySubtitle}
               </p>
             </div>
           </div>

@@ -120,9 +120,7 @@ export function PublicBookingModal({
     .join(' | ');
 
   const buildAdminWhatsAppUrl = (rentalId: string): string | null => {
-    const adminBase = buildWhatsAppHref(
-      settings.whatsapp_number || '5511999990000',
-    );
+    const adminBase = buildWhatsAppHref(settings.whatsapp_number ?? '');
     if (!adminBase) return null;
 
     const toysList = pricing.perToy
@@ -311,7 +309,7 @@ export function PublicBookingModal({
                   </strong>
                 </p>
                 <p className="mt-1 text-xs text-slate-600">
-                  Status inicial: <strong>Em Análise pela Equipe LocaBrink</strong>. Assim que o contrato for liberado, você poderá assinar digitalmente e pagar o sinal via Pix ou InfinitePay em <strong>Meus Contratos</strong>.
+                  Status inicial: <strong>Em Análise pela Equipe {settings.company_name || 'LocaBrink'}</strong>. Assim que o contrato for liberado, você poderá assinar digitalmente e acompanhar o pagamento em <strong>Meus Contratos</strong>.
                 </p>
               </div>
             </div>

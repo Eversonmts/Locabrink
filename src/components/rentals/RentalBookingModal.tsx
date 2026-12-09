@@ -18,6 +18,7 @@ import {
   combineDateAndTimeToIso,
   extractLocalDateInput,
   extractLocalTimeInput,
+  getTodayLocalDateStr,
 } from '../../lib/rentalScheduling';
 import type {
   Customer,
@@ -62,9 +63,9 @@ export function RentalBookingModal({
   const [step, setStep] = useState<number>(1);
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerId, setCustomerId] = useState('');
-  const [startDate, setStartDate] = useState('2026-12-19');
+  const [startDate, setStartDate] = useState(() => getTodayLocalDateStr());
   const [startTime, setStartTime] = useState('13:00');
-  const [endDate, setEndDate] = useState('2026-12-19');
+  const [endDate, setEndDate] = useState(() => getTodayLocalDateStr());
   const [endTime, setEndTime] = useState('19:00');
   const [selectedToyIds, setSelectedToyIds] = useState<string[]>([]);
   const [status, setStatus] = useState<RentalStatus>('pending');
@@ -91,7 +92,7 @@ export function RentalBookingModal({
       setCustomPrice(String(editingRental.total_price));
       setStep(1);
     } else {
-      const defaultDate = initialDate || '2026-12-19';
+      const defaultDate = initialDate || getTodayLocalDateStr();
       setCustomerId(customers[0]?.id ?? '');
       setStartDate(defaultDate);
       setStartTime('13:00');

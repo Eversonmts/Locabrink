@@ -10,8 +10,10 @@ const ALLOWED_ROLES = new Set([
 ]);
 const DIAGNOSTIC_TABLES = [
   'toys',
+  'toy_categories',
   'customers',
   'rentals',
+  'deliveries',
   'settings',
   'notifications',
   'profiles',
@@ -20,6 +22,7 @@ const DIAGNOSTIC_BUCKETS = [
   'toy-photos',
   'signatures',
   'brand-assets',
+  'delivery-proofs',
 ] as const;
 
 function getServerSupabaseEnv() {
@@ -209,7 +212,7 @@ async function resolveInfinitePayCredentials(
       const { data } = await supabaseAdmin
         .from('settings')
         .select(
-          'payment_gateways_config, infinitepay_handle, infinitepay_api_key, enable_infinitepay',
+          'payment_gateways_config, infinitepay_handle, infinitepay_api_key, enable_infinitepay, active_payment_methods',
         )
         .limit(1)
         .maybeSingle();
@@ -227,13 +230,22 @@ async function resolveInfinitePayCredentials(
             | null
         )?.infinitepay;
 
+        const activeMethods = data.active_payment_methods as
+          | { infinitepay_checkout?: boolean }
+          | null
+          | undefined;
+
         const handle = normalizeInfinitePayHandle(
           ipCfg?.infinite_tap_handle || data.infinitepay_handle || '',
         );
         const apiKey = String(
           ipCfg?.api_key || data.infinitepay_api_key || '',
         ).trim();
-        const enabled = Boolean(ipCfg?.enabled ?? data.enable_infinitepay);
+        const enabled = Boolean(
+          activeMethods?.infinitepay_checkout ??
+            ipCfg?.enabled ??
+            data.enable_infinitepay,
+        );
 
         if (handle || apiKey || enabled) {
           return {

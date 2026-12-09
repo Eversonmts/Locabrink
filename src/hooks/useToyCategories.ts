@@ -2,47 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { ToyCategoryRecord } from '../types/database';
 
-export const DEFAULT_TOY_CATEGORY_RECORDS: ToyCategoryRecord[] = [
-  {
-    id: 'cat-default-inflaveis',
-    name: 'Infláveis',
-    subcategories: [
-      'Tobogãs',
-      'Castelinhos',
-      'Futebol de Sabão',
-      'Guerra de Cotonetes',
-      'Piscina de Bolinhas Inflável',
-    ],
-    active: true,
-    created_at: '2026-11-01T00:00:00.000Z',
-  },
-  {
-    id: 'cat-default-camas',
-    name: 'Camas Elásticas',
-    subcategories: [
-      'Pequena (até 2,44m)',
-      'Média (3,05m)',
-      'Grande (4,27m)',
-    ],
-    active: true,
-    created_at: '2026-11-01T00:00:00.000Z',
-  },
-  {
-    id: 'cat-default-piscinas',
-    name: 'Piscinas de Bolinhas',
-    subcategories: ['Tradicional Estruturada', 'Inflável'],
-    active: true,
-    created_at: '2026-11-01T00:00:00.000Z',
-  },
-  {
-    id: 'cat-default-jogos',
-    name: 'Jogos e Eletrônicos',
-    subcategories: ['Mesa de Air Hockey', 'Pebolim / Totó', 'Fliperama'],
-    active: true,
-    created_at: '2026-11-01T00:00:00.000Z',
-  },
-];
-
 function generateLocalCategoryId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return crypto.randomUUID();
@@ -107,16 +66,17 @@ export interface UseToyCategoriesReturn {
 }
 
 export function useToyCategories(): UseToyCategoriesReturn {
-  const [categories, setCategories] = useState<ToyCategoryRecord[]>(
-    DEFAULT_TOY_CATEGORY_RECORDS,
-  );
-  const [isLoading, setIsLoading] = useState(false);
+  const [categories, setCategories] = useState<ToyCategoryRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refreshCategories = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      setIsLoading(false);
+      return;
+    }
 
     setIsLoading(true);
     setError(null);

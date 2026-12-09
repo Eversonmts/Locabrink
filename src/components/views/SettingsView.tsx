@@ -1,16 +1,31 @@
 import { useEffect, useState } from 'react';
 import {
+  Building2,
   Check,
   Copy,
+  CreditCard,
   Database,
   Download,
+  Eye,
+  EyeOff,
+  FileText,
   Instagram,
+  ListChecks,
   MessageCircle,
   Palette,
   PlugZap,
+  Plus,
+  RotateCcw,
   Save,
+  Trash2,
 } from 'lucide-react';
 import schemaSql from '../../../supabase/schema.sql?raw';
+import {
+  DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+  DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+  DEFAULT_PREP_CHECKLIST_TEMPLATE,
+  DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE,
+} from '../../data/stage1Data';
 import {
   getContrastTextColor,
   normalizePrimaryColor,
@@ -36,6 +51,125 @@ const PRESET_COLORS = [
   { label: 'Grafite Premium', hex: '#0f172a' },
 ];
 
+const CONTRACT_TEMPLATE_VARIABLES = [
+  { token: '{{cliente_nome}}', label: 'Nome do Cliente' },
+  { token: '{{cliente_cpf}}', label: 'CPF/CNPJ' },
+  { token: '{{brinquedos}}', label: 'Brinquedos' },
+  { token: '{{datas_evento}}', label: 'Datas do Evento' },
+  { token: '{{valor_total}}', label: 'Valor Total' },
+  { token: '{{unidade_nome}}', label: 'Nome da Unidade' },
+];
+
+interface ChecklistTemplateEditorProps {
+  title: string;
+  description: string;
+  items: string[];
+  placeholder: string;
+  onChange: (nextItems: string[]) => void;
+  onRestoreDefault: () => void;
+}
+
+function ChecklistTemplateEditor({
+  title,
+  description,
+  items,
+  placeholder,
+  onChange,
+  onRestoreDefault,
+}: ChecklistTemplateEditorProps) {
+  const [newItem, setNewItem] = useState('');
+
+  const handleAdd = () => {
+    const trimmed = newItem.trim();
+    if (!trimmed) return;
+    onChange([...items, trimmed]);
+    setNewItem('');
+  };
+
+  const handleUpdate = (index: number, value: string) => {
+    const next = [...items];
+    next[index] = value;
+    onChange(next);
+  };
+
+  const handleRemove = (index: number) => {
+    onChange(items.filter((_, idx) => idx !== index));
+  };
+
+  return (
+    <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+      <div>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-bold text-slate-900">{title}</h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">{description}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onRestoreDefault}
+            title="Restaurar itens padrão"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Padrão</span>
+          </button>
+        </div>
+
+        <div className="mt-3 space-y-2">
+          {items.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3 text-center text-[11px] text-slate-500">
+              Nenhum item configurado neste checklist.
+            </p>
+          ) : (
+            items.map((item, idx) => (
+              <div key={idx} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={item}
+                  onChange={(e) => handleUpdate(idx, e.target.value)}
+                  className="h-9 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 focus:border-[#2563eb] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleRemove(idx)}
+                  aria-label="Remover item do checklist"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-[#ef4444]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center gap-1.5 border-t border-slate-200 pt-3">
+        <input
+          type="text"
+          value={newItem}
+          onChange={(e) => setNewItem(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleAdd();
+            }
+          }}
+          placeholder={placeholder}
+          className="h-9 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#2563eb] focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={handleAdd}
+          className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-[#2563eb] px-3 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Adicionar</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsView({
   settings,
   onSaveSettings,
@@ -45,6 +179,7 @@ export function SettingsView({
     'company',
   );
   const [formState, setFormState] = useState<Settings>(settings);
+  const [showInfiniteApiKey, setShowInfiniteApiKey] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedSql, setCopiedSql] = useState(false);
@@ -58,13 +193,75 @@ export function SettingsView({
   const previewContrast = getContrastTextColor(normalizedPrimary);
   const parsedInstagram = parseInstagramLink(formState.instagram_url);
 
+  const activeMethods = formState.active_payment_methods ?? {
+    pix_manual: Boolean(formState.payment_gateways_config.pix.enabled),
+    infinitepay_checkout: Boolean(
+      formState.payment_gateways_config.infinitepay?.enabled ??
+        formState.enable_infinitepay,
+    ),
+  };
+
+  const handleInsertContractVariable = (token: string) => {
+    const current = formState.pre_rental_contract_template ?? '';
+    const separator =
+      current.length > 0 && !current.endsWith(' ') && !current.endsWith('\n')
+        ? ' '
+        : '';
+    setFormState((prev) => ({
+      ...prev,
+      pre_rental_contract_template: `${current}${separator}${token}`,
+    }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveError(null);
     try {
+      const cleanedPixKey =
+        formState.pix_key?.trim() ||
+        formState.payment_gateways_config.pix.key_label?.trim() ||
+        '';
+      const cleanedHandle =
+        formState.infinitepay_handle?.trim() ||
+        formState.payment_gateways_config.infinitepay?.infinite_tap_handle?.trim() ||
+        '';
+      const cleanedApiKey =
+        formState.infinitepay_api_key?.trim() ||
+        formState.payment_gateways_config.infinitepay?.api_key?.trim() ||
+        '';
+
       await onSaveSettings({
         ...formState,
         primary_color: normalizedPrimary,
+        pix_key: cleanedPixKey || null,
+        infinitepay_handle: cleanedHandle || null,
+        infinitepay_api_key: cleanedApiKey || null,
+        enable_infinitepay: activeMethods.infinitepay_checkout,
+        active_payment_methods: activeMethods,
+        prep_checklist_template: (formState.prep_checklist_template ?? [])
+          .map((item) => item.trim())
+          .filter(Boolean),
+        delivery_checklist_template: (
+          formState.delivery_checklist_template ?? []
+        )
+          .map((item) => item.trim())
+          .filter(Boolean),
+        pickup_checklist_template: (formState.pickup_checklist_template ?? [])
+          .map((item) => item.trim())
+          .filter(Boolean),
+        payment_gateways_config: {
+          ...formState.payment_gateways_config,
+          pix: {
+            ...formState.payment_gateways_config.pix,
+            enabled: activeMethods.pix_manual,
+            key_label: cleanedPixKey,
+          },
+          infinitepay: {
+            enabled: activeMethods.infinitepay_checkout,
+            infinite_tap_handle: cleanedHandle,
+            api_key: cleanedApiKey,
+          },
+        },
       });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
@@ -102,10 +299,10 @@ export function SettingsView({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-            Configurações da Marca & Sistema
+            Configurações da Unidade, Contratos & Pagamentos
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Logotipo, assinatura nos contratos, cor primária do catálogo público, conexão Supabase e gestão de equipe.
+            Identidade da unidade e responsável, modelos de contratos e checklists, recebimentos Pix/InfinitePay e conexão Supabase.
           </p>
         </div>
 
@@ -119,7 +316,7 @@ export function SettingsView({
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            Marca, Empresa & Gateways
+            Unidade, Contratos & Pix
           </button>
           <button
             type="button"
@@ -156,113 +353,188 @@ export function SettingsView({
       ) : activeTab === 'company' ? (
         <form
           onSubmit={handleSubmit}
-          className="space-y-6 rounded-xl border border-slate-200 bg-white p-6"
+          className="space-y-8 rounded-xl border border-slate-200 bg-white p-6"
         >
-          {/* Dados Gerais e Contato Público */}
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label
-                htmlFor="company_name"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Nome da Locadora
-              </label>
-              <input
-                id="company_name"
-                type="text"
-                required
-                value={formState.company_name}
-                onChange={(e) =>
-                  setFormState({ ...formState, company_name: e.target.value })
-                }
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="domain"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Domínio Público
-              </label>
-              <input
-                id="domain"
-                type="text"
-                value={formState.domain ?? ''}
-                onChange={(e) =>
-                  setFormState({ ...formState, domain: e.target.value })
-                }
-                placeholder="minhalocadora.com.br"
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="whatsapp_number"
-                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
-              >
-                <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-                <span>WhatsApp (Botão Flutuante)</span>
-              </label>
-              <input
-                id="whatsapp_number"
-                type="text"
-                value={formState.whatsapp_number ?? ''}
-                onChange={(e) =>
-                  setFormState({ ...formState, whatsapp_number: e.target.value })
-                }
-                placeholder="5511999990000"
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="instagram_url"
-                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
-              >
-                <Instagram className="h-3.5 w-3.5 text-pink-600" />
-                <span>Instagram (@usuário ou link)</span>
-              </label>
-              <input
-                id="instagram_url"
-                type="text"
-                value={formState.instagram_url ?? ''}
-                onChange={(e) =>
-                  setFormState({ ...formState, instagram_url: e.target.value })
-                }
-                placeholder="@locabrink"
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-              />
-              {parsedInstagram && (
-                <p className="mt-1 truncate text-[11px] text-slate-500">
-                  Link público:{' '}
-                  <span className="font-mono text-slate-700">
-                    {parsedInstagram.handle}
-                  </span>
+          {/* 1. Identidade da Unidade e Responsável */}
+          <section className="space-y-5">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2563eb]/10 text-[#2563eb]">
+                <Building2 className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Identidade da Unidade e Responsável
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Exibido no menu lateral do painel administrativo e nos cabeçalhos de contratos e documentos oficiais.
                 </p>
-              )}
-            </div>
-          </div>
-
-          {/* Identidade Visual: Logotipo, Assinatura do Responsável e Cor Primária */}
-          <div className="border-t border-slate-200 pt-6">
-            <div className="mb-4">
-              <h2 className="font-display text-sm font-semibold text-slate-900">
-                Identidade Visual & Assinatura Digital da Empresa
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                As imagens e cores salvas aqui atualizam dinamicamente o cabeçalho, rodapé e botões do catálogo público (/catalogo) e dos PDFs.
-              </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label
+                  htmlFor="unit_name"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Nome da Unidade
+                </label>
+                <input
+                  id="unit_name"
+                  type="text"
+                  value={formState.unit_name ?? ''}
+                  onChange={(e) =>
+                    setFormState({ ...formState, unit_name: e.target.value })
+                  }
+                  placeholder="Ex: LocaBrink Pinhais / Matriz"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ceo_name"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Nome do Responsável / CEO
+                </label>
+                <input
+                  id="ceo_name"
+                  type="text"
+                  value={formState.ceo_name ?? ''}
+                  onChange={(e) =>
+                    setFormState({ ...formState, ceo_name: e.target.value })
+                  }
+                  placeholder="Nome completo do gestor"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ceo_role"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Cargo
+                </label>
+                <input
+                  id="ceo_role"
+                  type="text"
+                  value={formState.ceo_role ?? ''}
+                  onChange={(e) =>
+                    setFormState({ ...formState, ceo_role: e.target.value })
+                  }
+                  placeholder="Ex: Diretor Executivo / Gerente"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="company_name"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Nome da Marca / Locadora *
+                </label>
+                <input
+                  id="company_name"
+                  type="text"
+                  required
+                  value={formState.company_name}
+                  onChange={(e) =>
+                    setFormState({ ...formState, company_name: e.target.value })
+                  }
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="domain"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Domínio Público
+                </label>
+                <input
+                  id="domain"
+                  type="text"
+                  value={formState.domain ?? ''}
+                  onChange={(e) =>
+                    setFormState({ ...formState, domain: e.target.value })
+                  }
+                  placeholder="Ex: minhalocadora.com.br"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="whatsapp_number"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>WhatsApp Oficial (DDI + DDD + Número)</span>
+                </label>
+                <input
+                  id="whatsapp_number"
+                  type="text"
+                  value={formState.whatsapp_number ?? ''}
+                  onChange={(e) =>
+                    setFormState({ ...formState, whatsapp_number: e.target.value })
+                  }
+                  placeholder="Ex: 5541999990000"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="instagram_url"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <Instagram className="h-3.5 w-3.5 text-pink-600" />
+                  <span>Instagram (@usuário ou link)</span>
+                </label>
+                <input
+                  id="instagram_url"
+                  type="text"
+                  value={formState.instagram_url ?? ''}
+                  onChange={(e) =>
+                    setFormState({ ...formState, instagram_url: e.target.value })
+                  }
+                  placeholder="Ex: @locabrink"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+                {parsedInstagram && (
+                  <p className="mt-1 truncate text-[11px] text-slate-500">
+                    Link público:{' '}
+                    <span className="font-mono text-slate-700">
+                      {parsedInstagram.handle}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
+              <BrandAssetUploader
+                id="brand-ceo-photo-upload"
+                label="Foto do Responsável / CEO"
+                helperText="Salva no bucket brand-assets e exibida no topo/rodapé do menu admin."
+                assetType="ceo_photo"
+                value={formState.ceo_photo_url ?? null}
+                previewAspect="avatar"
+                onChange={(ceo_photo_url) =>
+                  setFormState((prev) => ({ ...prev, ceo_photo_url }))
+                }
+              />
+
               <BrandAssetUploader
                 id="brand-logo-upload"
                 label="Logotipo da Empresa"
-                helperText="Exibido no cabeçalho e rodapé do catálogo público e nos contratos em PDF."
+                helperText="Exibido na vitrine pública, portal do cliente e contratos em PDF."
                 assetType="logo"
                 value={formState.logo_url}
                 previewAspect="logo"
@@ -273,8 +545,8 @@ export function SettingsView({
 
               <BrandAssetUploader
                 id="brand-signature-upload"
-                label="Assinatura do Responsável"
-                helperText="Carimbada automaticamente no campo da Locadora ao gerar contratos PDF."
+                label="Assinatura da Locadora"
+                helperText="Carimbada automaticamente nos contratos em PDF gerados pela equipe."
                 assetType="signature"
                 value={formState.responsible_signature_url}
                 previewAspect="signature"
@@ -286,7 +558,6 @@ export function SettingsView({
                 }
               />
 
-              {/* Seletor de Cor Primária do Catálogo Público */}
               <div className="space-y-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
                 <div className="flex items-center gap-2">
                   <Palette className="h-4 w-4 text-slate-700" />
@@ -294,11 +565,11 @@ export function SettingsView({
                     htmlFor="primary_color_picker"
                     className="text-xs font-semibold text-slate-700"
                   >
-                    Cor Primária do Catálogo
+                    Cor Primária da Vitrine
                   </label>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   <input
                     id="primary_color_picker"
                     type="color"
@@ -309,7 +580,7 @@ export function SettingsView({
                         primary_color: e.target.value,
                       }))
                     }
-                    className="h-11 w-14 cursor-pointer rounded-lg border border-slate-200 bg-white p-1"
+                    className="h-10 w-12 cursor-pointer rounded-lg border border-slate-200 bg-white p-1"
                   />
 
                   <input
@@ -323,11 +594,11 @@ export function SettingsView({
                       }))
                     }
                     placeholder="#2563eb"
-                    className="h-11 flex-1 rounded-lg border border-slate-200 bg-white px-3 font-mono text-sm text-slate-900 uppercase focus:border-[#2563eb] focus:outline-none"
+                    className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 uppercase focus:border-[#2563eb] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {PRESET_COLORS.map((preset) => (
                     <button
                       key={preset.hex}
@@ -340,7 +611,7 @@ export function SettingsView({
                           primary_color: preset.hex,
                         }))
                       }
-                      className={`h-7 w-7 rounded-lg border transition-transform hover:scale-105 ${
+                      className={`h-6 w-6 rounded-md border transition-transform hover:scale-105 ${
                         normalizedPrimary === preset.hex
                           ? 'border-slate-900 ring-2 ring-slate-900/20'
                           : 'border-white shadow-xs'
@@ -350,182 +621,507 @@ export function SettingsView({
                   ))}
                 </div>
 
-                {/* Preview Ao Vivo da Aplicação da Cor */}
-                <div className="rounded-lg border border-slate-200 bg-white p-3">
-                  <span className="block text-[11px] font-medium text-slate-500">
-                    Pré-visualização na vitrine
-                  </span>
-                  <div className="mt-2 flex items-center justify-between gap-2">
+                <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                  <div className="flex items-center justify-between gap-2">
                     <span
-                      className="text-xs font-bold"
+                      className="truncate text-xs font-bold"
                       style={{ color: normalizedPrimary }}
                     >
-                      {formState.company_name || 'LocaBrink'}
+                      {formState.unit_name || formState.company_name || 'LocaBrink'}
                     </span>
                     <span
-                      className="inline-flex h-8 items-center rounded-lg px-3 text-xs font-semibold"
+                      className="inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-[11px] font-semibold"
                       style={{
                         backgroundColor: normalizedPrimary,
                         color: previewContrast,
                       }}
                     >
-                      Reservar Agora
+                      Reservar
                     </span>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
 
-          {/* Cláusula Contratual */}
-          <div className="border-t border-slate-200 pt-5">
-            <label
-              htmlFor="default_contract_clause"
-              className="block text-xs font-semibold text-slate-700"
-            >
-              Cláusula Padrão de Contrato
-            </label>
-            <textarea
-              id="default_contract_clause"
-              rows={4}
-              value={formState.default_contract_clause}
-              onChange={(e) =>
-                setFormState({
-                  ...formState,
-                  default_contract_clause: e.target.value,
-                })
-              }
-              className="mt-1.5 w-full rounded-lg border border-slate-200 p-3 text-sm leading-relaxed text-slate-900 focus:border-[#2563eb] focus:outline-none"
-            />
-          </div>
+          {/* 2. Modelos de Contratos e Checklists */}
+          <section className="space-y-5 border-t border-slate-200 pt-6">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2563eb]/10 text-[#2563eb]">
+                <FileText className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Modelos de Contratos e Checklists
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Personalize o texto oficial do contrato de pré-locação com variáveis automáticas e cada lista de conferência usada pela equipe em /admin e /transporte.
+                </p>
+              </div>
+            </div>
 
-          {/* Gateways de Pagamento */}
-          <div className="border-t border-slate-200 pt-5">
-            <h2 className="font-display text-sm font-semibold text-slate-900">
-              Gateways e Métodos de Pagamento (payment_gateways_config)
-            </h2>
+            <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="pre_rental_contract_template"
+                  className="text-xs font-bold text-slate-900"
+                >
+                  Contrato de Pré-Locação / Reserva (pre_rental_contract_template)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      pre_rental_contract_template:
+                        DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE,
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Restaurar Modelo Padrão</span>
+                </button>
+              </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div className="rounded-lg border border-slate-200 p-4 space-y-3">
-                <label className="flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    checked={formState.payment_gateways_config.pix.enabled}
-                    onChange={(e) =>
-                      setFormState({
-                        ...formState,
-                        payment_gateways_config: {
-                          ...formState.payment_gateways_config,
-                          pix: {
-                            ...formState.payment_gateways_config.pix,
-                            enabled: e.target.checked,
-                          },
-                        },
-                      })
-                    }
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
-                  />
-                  <div className="text-sm">
-                    <span className="font-semibold text-slate-900">
-                      PIX Instantâneo
-                    </span>
-                    <p className="text-xs text-slate-500">
-                      Desconto automático de{' '}
-                      {formState.payment_gateways_config.pix.discount_percent}%
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500">
+                  Variáveis disponíveis:
+                </span>
+                {CONTRACT_TEMPLATE_VARIABLES.map((v) => (
+                  <button
+                    key={v.token}
+                    type="button"
+                    onClick={() => handleInsertContractVariable(v.token)}
+                    title={`Inserir ${v.label}`}
+                    className="rounded-md border border-[#2563eb]/25 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-[#2563eb] hover:bg-[#2563eb]/5"
+                  >
+                    {v.token}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                id="pre_rental_contract_template"
+                rows={7}
+                value={formState.pre_rental_contract_template ?? ''}
+                onChange={(e) =>
+                  setFormState({
+                    ...formState,
+                    pre_rental_contract_template: e.target.value,
+                  })
+                }
+                className="w-full rounded-lg border border-slate-200 bg-white p-3 font-sans text-xs leading-relaxed text-slate-900 focus:border-[#2563eb] focus:outline-none"
+              />
+
+              <div>
+                <label
+                  htmlFor="default_contract_clause"
+                  className="block text-[11px] font-semibold text-slate-600"
+                >
+                  Cláusula Resumida de Responsabilidade (Rodapé rápido)
+                </label>
+                <textarea
+                  id="default_contract_clause"
+                  rows={2}
+                  value={formState.default_contract_clause}
+                  onChange={(e) =>
+                    setFormState({
+                      ...formState,
+                      default_contract_clause: e.target.value,
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs leading-relaxed text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-3 flex items-center gap-2">
+                <ListChecks className="h-4 w-4 text-[#2563eb]" />
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Checklists Operacionais Editáveis (adicionados aos itens do kit do brinquedo)
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                <ChecklistTemplateEditor
+                  title="1. Checklist de Preparação (Depósito)"
+                  description="Conferência antes do carregamento no veículo."
+                  items={formState.prep_checklist_template ?? []}
+                  placeholder="Ex: Extensão 20m testada..."
+                  onChange={(items) =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      prep_checklist_template: items,
+                    }))
+                  }
+                  onRestoreDefault={() =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      prep_checklist_template: [...DEFAULT_PREP_CHECKLIST_TEMPLATE],
+                    }))
+                  }
+                />
+
+                <ChecklistTemplateEditor
+                  title="2. Checklist de Entrega / Montagem"
+                  description="Vistoria técnica realizada no local do evento."
+                  items={formState.delivery_checklist_template ?? []}
+                  placeholder="Ex: Ancoragem em piso rígido conferida..."
+                  onChange={(items) =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      delivery_checklist_template: items,
+                    }))
+                  }
+                  onRestoreDefault={() =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      delivery_checklist_template: [
+                        ...DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+                      ],
+                    }))
+                  }
+                />
+
+                <ChecklistTemplateEditor
+                  title="3. Checklist de Retirada / Devolução"
+                  description="Vistoria ao desmontar e recolher equipamentos."
+                  items={formState.pickup_checklist_template ?? []}
+                  placeholder="Ex: Soprador sem danos aparentes..."
+                  onChange={(items) =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      pickup_checklist_template: items,
+                    }))
+                  }
+                  onRestoreDefault={() =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      pickup_checklist_template: [
+                        ...DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+                      ],
+                    }))
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* 3. Pagamentos, Pix e Integrações API */}
+          <section className="space-y-5 border-t border-slate-200 pt-6">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700">
+                <CreditCard className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Pagamentos, Pix e Integrações API
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Configure as formas de recebimento exibidas ao cliente no portal de assinatura e checkout.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              {/* Pix Manual */}
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-[#f8fafc] p-5">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Pix Manual (Chave & Copia e Cola)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Exibe chave Pix e código Copia e Cola para sinal ou quitação.
                     </p>
                   </div>
-                </label>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activeMethods.pix_manual}
+                    aria-label="Ativar ou desativar Pix Manual"
+                    onClick={() =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        active_payment_methods: {
+                          ...activeMethods,
+                          pix_manual: !activeMethods.pix_manual,
+                        },
+                      }))
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      activeMethods.pix_manual ? 'bg-[#2563eb]' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                        activeMethods.pix_manual
+                          ? 'translate-x-6'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="settings-pix-key"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Chave Pix Recebedora
+                    </label>
+                    <input
+                      id="settings-pix-key"
+                      type="text"
+                      value={formState.pix_key ?? ''}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          pix_key: e.target.value,
+                        })
+                      }
+                      placeholder="CPF, CNPJ, E-mail, Telefone ou Chave Aleatória"
+                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="settings-pix-beneficiary"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Nome do Beneficiário / Titular
+                    </label>
+                    <input
+                      id="settings-pix-beneficiary"
+                      type="text"
+                      value={formState.pix_beneficiary ?? ''}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          pix_beneficiary: e.target.value,
+                        })
+                      }
+                      placeholder="Nome ou Razão Social da conta"
+                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="settings-pix-copy-paste"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Código Pix Copia e Cola Fixo (opcional)
+                    </label>
+                    <input
+                      id="settings-pix-copy-paste"
+                      type="text"
+                      value={formState.pix_copy_paste ?? ''}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          pix_copy_paste: e.target.value,
+                        })
+                      }
+                      placeholder="Se vazio, será gerado automaticamente pela Chave Pix"
+                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="settings-pix-discount"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Desconto Pix Integral (%)
+                    </label>
+                    <input
+                      id="settings-pix-discount"
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={formState.payment_gateways_config.pix.discount_percent ?? 0}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          payment_gateways_config: {
+                            ...formState.payment_gateways_config,
+                            pix: {
+                              ...formState.payment_gateways_config.pix,
+                              discount_percent: Math.max(
+                                0,
+                                Math.min(50, Number(e.target.value) || 0),
+                              ),
+                            },
+                          },
+                        })
+                      }
+                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 tabular-nums focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* InfinitePay Checkout & Outros */}
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-[#f8fafc] p-5">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Checkout Online InfinitePay (API)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Gera links de checkout online com Pix e cartão de crédito até 12x.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activeMethods.infinitepay_checkout}
+                    aria-label="Ativar ou desativar InfinitePay Checkout"
+                    onClick={() =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        enable_infinitepay: !activeMethods.infinitepay_checkout,
+                        active_payment_methods: {
+                          ...activeMethods,
+                          infinitepay_checkout: !activeMethods.infinitepay_checkout,
+                        },
+                      }))
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      activeMethods.infinitepay_checkout
+                        ? 'bg-[#2563eb]'
+                        : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                        activeMethods.infinitepay_checkout
+                          ? 'translate-x-6'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
 
                 <div>
                   <label
-                    htmlFor="settings-pix-key"
-                    className="block text-[11px] font-semibold text-slate-600"
+                    htmlFor="settings-infinitepay-handle"
+                    className="block text-xs font-semibold text-slate-700"
                   >
-                    Chave Pix Recebedora
+                    InfiniteTag / Handle InfinitePay
                   </label>
                   <input
-                    id="settings-pix-key"
+                    id="settings-infinitepay-handle"
                     type="text"
-                    value={formState.payment_gateways_config.pix.key_label ?? ''}
+                    value={formState.infinitepay_handle ?? ''}
                     onChange={(e) =>
                       setFormState({
                         ...formState,
-                        payment_gateways_config: {
-                          ...formState.payment_gateways_config,
-                          pix: {
-                            ...formState.payment_gateways_config.pix,
-                            key_label: e.target.value,
-                          },
-                        },
+                        infinitepay_handle: e.target.value,
                       })
                     }
-                    placeholder="41996284825"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    placeholder="Ex: $sualocadora"
+                    className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
                   />
                 </div>
+
+                <div>
+                  <label
+                    htmlFor="settings-infinitepay-key"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    API Key InfinitePay
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      id="settings-infinitepay-key"
+                      type={showInfiniteApiKey ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={formState.infinitepay_api_key ?? ''}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          infinitepay_api_key: e.target.value,
+                        })
+                      }
+                      placeholder="Cole sua chave de API InfinitePay"
+                      className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-10 pl-3 font-mono text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowInfiniteApiKey((prev) => !prev)}
+                      aria-label={
+                        showInfiniteApiKey
+                          ? 'Ocultar API Key InfinitePay'
+                          : 'Mostrar API Key InfinitePay'
+                      }
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      {showInfiniteApiKey ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={formState.payment_gateways_config.credit_card.enabled}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          payment_gateways_config: {
+                            ...formState.payment_gateways_config,
+                            credit_card: {
+                              ...formState.payment_gateways_config.credit_card,
+                              enabled: e.target.checked,
+                            },
+                          },
+                        })
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-[#2563eb]"
+                    />
+                    <span>
+                      Aceitar Cartão (até{' '}
+                      {formState.payment_gateways_config.credit_card.max_installments}
+                      x)
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={formState.payment_gateways_config.boleto.enabled}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          payment_gateways_config: {
+                            ...formState.payment_gateways_config,
+                            boleto: { enabled: e.target.checked },
+                          },
+                        })
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-[#2563eb]"
+                    />
+                    <span>Aceitar Boleto (empresas/escolas)</span>
+                  </label>
+                </div>
               </div>
-
-              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-4">
-                <input
-                  type="checkbox"
-                  checked={formState.payment_gateways_config.credit_card.enabled}
-                  onChange={(e) =>
-                    setFormState({
-                      ...formState,
-                      payment_gateways_config: {
-                        ...formState.payment_gateways_config,
-                        credit_card: {
-                          ...formState.payment_gateways_config.credit_card,
-                          enabled: e.target.checked,
-                        },
-                      },
-                    })
-                  }
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
-                />
-                <div className="text-sm">
-                  <span className="font-semibold text-slate-900">
-                    Cartão de Crédito
-                  </span>
-                  <p className="text-xs text-slate-500">
-                    Parcelamento em até{' '}
-                    {
-                      formState.payment_gateways_config.credit_card
-                        .max_installments
-                    }
-                    x
-                  </p>
-                </div>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-4">
-                <input
-                  type="checkbox"
-                  checked={formState.payment_gateways_config.boleto.enabled}
-                  onChange={(e) =>
-                    setFormState({
-                      ...formState,
-                      payment_gateways_config: {
-                        ...formState.payment_gateways_config,
-                        boleto: {
-                          enabled: e.target.checked,
-                        },
-                      },
-                    })
-                  }
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
-                />
-                <div className="text-sm">
-                  <span className="font-semibold text-slate-900">
-                    Boleto Bancário
-                  </span>
-                  <p className="text-xs text-slate-500">
-                    Indicado para escolas e empresas
-                  </p>
-                </div>
-              </label>
             </div>
-          </div>
+          </section>
 
           {saveError && (
             <div
@@ -547,12 +1143,12 @@ export function SettingsView({
             <div className="flex items-center gap-3">
               {savedNotice && (
                 <span className="text-xs font-medium text-emerald-700">
-                  Configurações da marca salvas com sucesso
+                  Configurações salvas com sucesso
                 </span>
               )}
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 rounded-lg bg-[#2563eb] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1d4ed8]"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#2563eb] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1d4ed8]"
               >
                 <Save className="h-4 w-4" />
                 <span>Salvar Configurações</span>
@@ -568,7 +1164,7 @@ export function SettingsView({
                 supabase/schema.sql
               </h2>
               <p className="text-xs text-slate-500">
-                Cole este script no SQL Editor do Supabase para criar tabelas, colunas da marca, bucket brand-assets e RLS.
+                Cole este script no SQL Editor do Supabase para atualizar tabelas, colunas, buckets (brand-assets, delivery-proofs) e RLS.
               </p>
             </div>
 

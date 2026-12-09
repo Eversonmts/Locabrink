@@ -4,6 +4,7 @@ import type { TeamProfile, TeamRole } from '../types/database';
 export const TOY_PHOTOS_BUCKET = 'toy-photos';
 export const SIGNATURES_BUCKET = 'signatures';
 export const BRAND_ASSETS_BUCKET = 'brand-assets';
+export const DELIVERY_PROOFS_BUCKET = 'delivery-proofs';
 
 export interface SupabaseConfig {
   url: string | null;
@@ -104,8 +105,10 @@ function isJsonResponse(res: Response): boolean {
 
 const DIAGNOSTIC_TABLES = [
   'toys',
+  'toy_categories',
   'customers',
   'rentals',
+  'deliveries',
   'settings',
   'notifications',
   'profiles',
@@ -115,6 +118,7 @@ const DIAGNOSTIC_BUCKETS = [
   'toy-photos',
   'signatures',
   'brand-assets',
+  'delivery-proofs',
 ] as const;
 
 export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
@@ -893,7 +897,7 @@ export async function uploadSignatureToStorage(
 
 export async function uploadBrandAssetToStorage(
   file: File,
-  assetType: 'logo' | 'signature',
+  assetType: 'logo' | 'signature' | 'ceo_photo',
 ): Promise<string> {
   const client = getSupabaseClient();
   if (!client) {
@@ -922,3 +926,76 @@ export async function uploadBrandAssetToStorage(
     .getPublicUrl(filePath);
   return data.publicUrl;
 }
+
+export async function uploadDeliverySignatureToStorage(
+  dataUrl: string,
+  rentalId: string,
+  role: string,
+): Promise<string> {
+  if (!dataUrl.startsWith('data:image/png;base64,')) {
+    throw new Error('Formato de assinatura inválido.');
+  }
+
+  const client = getSupabaseClient();
+  if (!client) {
+    return dataUrl;
+  }
+
+  const safeRentalId = rentalId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeRole = role.replace(/[^a-zA-Z0-9_-]/g, '') || 'operator';
+  const filePath = `${safeRentalId}/${safeRole}-signature-${Date.now()}.png`;
+  const blob = dataUrlToBlob(dataUrl);
+
+  const { error: uploadError } = await client.storage
+    .from(DELIVERY_PROOFS_BUCKET)
+    .upload(filePath, blob, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType: 'image/png',
+    });
+
+  if (uploadError) {
+    return dataUrl;
+  }
+
+  const { data } = client.storage
+    .from(DELIVERY_PROOFS_BUCKET)
+    .getPublicUrl(filePath);
+  return data.publicUrl;
+}
+
+export async function uploadDeliveryProofPhotoToStorage(
+  file: File,
+  rentalId: string,
+  deliveryType?: string,
+): Promise<string> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return readFileAsDataUrl(file);
+  }
+
+  const safeRentalId = rentalId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeType = deliveryType ? `${deliveryType.replace(/[^a-zA-Z0-9_-]/g, '')}-` : '';
+  const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+  const filePath = `${safeRentalId}/proof-${safeType}${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}.${ext}`;
+
+  const { error: uploadError } = await client.storage
+    .from(DELIVERY_PROOFS_BUCKET)
+    .upload(filePath, file, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType: file.type || 'image/jpeg',
+    });
+
+  if (uploadError) {
+    return readFileAsDataUrl(file);
+  }
+
+  const { data } = client.storage
+    .from(DELIVERY_PROOFS_BUCKET)
+    .getPublicUrl(filePath);
+  return data.publicUrl;
+}
+

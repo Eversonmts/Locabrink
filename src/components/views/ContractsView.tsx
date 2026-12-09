@@ -22,6 +22,7 @@ import {
   buildRentalWhatsAppShareUrl,
   DOCUMENT_TYPES,
   getPublicSignUrl,
+  interpolateContractTemplate,
   type DocumentType,
 } from '../../lib/documentTemplates';
 import {
@@ -70,15 +71,20 @@ export function ContractsView({
   );
   const [activeDocType, setActiveDocType] = useState<DocumentType>('contract');
   const [customClause, setCustomClause] = useState<string>(
-    settings.default_contract_clause,
+    settings.pre_rental_contract_template || settings.default_contract_clause,
   );
   const [editingClause, setEditingClause] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    setCustomClause(settings.default_contract_clause);
-  }, [settings.default_contract_clause]);
+    setCustomClause(
+      settings.pre_rental_contract_template || settings.default_contract_clause,
+    );
+  }, [
+    settings.pre_rental_contract_template,
+    settings.default_contract_clause,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -491,35 +497,35 @@ export function ContractsView({
                     <div>
                       <div className="flex items-center justify-between">
                         <h3 className="text-xs font-semibold text-slate-500">
-                          Cláusula de Responsabilidade (Configurável para este Contrato)
+                          Texto Oficial do Contrato (Configurável)
                         </h3>
                         <button
                           type="button"
                           onClick={() => setEditingClause((v) => !v)}
                           className="text-xs font-medium text-[#2563eb] hover:underline"
                         >
-                          {editingClause ? 'Concluir edição' : 'Personalizar cláusula'}
+                          {editingClause ? 'Concluir edição' : 'Personalizar texto'}
                         </button>
                       </div>
 
                       {editingClause ? (
                         <textarea
-                          rows={4}
+                          rows={7}
                           value={customClause}
                           onChange={(e) => setCustomClause(e.target.value)}
-                          className="mt-2 w-full rounded-lg border border-slate-200 p-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                          className="mt-2 w-full rounded-lg border border-slate-200 p-3 text-xs leading-relaxed text-slate-900 focus:border-[#2563eb] focus:outline-none"
                         />
                       ) : (
-                        <p className="mt-1.5 text-slate-700">{customClause}</p>
+                        <p className="mt-2 whitespace-pre-line rounded-lg border border-slate-200 bg-[#f8fafc] p-3.5 text-xs leading-relaxed text-slate-700">
+                          {interpolateContractTemplate(customClause, {
+                            rental: activeRental,
+                            customer: activeCustomer,
+                            toys: activeToys,
+                            settings,
+                          })}
+                        </p>
                       )}
                     </div>
-
-                    <p className="text-xs text-slate-600">
-                      <strong>Cláusulas complementares:</strong> Energia elétrica
-                      compatível disponibilizada pelo locatário; desligamento
-                      preventivo em caso de chuva ou ventos fortes; devolução
-                      nas condições recebidas.
-                    </p>
                   </div>
                 )}
 
@@ -529,7 +535,10 @@ export function ContractsView({
                       Ordem de Separação no Depósito
                     </h3>
                     <div className="mt-2.5 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                      {buildPreparationChecklist(activeToys).map((item) => (
+                      {buildPreparationChecklist(
+                        activeToys,
+                        settings.prep_checklist_template,
+                      ).map((item) => (
                         <div
                           key={item.id}
                           className="flex items-start gap-3 px-4 py-2.5"
@@ -558,7 +567,10 @@ export function ContractsView({
                       Conferência de Montagem e Entrega
                     </h3>
                     <ul className="mt-2.5 space-y-2 rounded-lg border border-slate-200 p-4 text-xs text-slate-700">
-                      {buildDeliveryInspectionItems(activeToys).map((item, idx) => (
+                      {buildDeliveryInspectionItems(
+                        activeToys,
+                        settings.delivery_checklist_template,
+                      ).map((item, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <span className="font-mono text-slate-400">
                             [ ]
@@ -576,7 +588,10 @@ export function ContractsView({
                       Vistoria de Retirada e Devolução
                     </h3>
                     <ul className="mt-2.5 space-y-2 rounded-lg border border-slate-200 p-4 text-xs text-slate-700">
-                      {buildPickupInspectionItems(activeToys).map((item, idx) => (
+                      {buildPickupInspectionItems(
+                        activeToys,
+                        settings.pickup_checklist_template,
+                      ).map((item, idx) => (
                         <li key={idx} className="flex items-start gap-2">
                           <span className="font-mono text-slate-400">
                             [ ]

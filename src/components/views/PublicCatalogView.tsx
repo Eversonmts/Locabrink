@@ -349,9 +349,7 @@ export function PublicCatalogView({
     return count;
   }, [availabilityByToyId]);
 
-  const adminWhatsAppHref = buildWhatsAppHref(
-    settings.whatsapp_number || '5511999990000',
-  );
+  const adminWhatsAppHref = buildWhatsAppHref(settings.whatsapp_number ?? '');
 
   const handleQuickCpfSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -806,6 +804,15 @@ export function PublicCatalogView({
             <div className="rounded-xl border border-[#ef4444]/30 bg-white p-8 text-center text-sm text-[#ef4444]">
               Selecione ao menos uma data válida para visualizar os brinquedos disponíveis.
             </div>
+          ) : activeCatalogToys.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">
+              <p className="font-display text-base font-semibold text-slate-900">
+                Nenhum brinquedo cadastrado no momento
+              </p>
+              <p className="mt-1 text-sm text-slate-500">
+                Cadastre brinquedos no painel administrativo para exibi-los no catálogo online.
+              </p>
+            </div>
           ) : displayedToys.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">
               <p className="font-display text-base font-semibold text-slate-900">
@@ -927,7 +934,7 @@ export function PublicCatalogView({
                 {settings.company_name}
               </p>
               <p className="mt-0.5">
-                {settings.domain || 'locabrink.com.br'} · Reservas e contratos online
+                {settings.domain ? `${settings.domain} · ` : ''}Reservas e contratos online
               </p>
             </div>
           </div>

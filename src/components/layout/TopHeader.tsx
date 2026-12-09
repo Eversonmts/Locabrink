@@ -1,10 +1,14 @@
-import { Menu, Plus } from 'lucide-react';
+import { Menu, Plus, User } from 'lucide-react';
 import type { AdminNotification, AdminSection } from '../../types/database';
 import { NotificationBell } from './NotificationBell';
 import { NAV_ITEMS } from './Sidebar';
 
 interface TopHeaderProps {
   activeSection: AdminSection;
+  unitName?: string | null;
+  ceoName?: string | null;
+  ceoRole?: string | null;
+  ceoPhotoUrl?: string | null;
   onOpenMobileMenu: () => void;
   primaryActionLabel: string;
   onPrimaryAction: () => void;
@@ -18,6 +22,10 @@ interface TopHeaderProps {
 
 export function TopHeader({
   activeSection,
+  unitName,
+  ceoName,
+  ceoRole,
+  ceoPhotoUrl,
   onOpenMobileMenu,
   primaryActionLabel,
   onPrimaryAction,
@@ -44,8 +52,8 @@ export function TopHeader({
         </button>
 
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
-          <span className="hidden text-slate-500 sm:inline whitespace-nowrap">
-            LocaBrink
+          <span className="hidden truncate max-w-[180px] text-slate-500 sm:inline whitespace-nowrap">
+            {unitName?.trim() || 'LocaBrink'}
           </span>
           <span aria-hidden="true" className="hidden text-slate-300 sm:inline">
             /
@@ -57,6 +65,33 @@ export function TopHeader({
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5">
+        {ceoName?.trim() && (
+          <div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-[#f8fafc] px-2.5 py-1.5 md:flex">
+            {ceoPhotoUrl ? (
+              <img
+                src={ceoPhotoUrl}
+                alt={ceoName}
+                referrerPolicy="no-referrer"
+                className="h-6 w-6 rounded-full object-cover border border-slate-200"
+              />
+            ) : (
+              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-200 text-slate-600">
+                <User className="h-3.5 w-3.5" />
+              </div>
+            )}
+            <div className="leading-tight">
+              <span className="block max-w-[140px] truncate text-xs font-semibold text-slate-800">
+                {ceoName.trim()}
+              </span>
+              {ceoRole?.trim() && (
+                <span className="block max-w-[140px] truncate text-[10px] text-slate-500">
+                  {ceoRole.trim()}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
         <NotificationBell
           notifications={notifications}
           unreadCount={unreadCount}

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
+import { getTodayLocalDateStr } from '../../lib/rentalScheduling';
 import type { Customer, Rental, Toy } from '../../types/database';
 
 export type QuickCreateKind = 'rental' | 'toy' | 'customer' | null;
@@ -39,7 +40,7 @@ export function QuickCreateModal({
     customers[0]?.id ?? '',
   );
   const [rentalToyId, setRentalToyId] = useState(toys[0]?.id ?? '');
-  const [rentalDate, setRentalDate] = useState('2026-12-19');
+  const [rentalDate, setRentalDate] = useState(() => getTodayLocalDateStr());
   const [rentalTotal, setRentalTotal] = useState('450');
 
   if (!kind) return null;

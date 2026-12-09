@@ -9,7 +9,6 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  extractToyDimensions,
   formatBRL,
   getPublicCatalogToyUrl,
 } from '../../lib/formatters';
@@ -44,7 +43,7 @@ export function PublicCatalogCard({
 
   const safeIndex = photos.length > 0 ? activeIndex % photos.length : 0;
   const activePhoto = photos[safeIndex];
-  const dimensions = extractToyDimensions(toy);
+  const dimensions = toy.dimensions?.trim();
 
   const handlePrev = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -168,7 +167,8 @@ export function PublicCatalogCard({
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="truncate font-medium tracking-wide text-slate-500">
             {toy.category}
-            {toy.subcategory ? ` · ${toy.subcategory}` : ''} · {dimensions}
+            {toy.subcategory ? ` · ${toy.subcategory}` : ''}
+            {dimensions ? ` · ${dimensions}` : ''}
           </span>
           <span
             className={`shrink-0 font-semibold ${
@@ -187,10 +187,11 @@ export function PublicCatalogCard({
           {toy.name}
         </button>
 
-        <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-slate-600">
-          {toy.description ||
-            'Equipamento higienizado com motor soprador e acompanhamento de montagem.'}
-        </p>
+        {toy.description?.trim() && (
+          <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-slate-600">
+            {toy.description}
+          </p>
+        )}
 
         {(toy.included_items?.length ?? 0) > 0 && (
           <p className="mt-2 truncate text-[11px] font-medium text-slate-500">

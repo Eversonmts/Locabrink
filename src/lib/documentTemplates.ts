@@ -1,4 +1,10 @@
 import {
+  DEFAULT_DELIVERY_CHECKLIST_TEMPLATE,
+  DEFAULT_PICKUP_CHECKLIST_TEMPLATE,
+  DEFAULT_PREP_CHECKLIST_TEMPLATE,
+  DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE,
+} from '../data/stage1Data';
+import {
   buildWhatsAppHref,
   formatBRL,
   formatRentalDatesLabel,
@@ -97,36 +103,66 @@ export function buildRentalKitChecklistItems(
   return result;
 }
 
-export function buildPreparationChecklist(toys: Toy[]): ChecklistItem[] {
-  const baseItems: ChecklistItem[] = [
-    {
-      id: 'prep-motor',
-      label: 'Motores sopradores testados (110V/220V)',
-      detail: 'Verificar etiqueta de voltagem e cabo sem avarias',
-    },
-    {
-      id: 'prep-ext',
-      label: 'Extensões elétricas e adaptadores de tomada',
-      detail: 'Mínimo 20 metros de cabo PP reforçado por motor',
-    },
-    {
-      id: 'prep-anchors',
-      label: 'Kit de ancoragem (estacas e sacos de areia)',
-      detail: 'Fixação obrigatória em pisos rígidos ou gramados',
-    },
-    {
-      id: 'prep-tarp',
-      label: 'Lona de proteção de solo e tapete de entrada',
-      detail: 'Higienizados e dobrados para transporte',
-    },
-  ];
+export function interpolateContractTemplate(
+  template: string | null | undefined,
+  params: {
+    rental: Rental;
+    customer: Customer;
+    toys: Toy[];
+    settings: Settings;
+  },
+): string {
+  const { rental, customer, toys, settings } = params;
+  const source =
+    template?.trim() ||
+    settings.pre_rental_contract_template?.trim() ||
+    settings.default_contract_clause?.trim() ||
+    DEFAULT_PRE_RENTAL_CONTRACT_TEMPLATE;
+
+  const toysText =
+    toys.length > 0
+      ? toys.map((t) => t.name).join(', ')
+      : 'Brinquedos da locação';
+  const datesText = `${formatRentalDatesLabel(rental)} (${formatTimeRange(
+    rental.start_date,
+    rental.end_date,
+  )})`;
+  const unitText =
+    settings.unit_name?.trim() || settings.company_name?.trim() || 'LocaBrink';
+
+  return source
+    .replace(/\{\{\s*cliente_nome\s*\}\}/gi, customer.full_name)
+    .replace(/\{\{\s*cliente_cpf\s*\}\}/gi, customer.cpf_cnpj)
+    .replace(/\{\{\s*brinquedos\s*\}\}/gi, toysText)
+    .replace(/\{\{\s*datas_evento\s*\}\}/gi, datesText)
+    .replace(/\{\{\s*valor_total\s*\}\}/gi, formatBRL(rental.total_price))
+    .replace(/\{\{\s*unidade_nome\s*\}\}/gi, unitText);
+}
+
+export function buildPreparationChecklist(
+  toys: Toy[],
+  templateItems?: string[] | null,
+): ChecklistItem[] {
+  const rawTemplates =
+    Array.isArray(templateItems) && templateItems.length > 0
+      ? templateItems
+      : DEFAULT_PREP_CHECKLIST_TEMPLATE;
+
+  const baseItems: ChecklistItem[] = rawTemplates
+    .map((label) => label.trim())
+    .filter(Boolean)
+    .map((label, idx) => ({
+      id: `prep-tpl-${idx}`,
+      label,
+      detail: 'Item padrão configurado pela unidade',
+    }));
 
   const toyItems: ChecklistItem[] = [];
   for (const toy of toys) {
     toyItems.push({
       id: `prep-toy-${toy.id}`,
       label: `Brinquedo: ${toy.name}`,
-      detail: `${toy.category}${toy.subcategory ? ` · ${toy.subcategory}` : ''} · conferir lona, zíperes de esvaziamento e rede de proteção`,
+      detail: `${toy.category}${toy.subcategory ? ` · ${toy.subcategory}` : ''} · conferir integridade e limpeza`,
     });
     const kit = Array.isArray(toy.included_items) ? toy.included_items : [];
     kit.forEach((item, idx) => {
@@ -142,33 +178,43 @@ export function buildPreparationChecklist(toys: Toy[]): ChecklistItem[] {
   return [...toyItems, ...baseItems];
 }
 
-export function buildDeliveryInspectionItems(toys: Toy[] = []): string[] {
+export function buildDeliveryInspectionItems(
+  toys: Toy[] = [],
+  templateItems?: string[] | null,
+): string[] {
   const kitLines = buildRentalKitChecklistItems(toys).map((item) =>
     item.isKitComponent
       ? `Componente conferido na entrega: ${item.label} (${item.detail})`
       : `Brinquedo entregue e montado: ${item.label}`,
   );
+  const rawTemplates =
+    Array.isArray(templateItems) && templateItems.length > 0
+      ? templateItems
+      : DEFAULT_DELIVERY_CHECKLIST_TEMPLATE;
+
   return [
     ...kitLines,
-    'Equipamento instalado em superfície plana, limpa e livre de objetos cortantes.',
-    'Motor soprador ligado em tomada compatível e protegido contra umidade.',
-    'Sistema de ancoragem devidamente fixado antes da liberação para uso.',
-    'Orientações de capacidade máxima, faixa etária e supervisão repassadas ao responsável.',
+    ...rawTemplates.map((item) => item.trim()).filter(Boolean),
   ];
 }
 
-export function buildPickupInspectionItems(toys: Toy[] = []): string[] {
+export function buildPickupInspectionItems(
+  toys: Toy[] = [],
+  templateItems?: string[] | null,
+): string[] {
   const kitLines = buildRentalKitChecklistItems(toys).map((item) =>
     item.isKitComponent
       ? `Componente recolhido na devolução: ${item.label} (${item.detail})`
       : `Brinquedo recolhido íntegro: ${item.label}`,
   );
+  const rawTemplates =
+    Array.isArray(templateItems) && templateItems.length > 0
+      ? templateItems
+      : DEFAULT_PICKUP_CHECKLIST_TEMPLATE;
+
   return [
     ...kitLines,
-    'Equipamentos recolhidos íntegros, sem rasgos, furos ou queimaduras.',
-    'Motores sopradores, extensões e acessórios conferidos e recolhidos.',
-    'Eventuais ocorrências ou danos identificados foram registrados abaixo.',
-    'Saldo financeiro da locação conferido e encerrado.',
+    ...rawTemplates.map((item) => item.trim()).filter(Boolean),
   ];
 }
 

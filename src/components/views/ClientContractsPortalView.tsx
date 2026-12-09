@@ -21,7 +21,6 @@ import {
 import {
   buildPixCopyPastePayload,
   buildWhatsAppHref,
-  extractToyDimensions,
   formatBRL,
   formatRentalDatesLabel,
   formatTimeRange,
@@ -31,6 +30,7 @@ import {
   maskWhatsAppPhone,
   PAYMENT_STATUS_META,
 } from '../../lib/formatters';
+import { interpolateContractTemplate } from '../../lib/documentTemplates';
 import {
   createRentalDocumentPdfBlobUrl,
   downloadRentalDocumentPdf,
@@ -300,11 +300,22 @@ export function ClientContractsPortalView({
   };
 
   const pixConfig = settings.payment_gateways_config.pix;
-  const pixKey = pixConfig.key_label?.trim() || '41996284825';
+  const pixEnabled =
+    settings.active_payment_methods?.pix_manual ?? pixConfig.enabled;
+  const ipEnabled =
+    settings.active_payment_methods?.infinitepay_checkout ??
+    Boolean(
+      settings.payment_gateways_config.infinitepay?.enabled ||
+        settings.enable_infinitepay ||
+        serverIpEnabled,
+    );
+  const pixKey = settings.pix_key?.trim() || pixConfig.key_label?.trim() || '';
+  const pixBeneficiary =
+    settings.pix_beneficiary?.trim() ||
+    settings.unit_name?.trim() ||
+    settings.company_name;
   const pixDiscountPct = pixConfig.discount_percent ?? 0;
-  const adminWaBase = buildWhatsAppHref(
-    settings.whatsapp_number || '5511999990000',
-  );
+  const adminWaBase = buildWhatsAppHref(settings.whatsapp_number ?? '');
 
   const signingRental = signingRentalId
     ? customerRentals.find((r) => r.id === signingRentalId) ?? null
@@ -505,12 +516,16 @@ export function ClientContractsPortalView({
                   );
                   const selectedPixAmount =
                     pixMode === 'deposit' ? depositAmount : fullPixAmount;
-                  const pixCode = buildPixCopyPastePayload({
-                    pixKey,
-                    merchantName: settings.company_name,
-                    amount: selectedPixAmount,
-                    referenceId: `LB${rental.id.slice(0, 8)}`,
-                  });
+                  const pixCode = settings.pix_copy_paste?.trim()
+                    ? settings.pix_copy_paste.trim()
+                    : pixKey
+                      ? buildPixCopyPastePayload({
+                          pixKey,
+                          merchantName: pixBeneficiary,
+                          amount: selectedPixAmount,
+                          referenceId: `LB${rental.id.slice(0, 8)}`,
+                        })
+                      : '';
 
                   const receiptWaHref = adminWaBase
                     ? `${adminWaBase}?text=${encodeURIComponent(
@@ -592,7 +607,7 @@ export function ClientContractsPortalView({
                           {rentalToys.length > 0 ? (
                             <ul className="mt-3 divide-y divide-slate-200/80">
                               {rentalToys.map((toy) => {
-                                const dimensions = extractToyDimensions(toy);
+                                const dimensions = toy.dimensions?.trim() || null;
                                 const itemSubtotal = subtotalByToyId.get(
                                   toy.id,
                                 );
@@ -787,155 +802,167 @@ export function ClientContractsPortalView({
                               </button>
                             </div>
 
-                            <div className="space-y-2.5 rounded-lg border border-slate-200 bg-[#f8fafc] p-3.5 text-xs">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span>
-                                  Chave Pix:{' '}
-                                  <strong className="font-mono text-slate-900">
-                                    {pixKey}
-                                  </strong>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopy(pixKey, rental.id, 'key')
-                                  }
-                                  className="inline-flex items-center gap-1 font-semibold text-[#2563eb] hover:underline"
-                                >
-                                  {copiedKeyId === rental.id ? (
-                                    <>
-                                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                      <span className="text-emerald-700">
-                                        Chave copiada
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="h-3.5 w-3.5" />
-                                      <span>Copiar Chave</span>
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-
-                              <div className="border-t border-slate-200 pt-2">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-slate-500">
-                                    Pix Copia e Cola ({formatBRL(selectedPixAmount)})
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleCopy(pixCode, rental.id, 'code')
-                                    }
-                                    className="inline-flex items-center gap-1 font-semibold text-[#2563eb] hover:underline"
-                                  >
-                                    {copiedCodeId === rental.id ? (
-                                      <>
-                                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                        <span className="text-emerald-700">
-                                          Código copiado
-                                        </span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3.5 w-3.5" />
-                                        <span>Copiar Código Pix</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
-                                <p className="mt-1 break-all rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-600">
-                                  {pixCode}
-                                </p>
-                              </div>
-                            </div>
-
-                            {(settings.payment_gateways_config.infinitepay
-                              ?.enabled ||
-                              settings.enable_infinitepay ||
-                              serverIpEnabled) &&
-                              onCreateInfinitePayLink && (
-                                <div className="space-y-2.5 rounded-lg border border-[#2563eb]/30 bg-[#2563eb]/5 p-3.5">
+                            {pixEnabled ? (
+                              pixKey || pixCode ? (
+                                <div className="space-y-2.5 rounded-lg border border-slate-200 bg-[#f8fafc] p-3.5 text-xs">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                                      <CreditCard className="h-4 w-4 text-[#2563eb]" />
-                                      <span>
-                                        Pagar online via InfinitePay (Pix ou Cartão até 12x)
-                                      </span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      disabled={generatingIpId === rental.id}
-                                      onClick={async () => {
-                                        setGeneratingIpId(rental.id);
-                                        setIpErrorByRental((prev) => ({
-                                          ...prev,
-                                          [rental.id]: '',
-                                        }));
-                                        try {
-                                          const url =
-                                            await onCreateInfinitePayLink(
-                                              rental.id,
-                                              pixMode,
-                                            );
-                                          setIpLinksByRental((prev) => ({
-                                            ...prev,
-                                            [rental.id]: url,
-                                          }));
-                                        } catch (err) {
-                                          setIpErrorByRental((prev) => ({
-                                            ...prev,
-                                            [rental.id]:
-                                              err instanceof Error
-                                                ? err.message
-                                                : 'Erro ao gerar link InfinitePay.',
-                                          }));
-                                        } finally {
-                                          setGeneratingIpId(null);
+                                    <span>
+                                      Chave Pix ({pixBeneficiary}):{' '}
+                                      <strong className="font-mono text-slate-900">
+                                        {pixKey || 'Utilize o código Copia e Cola abaixo'}
+                                      </strong>
+                                    </span>
+                                    {pixKey && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleCopy(pixKey, rental.id, 'key')
                                         }
-                                      }}
-                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60 whitespace-nowrap"
-                                    >
-                                      <CreditCard className="h-3.5 w-3.5" />
-                                      <span>
-                                        {generatingIpId === rental.id
-                                          ? 'Gerando link...'
-                                          : 'Gerar Checkout InfinitePay'}
-                                      </span>
-                                    </button>
+                                        className="inline-flex items-center gap-1 font-semibold text-[#2563eb] hover:underline"
+                                      >
+                                        {copiedKeyId === rental.id ? (
+                                          <>
+                                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                            <span className="text-emerald-700">
+                                              Chave copiada
+                                            </span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="h-3.5 w-3.5" />
+                                            <span>Copiar Chave</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    )}
                                   </div>
 
-                                  {ipErrorByRental[rental.id] && (
-                                    <p className="text-xs font-medium text-[#ef4444]">
-                                      {ipErrorByRental[rental.id]}
-                                    </p>
-                                  )}
-
-                                  {isSafeHttpsUrl(
-                                    ipLinksByRental[rental.id] ||
-                                      rental.payment_link_url,
-                                  ) && (
-                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#2563eb]/20 bg-white px-3 py-2 text-xs">
-                                      <span className="text-slate-700">
-                                        Checkout InfinitePay disponível:
-                                      </span>
-                                      <a
-                                        href={
-                                          (ipLinksByRental[rental.id] ||
-                                            rental.payment_link_url)!
-                                        }
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
-                                      >
-                                        <span>Abrir Checkout</span>
-                                        <ExternalLink className="h-3 w-3" />
-                                      </a>
+                                  {pixCode && (
+                                    <div className="border-t border-slate-200 pt-2">
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-slate-500">
+                                          Pix Copia e Cola ({formatBRL(selectedPixAmount)})
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleCopy(pixCode, rental.id, 'code')
+                                          }
+                                          className="inline-flex items-center gap-1 font-semibold text-[#2563eb] hover:underline"
+                                        >
+                                          {copiedCodeId === rental.id ? (
+                                            <>
+                                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                              <span className="text-emerald-700">
+                                                Código copiado
+                                              </span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Copy className="h-3.5 w-3.5" />
+                                              <span>Copiar Código Pix</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                      <p className="mt-1 break-all rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-600">
+                                        {pixCode}
+                                      </p>
                                     </div>
                                   )}
                                 </div>
-                              )}
+                              ) : (
+                                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+                                  Chave Pix não configurada pela unidade. Utilize o checkout online ou entre em contato com a equipe.
+                                </div>
+                              )
+                            ) : !ipEnabled ? (
+                              <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3 text-xs text-slate-700">
+                                Pagamento online desabilitado. Combine a quitação diretamente com nossa equipe.
+                              </div>
+                            ) : null}
+
+                            {ipEnabled && onCreateInfinitePayLink && (
+                              <div className="space-y-2.5 rounded-lg border border-[#2563eb]/30 bg-[#2563eb]/5 p-3.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                                    <CreditCard className="h-4 w-4 text-[#2563eb]" />
+                                    <span>
+                                      Pagar online via InfinitePay (Pix ou Cartão até 12x)
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={generatingIpId === rental.id}
+                                    onClick={async () => {
+                                      setGeneratingIpId(rental.id);
+                                      setIpErrorByRental((prev) => ({
+                                        ...prev,
+                                        [rental.id]: '',
+                                      }));
+                                      try {
+                                        const url =
+                                          await onCreateInfinitePayLink(
+                                            rental.id,
+                                            pixMode,
+                                          );
+                                        setIpLinksByRental((prev) => ({
+                                          ...prev,
+                                          [rental.id]: url,
+                                        }));
+                                      } catch (err) {
+                                        setIpErrorByRental((prev) => ({
+                                          ...prev,
+                                          [rental.id]:
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Erro ao gerar link InfinitePay.',
+                                        }));
+                                      } finally {
+                                        setGeneratingIpId(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60 whitespace-nowrap"
+                                  >
+                                    <CreditCard className="h-3.5 w-3.5" />
+                                    <span>
+                                      {generatingIpId === rental.id
+                                        ? 'Gerando link...'
+                                        : 'Gerar Checkout InfinitePay'}
+                                    </span>
+                                  </button>
+                                </div>
+
+                                {ipErrorByRental[rental.id] && (
+                                  <p className="text-xs font-medium text-[#ef4444]">
+                                    {ipErrorByRental[rental.id]}
+                                  </p>
+                                )}
+
+                                {isSafeHttpsUrl(
+                                  ipLinksByRental[rental.id] ||
+                                    rental.payment_link_url,
+                                ) && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#2563eb]/20 bg-white px-3 py-2 text-xs">
+                                    <span className="text-slate-700">
+                                      Checkout InfinitePay disponível:
+                                    </span>
+                                    <a
+                                      href={
+                                        (ipLinksByRental[rental.id] ||
+                                          rental.payment_link_url)!
+                                      }
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
+                                    >
+                                      <span>Abrir Checkout</span>
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
                             <div className="flex flex-wrap items-center gap-2.5">
                               <button
@@ -1125,9 +1152,19 @@ export function ClientContractsPortalView({
                 </ul>
               </div>
 
-              <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3.5 text-xs leading-relaxed text-slate-700">
-                <strong>Cláusula Principal:</strong>{' '}
-                {settings.default_contract_clause}
+              <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3.5 text-xs leading-relaxed text-slate-700 whitespace-pre-line">
+                {interpolateContractTemplate(
+                  settings.pre_rental_contract_template ||
+                    settings.default_contract_clause,
+                  {
+                    rental: signingRental,
+                    customer: verifiedCustomer,
+                    toys: signingRental.toy_ids
+                      .map((id) => toyMap.get(id))
+                      .filter((t): t is Toy => Boolean(t)),
+                    settings,
+                  },
+                )}
               </div>
 
               {sigError && (
