@@ -989,7 +989,11 @@ export default function App() {
             rentals={rentals}
             isAdmin={adminUser?.role === 'admin'}
             onDeleteCustomer={deleteCustomer}
-            onDeleteContract={deleteRental}
+            onDeleteContract={async (id) => {
+              await deleteRental(id);
+              await refreshDeliveries();
+              await refreshNotifications();
+            }}
             onSaveSettings={saveSettings}
             onSyncAllData={async () => {
               await Promise.all([
