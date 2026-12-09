@@ -26,6 +26,7 @@ import {
   resolveRentalDepositBreakdown,
 } from '../../lib/formatters';
 import {
+  addDaysToYmd,
   addHoursToDateAndTime,
   calculateContractAdjustedTotal,
   calculateMultiDateRentalPricing,
@@ -342,7 +343,17 @@ export function AdminRentalEditView({
         items_quantities: rental.items_quantities ?? null,
         start_date: startIso,
         end_date: endIso,
-        event_dates: rental.event_dates ?? null,
+        event_dates: Array.isArray(rental.event_dates) && rental.event_dates.length > 0
+          ? (() => {
+              const previousStartDate = extractLocalDateInput(rental.start_date);
+              const dayOffset = Math.round(
+                (Date.parse(`${startDate}T00:00:00Z`) -
+                  Date.parse(`${previousStartDate}T00:00:00Z`)) /
+                  86400000,
+              );
+              return rental.event_dates.map((date) => addDaysToYmd(date, dayOffset));
+            })()
+          : rental.event_dates ?? null,
         event_address: rental.event_address ?? null,
         delivery_notes: rental.delivery_notes ?? null,
         contract_number: rental.contract_number ?? null,
