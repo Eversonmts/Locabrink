@@ -52,6 +52,7 @@ interface PublicCatalogViewProps {
   rentals: Rental[];
   customers: Customer[];
   settings: Settings;
+  onOpenHome?: () => void;
   onOpenToySlug: (slug: string) => void;
   onOpenClientPortal: (prefillCpf?: string, prefillPhone?: string) => void;
   onSubmitPublicPreBooking: (params: {
@@ -68,6 +69,7 @@ export function PublicCatalogView({
   rentals,
   customers,
   settings,
+  onOpenHome,
   onOpenToySlug,
   onOpenClientPortal,
   onSubmitPublicPreBooking,
@@ -132,6 +134,26 @@ export function PublicCatalogView({
     () => toys.filter((t) => t.status !== 'inactive'),
     [toys],
   );
+
+  // Pré-seleciona o brinquedo no carrinho quando o cliente vem pelo botão "Reservar Agora" da Landing Page
+  useEffect(() => {
+    if (typeof window === 'undefined' || activeCatalogToys.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const preselectId = params.get('reservar');
+    if (!preselectId) return;
+
+    const matched = activeCatalogToys.find((t) => t.id === preselectId);
+    if (matched) {
+      reserveNow(matched.id);
+    }
+    params.delete('reservar');
+    const cleanQuery = params.toString();
+    window.history.replaceState(
+      {},
+      '',
+      cleanQuery ? `/catalogo?${cleanQuery}` : '/catalogo',
+    );
+  }, [activeCatalogToys, reserveNow]);
 
   useEffect(() => {
     let cancelled = false;
@@ -294,11 +316,15 @@ export function PublicCatalogView({
         />
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:h-16 sm:px-6 lg:px-8">
           <a
-            href="/catalogo"
+            href={onOpenHome ? '/' : '/catalogo'}
             onClick={(e) => {
               e.preventDefault();
-              setSelectedCategory('all');
-              setSearchQuery('');
+              if (onOpenHome) {
+                onOpenHome();
+              } else {
+                setSelectedCategory('all');
+                setSearchQuery('');
+              }
             }}
             className="flex min-w-0 items-center gap-2 whitespace-nowrap shrink-0"
           >

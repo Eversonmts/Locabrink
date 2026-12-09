@@ -54,7 +54,6 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
   // Form states
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<TeamRole>('vendedor');
   const [errorMessage, setErrorMessage] = useState('');
@@ -155,7 +154,6 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
         {
           full_name: fullName.trim(),
           email: email.trim(),
-          password,
           phone: phone.trim() || undefined,
           role: isBootstrap ? 'admin' : role,
         },
@@ -164,13 +162,12 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
 
       setBannerMessage(
         result.bootstrap
-          ? `Administrador inicial ${result.user?.full_name ?? fullName} cadastrado! Realize o login na aba Conexão & Equipe.`
-          : `Membro ${result.user?.full_name ?? fullName} cadastrado com sucesso e pronto para acessar o sistema.`,
+          ? `Administrador inicial ${result.user?.full_name ?? fullName} cadastrado! Entre com seu e-mail.`
+          : `Membro ${result.user?.full_name ?? fullName} cadastrado com sucesso. O acesso é feito apenas com o e-mail.`,
       );
       setIsModalOpen(false);
       setFullName('');
       setEmail('');
-      setPassword('');
       setPhone('');
       setRole('vendedor');
       await fetchTeam(accessToken);
@@ -529,7 +526,7 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
                   htmlFor="modal_team_email"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  E-mail (Login) *
+                  E-mail (Login sem senha) *
                 </label>
                 <input
                   id="modal_team_email"
@@ -540,25 +537,9 @@ export function TeamView({ onOpenSupabaseSettings }: TeamViewProps) {
                   className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
                   placeholder="joao@locabrink.com.br"
                 />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="modal_team_password"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Senha Provisória *
-                </label>
-                <input
-                  id="modal_team_password"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-                  placeholder="Mínimo 6 caracteres"
-                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  O usuário entra clicando no link enviado para este e-mail (sem senha e sem código).
+                </p>
               </div>
 
               <div>

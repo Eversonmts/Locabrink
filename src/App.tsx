@@ -11,6 +11,7 @@ import { FinanceView } from './components/views/FinanceView';
 import { InventoryView } from './components/views/InventoryView';
 import { LoginView } from './components/views/LoginView';
 import { PublicCatalogView } from './components/views/PublicCatalogView';
+import { PublicLandingView } from './components/views/PublicLandingView';
 import { PublicSignView } from './components/views/PublicSignView';
 import { PublicToyDetailView } from './components/views/PublicToyDetailView';
 import { RentalsCalendarView } from './components/views/RentalsCalendarView';
@@ -42,6 +43,7 @@ const SECTION_PATH_MAP: Record<AdminSection, string> = {
 
 type PublicRoute =
   | { kind: 'none' }
+  | { kind: 'landing' }
   | { kind: 'catalog' }
   | { kind: 'toy'; slug: string }
   | { kind: 'client_portal' }
@@ -70,9 +72,27 @@ function resolveAdminRentalEditId(pathname: string): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+function hasAuthCallbackInLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.location.hash.includes('access_token=')) return true;
+  const params = new URLSearchParams(window.location.search);
+  return params.has('code') || params.has('token_hash');
+}
+
 function resolvePublicRoute(pathname: string): PublicRoute {
-  if (pathname === '/' || pathname.startsWith('/admin')) {
+  if (pathname.startsWith('/admin')) {
     return { kind: 'none' };
+  }
+  if (pathname === '/') {
+    if (hasAuthCallbackInLocation()) {
+      window.history.replaceState(
+        {},
+        '',
+        `/admin${window.location.search}${window.location.hash}`,
+      );
+      return { kind: 'none' };
+    }
+    return { kind: 'landing' };
   }
   const signMatch = /^\/sign\/([^/]+)\/?$/.exec(pathname);
   if (signMatch) {
@@ -95,7 +115,7 @@ function resolvePublicRoute(pathname: string): PublicRoute {
   if (directSlug) {
     return { kind: 'toy', slug: decodeURIComponent(directSlug[1]) };
   }
-  return { kind: 'none' };
+  return { kind: 'landing' };
 }
 
 export default function App() {
@@ -343,6 +363,24 @@ export default function App() {
     }
   };
 
+  const handleOpenLanding = () => {
+    setPublicRoute({ kind: 'landing' });
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleOpenAdmin = () => {
+    setPublicRoute({ kind: 'none' });
+    setEditingRentalRouteId(null);
+    setActiveSection('dashboard');
+    if (!window.location.pathname.startsWith('/admin')) {
+      window.history.pushState({}, '', '/admin');
+    }
+    window.scrollTo({ top: 0 });
+  };
+
   const handleOpenPublicSign = (rentalId: string) => {
     setPublicRoute({ kind: 'sign', rentalId });
     const targetPath = `/sign/${encodeURIComponent(rentalId)}`;
@@ -351,11 +389,16 @@ export default function App() {
     }
   };
 
-  const handleOpenCatalog = () => {
-    setPublicRoute({ kind: 'catalog' });
-    if (window.location.pathname !== '/catalogo') {
-      window.history.pushState({}, '', '/catalogo');
+  const handleOpenCatalog = (preselectedToyId?: string) => {
+    const targetPath = preselectedToyId
+      ? `/catalogo?reservar=${encodeURIComponent(preselectedToyId)}`
+      : '/catalogo';
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== targetPath) {
+      window.history.pushState({}, '', targetPath);
     }
+    setPublicRoute({ kind: 'catalog' });
+    window.scrollTo({ top: 0 });
   };
 
   const handleOpenToySlug = (slug: string) => {
@@ -364,6 +407,7 @@ export default function App() {
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
+    window.scrollTo({ top: 0 });
   };
 
   const handleOpenClientPortal = (cpf?: string, phone?: string) => {
@@ -541,6 +585,20 @@ export default function App() {
     );
   }
 
+  if (publicRoute.kind === 'landing') {
+    return (
+      <PublicLandingView
+        toys={toys}
+        isToysLoading={isToysLoading}
+        settings={settings}
+        onOpenCatalog={handleOpenCatalog}
+        onOpenToySlug={handleOpenToySlug}
+        onOpenClientPortal={() => handleOpenClientPortal()}
+        onOpenAdmin={handleOpenAdmin}
+      />
+    );
+  }
+
   if (publicRoute.kind === 'toy' || publicRoute.kind === 'catalog') {
     return (
       <CartProvider>
@@ -551,7 +609,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             settings={settings}
-            onBackToCatalog={handleOpenCatalog}
+            onBackToCatalog={() => handleOpenCatalog()}
             onOpenClientPortal={handleOpenClientPortal}
             onSubmitPublicPreBooking={handlePublicPreBooking}
           />
@@ -561,6 +619,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             settings={settings}
+            onOpenHome={handleOpenLanding}
             onOpenToySlug={handleOpenToySlug}
             onOpenClientPortal={handleOpenClientPortal}
             onSubmitPublicPreBooking={handlePublicPreBooking}
@@ -596,7 +655,7 @@ export default function App() {
           setAdminUser(user);
           setAdminAuthLoading(false);
         }}
-        onOpenCatalog={handleOpenCatalog}
+        onOpenCatalog={() => handleOpenCatalog()}
       />
     );
   }
@@ -648,7 +707,7 @@ export default function App() {
             settings={settings}
             onNavigate={handleSelectSection}
             onEditRentalContract={handleOpenRentalContractEdit}
-            onOpenCatalog={handleOpenCatalog}
+            onOpenCatalog={() => handleOpenCatalog()}
           />
         )}
 

@@ -611,9 +611,9 @@ export function createApiApp(): Express {
         ? body.phone.trim().slice(0, 30)
         : null;
 
-    if (!email || !password || !fullName || !role) {
+    if (!email || !fullName || !role) {
       return res.status(400).json({
-        error: 'Todos os campos obrigatórios devem ser preenchidos.',
+        error: 'Nome completo, e-mail e perfil de acesso são obrigatórios.',
       });
     }
 
@@ -629,9 +629,9 @@ export function createApiApp(): Express {
       });
     }
 
-    if (password.length < 6 || password.length > 128) {
+    if (password && (password.length < 6 || password.length > 128)) {
       return res.status(400).json({
-        error: 'A senha deve ter no mínimo 6 caracteres.',
+        error: 'A senha deve ter entre 6 e 128 caracteres.',
       });
     }
 
@@ -674,7 +674,7 @@ export function createApiApp(): Express {
       const { data: authUser, error: authError } =
         await supabaseAdmin.auth.admin.createUser({
           email,
-          password,
+          ...(password ? { password } : {}),
           email_confirm: true,
           user_metadata: { full_name: fullName, role },
         });

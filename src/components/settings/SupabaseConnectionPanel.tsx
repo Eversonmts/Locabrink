@@ -46,11 +46,12 @@ export function SupabaseConnectionPanel({
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
-  // Sessão Supabase Auth
+  // Sessão Supabase Auth (sem senha e sem código, via link no e-mail)
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [sessionEmail, setSessionEmail] = useState<string | null>(null);
   const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  const [loginLinkSentTo, setLoginLinkSentTo] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -63,7 +64,6 @@ export function SupabaseConnectionPanel({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
   const [role, setRole] = useState<TeamRole>('operador');
   const [isCreatingUser, setIsCreatingUser] = useState(false);
   const [createSuccess, setCreateSuccess] = useState<string | null>(null);
@@ -156,22 +156,34 @@ export function SupabaseConnectionPanel({
       return;
     }
 
+    const cleanEmail = (loginLinkSentTo ?? loginEmail).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setLoginError('Informe um e-mail válido.');
+      return;
+    }
+
     setIsSigningIn(true);
     setLoginError(null);
+    setLoginNotice(null);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: loginEmail.trim(),
-        password,
+      const { error } = await supabase.auth.signInWithOtp({
+        email: cleanEmail,
+        options: {
+          shouldCreateUser: false,
+          emailRedirectTo: `${window.location.origin}/admin`,
+        },
       });
       if (error) {
         setLoginError(error.message);
         return;
       }
-      setLoginPassword('');
-      await runTest();
+      setLoginLinkSentTo(cleanEmail);
+      setLoginNotice(
+        `Link de acesso enviado para ${cleanEmail}. Clique no link no seu e-mail para autenticar.`,
+      );
     } catch (err) {
       setLoginError(
-        err instanceof Error ? err.message : 'Falha ao iniciar sessão.',
+        err instanceof Error ? err.message : 'Falha ao enviar link de acesso.',
       );
     } finally {
       setIsSigningIn(false);
@@ -197,7 +209,6 @@ export function SupabaseConnectionPanel({
         {
           full_name: fullName.trim(),
           email: email.trim(),
-          password,
           role: report?.adminCount === 0 ? 'admin' : role,
           phone: phone.trim() || undefined,
         },
@@ -206,13 +217,12 @@ export function SupabaseConnectionPanel({
 
       setCreateSuccess(
         result.bootstrap
-          ? `Administrador inicial ${result.user?.email ?? email} criado com sucesso! Você já pode fazer login acima.`
+          ? `Administrador inicial ${result.user?.email ?? email} criado com sucesso! Entre usando o e-mail acima.`
           : `Usuário ${result.user?.full_name ?? fullName} criado no Auth e na tabela profiles.`,
       );
       setFullName('');
       setEmail('');
       setPhone('');
-      setPassword('');
 
       await runTest();
       if (accessToken) {
@@ -606,30 +616,19 @@ export function SupabaseConnectionPanel({
                     id="supabase_login_email"
                     type="email"
                     required
+                    disabled={Boolean(loginLinkSentTo)}
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
                     placeholder="admin@locabrink.com.br"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
                   />
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="supabase_login_password"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Senha
-                  </label>
-                  <input
-                    id="supabase_login_password"
-                    type="password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-                  />
-                </div>
+                {loginNotice && (
+                  <p className="text-xs font-medium text-emerald-700">
+                    {loginNotice}
+                  </p>
+                )}
 
                 {loginError && (
                   <p className="text-xs font-medium text-[#ef4444]">
@@ -637,16 +636,34 @@ export function SupabaseConnectionPanel({
                   </p>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={isSigningIn || !report?.hasAnonKey}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2563eb] px-4 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-50 whitespace-nowrap"
-                >
-                  <LogIn className="h-3.5 w-3.5" />
-                  <span>
-                    {isSigningIn ? 'Entrando...' : 'Entrar no Supabase Auth'}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={isSigningIn || !report?.hasAnonKey}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2563eb] px-4 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span>
+                      {isSigningIn
+                        ? 'Enviando...'
+                        : loginLinkSentTo
+                          ? 'Reenviar link de acesso'
+                          : 'Enviar link de acesso'}
+                    </span>
+                  </button>
+                  {loginLinkSentTo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginLinkSentTo(null);
+                        setLoginNotice(null);
+                      }}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      Trocar e-mail
+                    </button>
+                  )}
+                </div>
               </form>
             )}
           </div>
@@ -747,24 +764,9 @@ export function SupabaseConnectionPanel({
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="team_password"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Senha Inicial (mínimo 6 caracteres) *
-              </label>
-              <input
-                id="team_password"
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mínimo 6 caracteres"
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
-              />
-            </div>
+            <p className="text-xs text-slate-500">
+              Acesso sem senha e sem código: o membro entra clicando no link enviado para o e-mail cadastrado pelo Supabase Auth.
+            </p>
 
             {createError && (
               <div

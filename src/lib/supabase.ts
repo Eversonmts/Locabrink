@@ -87,7 +87,10 @@ export function getSupabaseClient(): SupabaseClient | null {
 
   if (!cachedClient) {
     cachedClient = createClient(url, anonKey, {
-      auth: { persistSession: true },
+      auth: {
+        persistSession: true,
+        detectSessionInUrl: true,
+      },
     });
   }
 
@@ -311,11 +314,23 @@ export async function fetchTeamUsers(
   return (data ?? []) as TeamProfile[];
 }
 
+function generateInternalSecret(): string {
+  const bytes = new Uint8Array(18);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function createTeamUser(
   payload: {
     full_name: string;
     email: string;
-    password: string;
+    password?: string;
     role: TeamRole;
     phone?: string;
   },
@@ -368,7 +383,7 @@ export async function createTeamUser(
 
   const fullName = payload.full_name.trim();
   const email = payload.email.trim().toLowerCase();
-  const password = payload.password;
+  const password = payload.password?.trim() || generateInternalSecret();
   const phone = payload.phone?.trim() ? payload.phone.trim().slice(0, 30) : null;
 
   if (fullName.length < 2) {
@@ -377,7 +392,7 @@ export async function createTeamUser(
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Informe um e-mail válido.');
   }
-  if (password.length < 6) {
+  if (payload.password && payload.password.length < 6) {
     throw new Error('A senha deve ter no mínimo 6 caracteres.');
   }
 

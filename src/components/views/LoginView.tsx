@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
-  Eye,
-  EyeOff,
+  CheckCircle2,
   Loader2,
-  Lock,
   Mail,
+  RefreshCw,
   Store,
   UserPlus,
 } from 'lucide-react';
@@ -63,10 +63,7 @@ function InflatableCastleIllustration() {
       aria-hidden="true"
       className="animate-castle-breathe w-full max-w-[380px] select-none"
     >
-      {/* Sombra no chão */}
       <ellipse cx="210" cy="284" rx="156" ry="16" fill="#1e3a8a" fillOpacity="0.45" />
-
-      {/* Colchão base frontal */}
       <rect x="64" y="224" width="292" height="54" rx="22" fill="#f59e0b" />
       <rect
         x="72"
@@ -77,8 +74,6 @@ function InflatableCastleIllustration() {
         fill="#fbbf24"
         fillOpacity="0.6"
       />
-
-      {/* Degrau de entrada */}
       <rect x="158" y="256" width="104" height="24" rx="10" fill="#ef4444" />
       <path
         d="M172 264H248"
@@ -87,31 +82,21 @@ function InflatableCastleIllustration() {
         strokeWidth="3"
         strokeLinecap="round"
       />
-
-      {/* Parede traseira interna */}
       <rect x="108" y="114" width="204" height="122" rx="18" fill="#1d4ed8" />
-
-      {/* Torre esquerda */}
       <rect x="68" y="96" width="54" height="148" rx="22" fill="#ffffff" />
       <path
         d="M68 106C68 88 95 60 95 60C95 60 122 88 122 106H68Z"
         fill="#ef4444"
       />
-      {/* Bandeira torre esquerda */}
       <path d="M95 42V62" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" />
       <path d="M95 44L115 51L95 58V44Z" fill="#f59e0b" />
-
-      {/* Torre direita */}
       <rect x="298" y="96" width="54" height="148" rx="22" fill="#ffffff" />
       <path
         d="M298 106C298 88 325 60 325 60C325 60 352 88 352 106H298Z"
         fill="#ef4444"
       />
-      {/* Bandeira torre direita */}
       <path d="M325 42V62" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" />
       <path d="M325 44L345 51L325 58V44Z" fill="#f59e0b" />
-
-      {/* Torre central mais alta */}
       <rect x="166" y="74" width="88" height="156" rx="26" fill="#eff6ff" />
       <path
         d="M166 86C166 64 210 34 210 34C210 34 254 64 254 86H166Z"
@@ -119,8 +104,6 @@ function InflatableCastleIllustration() {
       />
       <path d="M210 18V36" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" />
       <path d="M210 20L234 27L210 34V20Z" fill="#ef4444" />
-
-      {/* Arco de entrada do pula-pula */}
       <path
         d="M148 230V166C148 138 176 116 210 116C244 116 272 138 272 166V230H148Z"
         fill="#1e40af"
@@ -131,8 +114,6 @@ function InflatableCastleIllustration() {
         strokeWidth="10"
         strokeLinecap="round"
       />
-
-      {/* Rede de proteção lateral esquerda */}
       <rect
         x="114"
         y="148"
@@ -151,8 +132,6 @@ function InflatableCastleIllustration() {
         strokeOpacity="0.4"
         strokeWidth="1.5"
       />
-
-      {/* Rede de proteção lateral direita */}
       <rect
         x="272"
         y="148"
@@ -171,16 +150,12 @@ function InflatableCastleIllustration() {
         strokeOpacity="0.4"
         strokeWidth="1.5"
       />
-
-      {/* Detalhes infláveis / gomos das torres */}
       <path
         d="M78 142H112M78 180H112M308 142H342M308 180H342"
         stroke="#cbd5e1"
         strokeWidth="3"
         strokeLinecap="round"
       />
-
-      {/* Brilho suave no topo do arco */}
       <path
         d="M180 144C189 136 200 133 210 133"
         stroke="#ffffff"
@@ -192,6 +167,8 @@ function InflatableCastleIllustration() {
   );
 }
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function LoginView({
   companyName,
   initialError = null,
@@ -201,11 +178,11 @@ export function LoginView({
   const [mode, setMode] = useState<'login' | 'bootstrap'>('login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [sentToEmail, setSentToEmail] = useState<string | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   const [canBootstrap, setCanBootstrap] = useState(false);
   const [supabaseReady, setSupabaseReady] = useState(true);
@@ -246,74 +223,114 @@ export function LoginView({
     };
   }, []);
 
-  const mapAuthError = (message: string): string => {
+  useEffect(() => {
+    if (!sentToEmail) return;
+    let active = true;
+
+    async function checkCrossTabSession() {
+      const client = await ensureSupabaseClient();
+      if (!client || !active) return;
+      const { data } = await client.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token || !active) return;
+
+      const verification = await verifyAdminSession(token);
+      if (!active) return;
+      if (verification.ok && verification.user) {
+        onAuthenticated(verification.user);
+      }
+    }
+
+    const handleFocus = () => {
+      void checkCrossTabSession();
+    };
+
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('storage', handleFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('storage', handleFocus);
+    };
+  }, [sentToEmail, onAuthenticated]);
+
+  const mapMagicLinkError = (message: string): string => {
     const lower = message.toLowerCase();
-    if (lower.includes('email logins are disabled') || lower.includes('email_provider_disabled')) {
-      return 'O login por e-mail está desativado no Supabase. Ative o provedor Email em Authentication → Providers no painel do Supabase.';
+    if (
+      lower.includes('signups not allowed for otp') ||
+      lower.includes('user not found')
+    ) {
+      return 'E-mail não cadastrado como administrador. Use o e-mail de uma conta ativa na tabela profiles.';
     }
-    if (lower.includes('invalid login credentials')) {
-      return 'E-mail ou senha incorretos. Confira os dados e tente novamente.';
+    if (
+      lower.includes('too many requests') ||
+      lower.includes('for security purposes') ||
+      lower.includes('rate limit')
+    ) {
+      return 'Aguarde alguns segundos antes de solicitar um novo link de acesso.';
     }
-    if (lower.includes('email not confirmed')) {
-      return 'Seu e-mail ainda não foi confirmado no Supabase Auth. Confirme o cadastro antes de entrar.';
-    }
-    if (lower.includes('too many requests')) {
-      return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
+    if (
+      lower.includes('email logins are disabled') ||
+      lower.includes('email_provider_disabled')
+    ) {
+      return 'O envio por e-mail está desativado no Supabase. Ative o provedor Email em Authentication → Providers.';
     }
     return message;
   };
 
-  const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const sendMagicLinkToEmail = async (targetEmail: string) => {
+    const client = await ensureSupabaseClient();
+    if (!client) {
+      setErrorMessage(
+        'Conexão com o Supabase ausente. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY para autenticar.',
+      );
+      return false;
+    }
+
+    const redirectUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/admin`
+        : undefined;
+
+    const { error } = await client.auth.signInWithOtp({
+      email: targetEmail,
+      options: {
+        shouldCreateUser: false,
+        ...(redirectUrl ? { emailRedirectTo: redirectUrl } : {}),
+      },
+    });
+
+    if (error) {
+      setErrorMessage(mapMagicLinkError(error.message));
+      return false;
+    }
+
+    setSentToEmail(targetEmail);
+    setInfoMessage(
+      `Enviamos um link de acesso direto para ${targetEmail}. Abra o e-mail e clique no botão para entrar no painel.`,
+    );
+    return true;
+  };
+
+  const handleSendEmailSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
+    setInfoMessage(null);
 
     const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail || !password) {
-      setErrorMessage('Informe e-mail e senha para entrar.');
+    if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      setErrorMessage('Informe um endereço de e-mail válido.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const client = await ensureSupabaseClient();
-      if (!client) {
-        setErrorMessage(
-          'Conexão com o Supabase ausente. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY para autenticar.',
-        );
-        return;
-      }
-
-      const { data, error } = await client.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
-
-      if (error || !data.session) {
-        setErrorMessage(
-          mapAuthError(
-            error?.message ||
-              'Falha ao autenticar. Verifique e-mail e senha e tente novamente.',
-          ),
-        );
-        return;
-      }
-
-      const verification = await verifyAdminSession(data.session.access_token);
-      if (!verification.ok || !verification.user) {
-        await client.auth.signOut();
-        setErrorMessage(
-          verification.error ||
-            'Acesso restrito a administradores. Use uma conta com perfil admin ativo.',
-        );
-        return;
-      }
-
-      onAuthenticated(verification.user);
+      await sendMagicLinkToEmail(trimmedEmail);
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Erro de conexão ao autenticar. Tente novamente.',
+          : 'Erro de conexão ao enviar link de acesso. Tente novamente.',
       );
     } finally {
       setIsSubmitting(false);
@@ -323,6 +340,7 @@ export function LoginView({
   const handleBootstrapSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
+    setInfoMessage(null);
 
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim().toLowerCase();
@@ -331,12 +349,8 @@ export function LoginView({
       setErrorMessage('Informe seu nome completo com pelo menos 2 caracteres.');
       return;
     }
-    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
       setErrorMessage('Informe um endereço de e-mail válido.');
-      return;
-    }
-    if (password.length < 6) {
-      setErrorMessage('Defina uma senha com no mínimo 6 caracteres.');
       return;
     }
 
@@ -345,47 +359,16 @@ export function LoginView({
       await createTeamUser({
         full_name: trimmedName,
         email: trimmedEmail,
-        password,
         role: 'admin',
       });
 
-      const client = await ensureSupabaseClient();
-      if (!client) {
-        setErrorMessage(
-          'Administrador criado, mas faltam VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY neste navegador.',
-        );
-        return;
-      }
-
-      const { data, error } = await client.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
-
-      if (error || !data.session) {
-        setMode('login');
-        setErrorMessage(
-          'Administrador cadastrado. Entre agora usando seu e-mail e senha.',
-        );
-        return;
-      }
-
-      const verification = await verifyAdminSession(data.session.access_token);
-      if (!verification.ok || !verification.user) {
-        await client.auth.signOut();
-        setErrorMessage(
-          verification.error ||
-            'Administrador criado, mas o perfil admin não foi validado. Verifique a tabela public.profiles.',
-        );
-        return;
-      }
-
-      onAuthenticated(verification.user);
+      setMode('login');
+      await sendMagicLinkToEmail(trimmedEmail);
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Não foi possível criar o primeiro administrador. Verifique o servidor e o Supabase.',
+          : 'Não foi possível criar o primeiro administrador. Verifique o Supabase.',
       );
     } finally {
       setIsSubmitting(false);
@@ -410,7 +393,6 @@ export function LoginView({
           </div>
         </div>
 
-        {/* Ilustração do castelo inflável visível no desktop */}
         <div className="hidden lg:flex lg:flex-col lg:items-center lg:justify-center lg:py-8">
           <InflatableCastleIllustration />
           <div className="mt-6 max-w-sm text-center">
@@ -418,7 +400,7 @@ export function LoginView({
               Agenda, contratos e cobranças em um só lugar
             </p>
             <p className="mt-1.5 text-sm leading-relaxed text-blue-100">
-              Controle inventário de brinquedos, reservas e pagamentos da sua locadora com segurança.
+              Controle inventário de brinquedos, reservas e pagamentos da sua locadora sem depender de senha fixa.
             </p>
           </div>
         </div>
@@ -439,8 +421,10 @@ export function LoginView({
             </h1>
             <p className="mt-2 text-sm text-slate-600">
               {mode === 'bootstrap'
-                ? 'Cadastre a conta principal de administrador para liberar o acesso.'
-                : 'Use seu e-mail e senha cadastrados no Supabase para acessar a gestão.'}
+                ? 'Cadastre o e-mail principal de administrador para liberar o acesso.'
+                : sentToEmail
+                  ? 'Link enviado. Basta clicar no link recebido no seu e-mail para entrar — sem senha e sem código.'
+                  : 'Informe seu e-mail de administrador para receber o link de acesso direto.'}
             </p>
           </header>
 
@@ -465,6 +449,17 @@ export function LoginView({
             </div>
           )}
 
+          {infoMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-5 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900"
+            >
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{infoMessage}</span>
+            </div>
+          )}
+
           {errorMessage && (
             <div
               role="alert"
@@ -476,7 +471,7 @@ export function LoginView({
             </div>
           )}
 
-          {canBootstrap && mode === 'login' && (
+          {canBootstrap && mode === 'login' && !sentToEmail && (
             <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-brand-primary/25 bg-blue-50/80 p-3.5 text-xs text-slate-700">
               <div className="flex items-center gap-2">
                 <UserPlus className="h-4 w-4 shrink-0 text-brand-primary" />
@@ -486,6 +481,7 @@ export function LoginView({
                 type="button"
                 onClick={() => {
                   setErrorMessage(null);
+                  setInfoMessage(null);
                   setMode('bootstrap');
                 }}
                 className="shrink-0 rounded-md font-semibold text-brand-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
@@ -495,12 +491,8 @@ export function LoginView({
             </div>
           )}
 
-          <form
-            onSubmit={mode === 'bootstrap' ? handleBootstrapSubmit : handleLoginSubmit}
-            className="space-y-4"
-            noValidate
-          >
-            {mode === 'bootstrap' && (
+          {mode === 'bootstrap' ? (
+            <form onSubmit={handleBootstrapSubmit} className="space-y-4" noValidate>
               <div>
                 <label
                   htmlFor="admin-full-name"
@@ -520,103 +512,157 @@ export function LoginView({
                   className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
                 />
               </div>
-            )}
 
-            <div>
-              <label
-                htmlFor="admin-email"
-                className="mb-1.5 block text-sm font-semibold text-slate-700"
-              >
-                E-mail
-              </label>
-              <div className="relative">
-                <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="admin-email"
-                  type="email"
-                  autoComplete="username"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@suaempresa.com.br"
-                  disabled={isSubmitting}
-                  className="h-11 w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
-                />
+              <div>
+                <label
+                  htmlFor="admin-bootstrap-email"
+                  className="mb-1.5 block text-sm font-semibold text-slate-700"
+                >
+                  E-mail
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="admin-bootstrap-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@suaempresa.com.br"
+                    disabled={isSubmitting}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
+                  />
+                </div>
               </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor="admin-password"
-                className="mb-1.5 block text-sm font-semibold text-slate-700"
+              <button
+                type="submit"
+                disabled={isSubmitting || !supabaseReady}
+                className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-primary px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Senha
-              </label>
-              <div className="relative">
-                <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="admin-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={
-                    mode === 'bootstrap' ? 'new-password' : 'current-password'
-                  }
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  disabled={isSubmitting}
-                  className="h-11 w-full rounded-xl border border-slate-300 bg-white pr-11 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
-                />
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Cadastrando...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Criar administrador</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setInfoMessage(null);
+                  setMode('login');
+                }}
+                className="mt-2 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
+              >
+                Voltar para o login
+              </button>
+            </form>
+          ) : sentToEmail ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
+                <p className="font-semibold text-slate-900">
+                  Verifique sua caixa de entrada
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  Clique no link enviado para{' '}
+                  <span className="font-semibold text-slate-900">
+                    {sentToEmail}
+                  </span>{' '}
+                  para acessar o painel imediatamente, sem digitar senha ou código.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-pressed={showPassword}
-                  aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                  className="absolute top-1/2 right-2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setErrorMessage(null);
+                    setInfoMessage(null);
+                    setSentToEmail(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
                 >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Alterar e-mail</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setErrorMessage(null);
+                    setInfoMessage(null);
+                    setIsSubmitting(true);
+                    void sendMagicLinkToEmail(sentToEmail).finally(() =>
+                      setIsSubmitting(false),
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md text-xs font-semibold text-brand-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isSubmitting ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {isSubmitting ? 'Reenviando...' : 'Reenviar link'}
+                  </span>
                 </button>
               </div>
             </div>
+          ) : (
+            <form onSubmit={handleSendEmailSubmit} className="space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="admin-email"
+                  className="mb-1.5 block text-sm font-semibold text-slate-700"
+                >
+                  E-mail
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="admin-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@suaempresa.com.br"
+                    disabled={isSubmitting}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
 
-            <button
-              type="submit"
-              disabled={isSubmitting || !supabaseReady}
-              className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-primary px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>
-                    {mode === 'bootstrap' ? 'Cadastrando...' : 'Entrando...'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {mode === 'bootstrap' ? 'Criar administrador' : 'Entrar'}
-                  </span>
-                  <ArrowRight className="h-4 w-4" />
-                </>
-              )}
-            </button>
-          </form>
-
-          {mode === 'bootstrap' && (
-            <button
-              type="button"
-              onClick={() => {
-                setErrorMessage(null);
-                setMode('login');
-              }}
-              className="mt-4 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
-            >
-              Voltar para o login
-            </button>
+              <button
+                type="submit"
+                disabled={isSubmitting || !supabaseReady}
+                className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-primary px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Enviando acesso...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Entrar</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+            </form>
           )}
 
           <div className="mt-8 border-t border-slate-200 pt-5">
