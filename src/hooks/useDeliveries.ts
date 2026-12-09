@@ -48,16 +48,28 @@ function normalizeDeliveryRow(
 ): DeliveryRecord {
   const raw = row as unknown as Record<string, unknown>;
   return {
-    ...row,
+    id: row.id,
+    rental_id: typeof raw.rental_id === 'string' ? raw.rental_id : '',
+    type: row.type,
     checked_items: normalizeCheckedItems(raw.checked_items ?? raw.checklist),
     notes:
       (typeof raw.notes === 'string' ? raw.notes : undefined) ??
       (typeof raw.driver_notes === 'string' ? raw.driver_notes : null),
     operator_id: row.operator_id ?? null,
     operator_name: row.operator_name?.trim() || 'Operador',
-    operator_signature_url: row.operator_signature_url,
+    operator_signature_url:
+      typeof raw.operator_signature_url === 'string'
+        ? raw.operator_signature_url
+        : '',
+    signed_at: typeof raw.signed_at === 'string' ? raw.signed_at : '',
     client_signature_url: row.client_signature_url ?? null,
     proof_photo_url: row.proof_photo_url ?? null,
+    created_at:
+      typeof raw.created_at === 'string'
+        ? raw.created_at
+        : new Date().toISOString(),
+    updated_at:
+      typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
   };
 }
 
@@ -221,7 +233,7 @@ export function useDeliveries() {
             .from('deliveries')
             .insert({ ...payload, tenant_id: profile.tenant_id })
             .select()
-            .returns<DeliveryRecord[]>();
+            .returns<DeliveryDatabaseRecord[]>();
 
           if (insertError) throw insertError;
           const saved = data?.[0];
