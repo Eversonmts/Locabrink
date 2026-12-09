@@ -44,8 +44,7 @@ interface SettingsViewProps {
   customers: Customer[];
   rentals: Rental[];
   isAdmin: boolean;
-  onDeleteCustomer: (id: string) => Promise<void>;
-  onDeleteContract: (id: string) => Promise<void>;
+  onSetCustomerActive: (id: string, isActive: boolean) => Promise<void>;
 }
 
 const PRESET_COLORS = [
@@ -183,8 +182,7 @@ export function SettingsView({
   customers,
   rentals,
   isAdmin,
-  onDeleteCustomer,
-  onDeleteContract,
+  onSetCustomerActive,
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<'company' | 'supabase' | 'sql' | 'data'>(
     'company',
@@ -374,8 +372,7 @@ export function SettingsView({
         <DataManagementPanel
           customers={customers}
           rentals={rentals}
-          onDeleteCustomer={onDeleteCustomer}
-          onDeleteContract={onDeleteContract}
+          onSetCustomerActive={onSetCustomerActive}
         />
       ) : activeTab === 'supabase' ? (
         <SupabaseConnectionPanel
