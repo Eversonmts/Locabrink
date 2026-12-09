@@ -7,6 +7,7 @@ import {
 } from '../lib/supabase';
 import type {
   DeliveryCheckedItem,
+  DeliveryDatabaseRecord,
   DeliveryRecord,
   DeliveryType,
 } from '../types/database';
@@ -42,22 +43,40 @@ function normalizeCheckedItems(raw: unknown): DeliveryCheckedItem[] {
   return items;
 }
 
-function normalizeDeliveryRow(row: DeliveryRecord): DeliveryRecord {
+function normalizeDeliveryRow(
+  row: DeliveryRecord | DeliveryDatabaseRecord,
+): DeliveryRecord {
+  const raw = row as unknown as Record<string, unknown>;
   return {
-    ...row,
-    checked_items: normalizeCheckedItems(row.checked_items),
-    notes: row.notes ?? null,
+    id: row.id,
+    rental_id: typeof raw.rental_id === 'string' ? raw.rental_id : '',
+    type: row.type,
+    checked_items: normalizeCheckedItems(raw.checked_items ?? raw.checklist),
+    notes:
+      (typeof raw.notes === 'string' ? raw.notes : undefined) ??
+      (typeof raw.driver_notes === 'string' ? raw.driver_notes : null),
     operator_id: row.operator_id ?? null,
     operator_name: row.operator_name?.trim() || 'Operador',
-    operator_signature_url: row.operator_signature_url,
+    operator_signature_url:
+      typeof raw.operator_signature_url === 'string'
+        ? raw.operator_signature_url
+        : '',
+    signed_at: typeof raw.signed_at === 'string' ? raw.signed_at : '',
     client_signature_url: row.client_signature_url ?? null,
     proof_photo_url: row.proof_photo_url ?? null,
+    created_at:
+      typeof raw.created_at === 'string'
+        ? raw.created_at
+        : new Date().toISOString(),
+    updated_at:
+      typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
   };
 }
 
 export interface SaveDeliveryChecklistInput {
   existingId?: string | null;
   rentalId: string;
+  scheduledDate: string;
   type: DeliveryType;
   checkedItems: DeliveryCheckedItem[];
   notes: string;
@@ -89,7 +108,7 @@ export function useDeliveries() {
         .from('deliveries')
         .select('*')
         .order('signed_at', { ascending: false })
-        .returns<DeliveryRecord[]>();
+         .returns<DeliveryDatabaseRecord[]>();
 
       if (fetchError) throw fetchError;
       if (Array.isArray(data)) {
@@ -153,9 +172,10 @@ export function useDeliveries() {
         const nowIso = new Date().toISOString();
         const payload = {
           rental_id: input.rentalId,
+          scheduled_date: input.scheduledDate,
           type: input.type,
-          checked_items: input.checkedItems,
-          notes: input.notes.trim() || null,
+          checklist: input.checkedItems,
+          driver_notes: input.notes.trim() || null,
           operator_id: input.operatorId || null,
           operator_name: input.operatorName.trim(),
           operator_signature_url: operatorSigUrl,
@@ -173,23 +193,47 @@ export function useDeliveries() {
               .update(payload)
               .eq('id', input.existingId)
               .select()
-              .returns<DeliveryRecord[]>();
+               .returns<DeliveryDatabaseRecord[]>();
             if (updateError) throw updateError;
             const updated = data?.[0];
-            if (updated) {
-              const normalized = normalizeDeliveryRow(updated);
-              setDeliveries((prev) =>
-                prev.map((d) => (d.id === normalized.id ? normalized : d)),
+            if (!updated) {
+              throw new Error(
+                'O checklist informado não foi encontrado ou não pode ser atualizado. Atualize a lista e tente novamente.',
               );
-              return normalized;
             }
+            const normalized = normalizeDeliveryRow(updated);
+            setDeliveries((prev) =>
+              prev.some((d) => d.id === normalized.id)
+                ? prev.map((d) => (d.id === normalized.id ? normalized : d))
+                : [normalized, ...prev],
+            );
+            return normalized;
+          }
+
+          const {
+            data: { user },
+            error: authError,
+          } = await supabase.auth.getUser();
+          if (authError) throw authError;
+          if (!user) {
+            throw new Error('Sessão não autenticada. Entre novamente para salvar o checklist.');
+          }
+
+          const { data: profile, error: profileError } = await supabase
+            .from('profiles')
+            .select('tenant_id')
+            .eq('id', user.id)
+            .single();
+          if (profileError) throw profileError;
+          if (!profile?.tenant_id) {
+            throw new Error('Não foi possível identificar a unidade responsável pelo checklist.');
           }
 
           const { data, error: insertError } = await supabase
             .from('deliveries')
-            .insert(payload)
+            .insert({ ...payload, tenant_id: profile.tenant_id })
             .select()
-            .returns<DeliveryRecord[]>();
+            .returns<DeliveryDatabaseRecord[]>();
 
           if (insertError) throw insertError;
           const saved = data?.[0];
@@ -202,10 +246,19 @@ export function useDeliveries() {
         }
 
         const localRecord = normalizeDeliveryRow({
-          ...payload,
           id: input.existingId || generateLocalId(),
+          rental_id: input.rentalId,
+          type: input.type,
+          checked_items: input.checkedItems,
+          notes: input.notes.trim() || null,
+          operator_id: input.operatorId || null,
+          operator_name: input.operatorName.trim(),
+          operator_signature_url: operatorSigUrl,
+          signed_at: nowIso,
+          client_signature_url: clientSigUrl,
+          proof_photo_url: proofPhotoUrl,
           created_at: nowIso,
-        });
+        } as DeliveryRecord);
         setDeliveries((prev) =>
           input.existingId
             ? prev.map((d) => (d.id === localRecord.id ? localRecord : d))

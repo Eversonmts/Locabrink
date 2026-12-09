@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { extractLocalDateInput } from '../../lib/rentalScheduling';
 import {
   Camera,
   CheckCircle2,
@@ -333,6 +334,7 @@ export function DeliveryChecklistModal({
       await onSaveDeliveryChecklist({
         existingId: existingRecord?.id ?? null,
         rentalId: rental.id,
+        scheduledDate: extractLocalDateInput(rental.start_date),
         type: mode,
         checkedItems: serializedItems,
         notes: notes.trim(),
