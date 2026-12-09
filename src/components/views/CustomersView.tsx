@@ -7,7 +7,6 @@ import {
   Phone,
   Plus,
   Search,
-  Trash2,
   User,
 } from 'lucide-react';
 import {
@@ -39,7 +38,6 @@ interface CustomersViewProps {
     id: string,
     values: CustomerFormValues,
   ) => Promise<Customer>;
-  onDeleteCustomer: (id: string) => Promise<void>;
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
 }
@@ -54,7 +52,6 @@ export function CustomersView({
   onClearError,
   onCreateCustomer,
   onUpdateCustomer,
-  onDeleteCustomer,
   externalCreateOpen = false,
   onCloseExternalCreate,
 }: CustomersViewProps) {
@@ -64,10 +61,6 @@ export function CustomersView({
   );
   const [localFormOpen, setLocalFormOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deleteGuardMessage, setDeleteGuardMessage] = useState<string | null>(
-    null,
-  );
 
   const isFormOpen = localFormOpen || externalCreateOpen;
 
@@ -139,21 +132,6 @@ export function CustomersView({
     }
   };
 
-  const handleAttemptDelete = async (customer: Customer) => {
-    const linkedRentals = rentalsByCustomer.get(customer.id) ?? [];
-    if (linkedRentals.length > 0) {
-      setDeleteGuardMessage(
-        `Não é possível excluir "${customer.full_name}" pois existem ${linkedRentals.length} locação(ões) vinculada(s) no histórico.`,
-      );
-      setConfirmDeleteId(null);
-      return;
-    }
-
-    await onDeleteCustomer(customer.id);
-    setConfirmDeleteId(null);
-    setDeleteGuardMessage(null);
-  };
-
   const selectedWhatsAppHref = selectedCustomer
     ? buildWhatsAppHref(selectedCustomer.phone)
     : null;
@@ -193,16 +171,15 @@ export function CustomersView({
         </div>
       </div>
 
-      {(error || deleteGuardMessage) && (
+      {error && (
         <div
           role="alert"
           className="flex items-center justify-between gap-4 rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 px-4 py-3 text-xs font-medium text-[#ef4444]"
         >
-          <span>{error ?? deleteGuardMessage}</span>
+          <span>{error}</span>
           <button
             type="button"
             onClick={() => {
-              setDeleteGuardMessage(null);
               onClearError?.();
             }}
             className="underline hover:no-underline"
@@ -255,8 +232,6 @@ export function CustomersView({
                         key={customer.id}
                         onClick={() => {
                           setSelectedId(customer.id);
-                          setConfirmDeleteId(null);
-                          setDeleteGuardMessage(null);
                         }}
                         className={`h-12 cursor-pointer transition-colors ${
                           isSelected ? 'bg-[#2563eb]/5' : 'hover:bg-slate-50'
@@ -292,18 +267,7 @@ export function CustomersView({
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedId(customer.id);
-                                setDeleteGuardMessage(null);
-                                setConfirmDeleteId(customer.id);
-                              }}
-                              aria-label={`Excluir ${customer.full_name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-[#ef4444] hover:bg-[#ef4444]/10"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+
                           </div>
                         </td>
                       </tr>
@@ -340,30 +304,6 @@ export function CustomersView({
                   Editar
                 </button>
               </div>
-
-              {confirmDeleteId === selectedCustomer.id && (
-                <div className="mt-3 flex items-center justify-between rounded-lg border border-[#ef4444]/30 bg-[#ef4444]/5 px-3 py-2 text-xs">
-                  <span className="font-medium text-[#ef4444]">
-                    Excluir cadastro?
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="text-slate-600 hover:text-slate-900"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleAttemptDelete(selectedCustomer)}
-                      className="rounded bg-[#ef4444] px-2.5 py-1 font-semibold text-white hover:bg-red-600"
-                    >
-                      Confirmar
-                    </button>
-                  </div>
-                </div>
-              )}
 
               <dl className="mt-4 space-y-3.5 text-sm">
                 <div>
