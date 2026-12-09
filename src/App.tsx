@@ -19,7 +19,7 @@ import { SettingsView } from './components/views/SettingsView';
 import { TeamView } from './components/views/TeamView';
 import { TransportView } from './components/views/TransportView';
 import { CartProvider } from './context/CartContext';
-import { useCustomers } from './hooks/useCustomers';
+import { lookupCustomerByCpfSupabase, useCustomers } from './hooks/useCustomers';
 import { useDeliveries } from './hooks/useDeliveries';
 import { useFinancialData } from './hooks/useFinancial';
 import { useNotifications } from './hooks/useNotifications';
@@ -492,12 +492,16 @@ export default function App() {
     totalPrice: number;
   }): Promise<Rental> => {
     const normalizedDoc = params.customerValues.cpf_cnpj.replace(/\D/g, '');
-    const existingCustomer = customers.find(
-      (c) => c.cpf_cnpj.replace(/\D/g, '') === normalizedDoc,
+    const localExisting = customers.find(
+      (c) => (c.cpf || c.cpf_cnpj).replace(/\D/g, '') === normalizedDoc,
     );
+    const existingCustomer =
+      localExisting ??
+      (await lookupCustomerByCpfSupabase(params.customerValues.cpf_cnpj));
 
-    const customer =
-      existingCustomer ?? (await createCustomer(params.customerValues));
+    const customer = existingCustomer
+      ? await updateCustomer(existingCustomer.id, params.customerValues)
+      : await createCustomer(params.customerValues);
 
     const sortedDates = sortUniqueDates(params.eventDates);
     if (sortedDates.length === 0 || !areDatesSequential(sortedDates)) {
@@ -513,6 +517,8 @@ export default function App() {
       start_date: params.startIso,
       end_date: params.endIso,
       event_dates: sortedDates.length > 0 ? sortedDates : null,
+      event_address: params.customerValues.event_address.trim() || null,
+      delivery_notes: params.customerValues.notes.trim() || null,
       discount_amount: Math.max(0, Number(params.discountAmount) || 0),
       total_price: params.totalPrice,
       status: 'pendente_analise',

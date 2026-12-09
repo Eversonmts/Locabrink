@@ -71,22 +71,27 @@ CREATE POLICY "Admin full access on toy_categories"
   WITH CHECK (true);
 
 -- ----------------------------------------------------------------------------
--- 2. TABELA: customers (Cadastro CRM de Clientes)
+-- 2. TABELA: customers (CONTA DO CLIENTE / RECOMPRA RÁPIDA)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.customers (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  full_name text NOT NULL,
-  cpf_cnpj text NOT NULL UNIQUE,
-  phone text NOT NULL,
-  email text,
-  address text,
-  event_address text,
-  notes text,
-  created_at timestamptz NOT NULL DEFAULT now()
+  cpf varchar(20) UNIQUE NOT NULL,
+  full_name varchar(180) NOT NULL,
+  phone varchar(30) NOT NULL,
+  email varchar(150),
+  cep varchar(15),
+  street varchar(200),
+  number varchar(30),
+  complement varchar(100),
+  neighborhood varchar(120),
+  city varchar(120),
+  state varchar(10),
+  created_at timestamptz DEFAULT now(),
+  updated_at timestamptz DEFAULT now()
 );
 
-COMMENT ON TABLE public.customers IS 'Clientes contratantes (PF/PJ) com endereço residencial e de evento.';
-CREATE INDEX IF NOT EXISTS idx_customers_cpf_cnpj ON public.customers (cpf_cnpj);
+COMMENT ON TABLE public.customers IS 'Clientes contratantes (PF/PJ) para conta do cliente e recompra rápida.';
+CREATE INDEX IF NOT EXISTS idx_customers_cpf ON public.customers (cpf);
 CREATE INDEX IF NOT EXISTS idx_customers_full_name ON public.customers (full_name);
 
 -- ----------------------------------------------------------------------------
@@ -246,13 +251,14 @@ CREATE POLICY "Admin full access on toys"
   USING (true)
   WITH CHECK (true);
 
-DROP POLICY IF EXISTS "Admin full access on customers" ON public.customers;
-CREATE POLICY "Admin full access on customers"
+DROP POLICY IF EXISTS "Acesso_Direto_customers" ON public.customers;
+CREATE POLICY "Acesso_Direto_customers"
   ON public.customers
   FOR ALL
-  TO authenticated
   USING (true)
   WITH CHECK (true);
+
+GRANT ALL ON TABLE public.customers TO anon, authenticated, service_role;
 
 DROP POLICY IF EXISTS "Admin full access on rentals" ON public.rentals;
 CREATE POLICY "Admin full access on rentals"
@@ -374,12 +380,7 @@ CREATE POLICY "Public catalog read rental dates"
   TO anon
   USING (status IN ('pending', 'pendente_analise', 'confirmed', 'in_progress'));
 
-DROP POLICY IF EXISTS "Public catalog insert customer" ON public.customers;
-CREATE POLICY "Public catalog insert customer"
-  ON public.customers
-  FOR INSERT
-  TO anon
-  WITH CHECK (true);
+-- Acesso público a clientes gerenciado pela política Acesso_Direto_customers acima.
 
 DROP POLICY IF EXISTS "Public catalog insert pending rental" ON public.rentals;
 CREATE POLICY "Public catalog insert pending rental"
@@ -421,7 +422,7 @@ BEGIN
   SELECT *
     INTO v_customer
   FROM public.customers c
-  WHERE regexp_replace(c.cpf_cnpj, '\D', '', 'g') = v_doc
+  WHERE regexp_replace(c.cpf, '\D', '', 'g') = v_doc
     AND right(regexp_replace(c.phone, '\D', '', 'g'), 8) = right(v_phone, 8)
   LIMIT 1;
 

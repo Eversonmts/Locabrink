@@ -1,20 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
   ExternalLink,
   FileText,
+  Loader2,
   MessageCircle,
+  Search,
   Sparkles,
   Tag,
+  UserCheck,
   X,
 } from 'lucide-react';
+import { lookupCustomerByCpfSupabase } from '../../hooks/useCustomers';
 import {
   buildWhatsAppHref,
   formatBRL,
   formatShortDate,
+  formatStructuredCustomerAddress,
   isValidCpfCnpjLength,
   isValidWhatsAppPhone,
+  maskCep,
   maskCpfCnpj,
   maskWhatsAppPhone,
 } from '../../lib/formatters';
@@ -78,13 +84,27 @@ export function PublicBookingModal({
   const [cpfCnpj, setCpfCnpj] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
-  const [address, setAddress] = useState('');
+
+  const [cep, setCep] = useState('');
+  const [street, setStreet] = useState('');
+  const [number, setNumber] = useState('');
+  const [complement, setComplement] = useState('');
+  const [neighborhood, setNeighborhood] = useState('');
+  const [city, setCity] = useState('');
+  const [stateUf, setStateUf] = useState('');
+
   const [eventAddress, setEventAddress] = useState(initialEventLocation);
   const [sameAddress, setSameAddress] = useState(false);
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [isLookingUpCpf, setIsLookingUpCpf] = useState(false);
+  const [matchedCustomer, setMatchedCustomer] = useState<Customer | null>(null);
+  const [isFetchingCep, setIsFetchingCep] = useState(false);
+  const lastLookedUpCpfRef = useRef<string>('');
+  const lastLookedUpCepRef = useRef<string>('');
 
   const [createdRental, setCreatedRental] = useState<Rental | null>(null);
   const [whatsappRedirectUrl, setWhatsappRedirectUrl] = useState<string | null>(
@@ -100,6 +120,81 @@ export function PublicBookingModal({
     setErrors({});
     setSubmitError(null);
   }, [isOpen, initialEventLocation]);
+
+  const applyCustomerToForm = useCallback((customer: Customer) => {
+    setMatchedCustomer(customer);
+    setFullName(customer.full_name || '');
+    setPhone(maskWhatsAppPhone(customer.phone || ''));
+    setEmail(customer.email || '');
+    setCep(customer.cep ? maskCep(customer.cep) : '');
+    setStreet(customer.street || '');
+    setNumber(customer.number || '');
+    setComplement(customer.complement || '');
+    setNeighborhood(customer.neighborhood || '');
+    setCity(customer.city || '');
+    setStateUf(customer.state || '');
+    if (!customer.street && customer.address) {
+      setStreet(customer.address);
+    }
+  }, []);
+
+  const handleLookupCpf = useCallback(
+    async (rawCpf: string) => {
+      const digits = rawCpf.replace(/\D/g, '');
+      if (digits.length !== 11 && digits.length !== 14) return;
+      if (lastLookedUpCpfRef.current === digits) return;
+      lastLookedUpCpfRef.current = digits;
+
+      const localMatch = customers.find((c) => {
+        const doc = (c.cpf || c.cpf_cnpj || '').replace(/\D/g, '');
+        return doc === digits;
+      });
+      if (localMatch) {
+        applyCustomerToForm(localMatch);
+        return;
+      }
+
+      setIsLookingUpCpf(true);
+      try {
+        const remoteMatch = await lookupCustomerByCpfSupabase(digits);
+        if (remoteMatch) {
+          applyCustomerToForm(remoteMatch);
+        } else {
+          setMatchedCustomer(null);
+        }
+      } finally {
+        setIsLookingUpCpf(false);
+      }
+    },
+    [applyCustomerToForm, customers],
+  );
+
+  const handleLookupCep = useCallback(async (rawCep: string) => {
+    const digits = rawCep.replace(/\D/g, '');
+    if (digits.length !== 8 || lastLookedUpCepRef.current === digits) return;
+    lastLookedUpCepRef.current = digits;
+    setIsFetchingCep(true);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        erro?: boolean;
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        uf?: string;
+      };
+      if (data.erro) return;
+      if (data.logradouro) setStreet((prev) => prev || data.logradouro || '');
+      if (data.bairro) setNeighborhood((prev) => prev || data.bairro || '');
+      if (data.localidade) setCity((prev) => prev || data.localidade || '');
+      if (data.uf) setStateUf((prev) => prev || data.uf || '');
+    } catch {
+      // Busca de CEP é opcional; falha de rede não bloqueia o preenchimento manual.
+    } finally {
+      setIsFetchingCep(false);
+    }
+  }, []);
 
   const sortedDates = useMemo(() => sortUniqueDates(eventDates), [eventDates]);
 
@@ -122,6 +217,20 @@ export function PublicBookingModal({
     [selectedToys, sortedDates, normalizedQuantities],
   );
 
+  const formattedBillingAddress = useMemo(
+    () =>
+      formatStructuredCustomerAddress({
+        street,
+        number,
+        complement,
+        neighborhood,
+        city,
+        state: stateUf,
+        cep,
+      }),
+    [street, number, complement, neighborhood, city, stateUf, cep],
+  );
+
   if (!isOpen) return null;
 
   const firstDate = sortedDates[0] ?? '';
@@ -129,11 +238,14 @@ export function PublicBookingModal({
   const startIso = combineDateAndTimeToIso(firstDate, '09:00');
   const endIso = combineDateAndTimeToIso(lastDate, '19:00');
   const resolvedEventAddress = sameAddress
-    ? address.trim()
+    ? formattedBillingAddress
     : eventAddress.trim();
 
   const datesFormattedSummary = sortedDates
-    .map((d, i) => `${formatShortDate(d)} (${pricing.perDate[i]?.badgeLabel ?? 'Valor normal'})`)
+    .map(
+      (d, i) =>
+        `${formatShortDate(d)} (${pricing.perDate[i]?.badgeLabel ?? 'Valor normal'})`,
+    )
     .join(' | ');
 
   const buildAdminWhatsAppUrl = (rentalId: string): string | null => {
@@ -154,8 +266,8 @@ export function PublicBookingModal({
       `👤 *Cliente:* ${fullName.trim()}`,
       `🪪 *CPF/CNPJ:* ${cpfCnpj.trim()}`,
       `📱 *WhatsApp:* ${phone.trim()}`,
-      `📧 *E-mail:* ${email.trim()}`,
-      `🏠 *Endereço:* ${address.trim()}`,
+      email.trim() ? `📧 *E-mail:* ${email.trim()}` : '',
+      `🏠 *Endereço:* ${formattedBillingAddress}`,
       `📍 *Local do Evento:* ${resolvedEventAddress}`,
       `📅 *Datas do Evento (${pricing.totalDays} ${pricing.totalDays === 1 ? 'data' : 'datas'}):* ${sortedDates.map((d) => formatShortDate(d)).join(', ')}`,
       `🎪 *Brinquedos (${selectedToys.length} ${selectedToys.length === 1 ? 'item' : 'itens no combo'}):*`,
@@ -179,20 +291,23 @@ export function PublicBookingModal({
 
   const validate = (): boolean => {
     const next: Record<string, string> = {};
+    if (!isValidCpfCnpjLength(cpfCnpj)) {
+      next.cpfCnpj = 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.';
+    }
     if (fullName.trim().length < 3) {
       next.fullName = 'Informe seu nome completo.';
-    }
-    if (!isValidCpfCnpjLength(cpfCnpj)) {
-      next.cpfCnpj = 'Informe um CPF ou CNPJ válido.';
     }
     if (!isValidWhatsAppPhone(phone)) {
       next.phone = 'Informe seu telefone/WhatsApp com DDD.';
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       next.email = 'Informe um e-mail válido.';
     }
-    if (address.trim().length < 5) {
-      next.address = 'Informe seu endereço completo.';
+    if (!street.trim()) {
+      next.street = 'Informe a rua/logradouro do seu endereço.';
+    }
+    if (!city.trim()) {
+      next.city = 'Informe a cidade.';
     }
     if (resolvedEventAddress.length < 5) {
       next.eventAddress = 'Informe o endereço do evento.';
@@ -243,10 +358,18 @@ export function PublicBookingModal({
       const savedRental = await onSubmitPublicPreBooking({
         customerValues: {
           full_name: fullName.trim(),
+          cpf: cpfCnpj.trim(),
           cpf_cnpj: cpfCnpj.trim(),
           phone: phone.trim(),
           email: email.trim(),
-          address: address.trim(),
+          cep: cep.trim(),
+          street: street.trim(),
+          number: number.trim(),
+          complement: complement.trim(),
+          neighborhood: neighborhood.trim(),
+          city: city.trim(),
+          state: stateUf.trim().toUpperCase(),
+          address: formattedBillingAddress,
           event_address: resolvedEventAddress,
           notes: notes.trim(),
         },
@@ -328,7 +451,12 @@ export function PublicBookingModal({
                   </strong>
                 </p>
                 <p className="mt-1 text-xs text-slate-600">
-                  Status inicial: <strong>Em Análise pela Equipe {settings.company_name || 'LocaBrink'}</strong>. Assim que o contrato for liberado, você poderá assinar digitalmente e acompanhar o pagamento em <strong>Meus Contratos</strong>.
+                  Status inicial:{' '}
+                  <strong>
+                    Em Análise pela Equipe {settings.company_name || 'LocaBrink'}
+                  </strong>
+                  . Assim que o contrato for liberado, você poderá assinar digitalmente e acompanhar o pagamento em{' '}
+                  <strong>Meus Contratos</strong>.
                 </p>
               </div>
             </div>
@@ -495,6 +623,72 @@ export function PublicBookingModal({
               </div>
             )}
 
+            {/* Conta do Cliente / Recompra Rápida por CPF */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="pub-cpf"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  CPF / CNPJ * <span className="font-normal text-slate-500">(já é cliente? digite para preenchimento rápido)</span>
+                </label>
+                {isLookingUpCpf && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563eb]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Buscando...
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 flex gap-2">
+                <input
+                  id="pub-cpf"
+                  type="text"
+                  inputMode="numeric"
+                  value={cpfCnpj}
+                  onChange={(e) => {
+                    const masked = maskCpfCnpj(e.target.value);
+                    setCpfCnpj(masked);
+                    const digits = masked.replace(/\D/g, '');
+                    if (digits.length < 11) {
+                      lastLookedUpCpfRef.current = '';
+                      setMatchedCustomer(null);
+                    } else if (digits.length === 11 || digits.length === 14) {
+                      void handleLookupCpf(masked);
+                    }
+                  }}
+                  placeholder="000.000.000-00"
+                  className={`h-10 flex-1 rounded-lg border bg-white px-3 font-mono text-sm tabular-nums focus:outline-none ${
+                    errors.cpfCnpj
+                      ? 'border-[#ef4444]'
+                      : 'border-slate-200 focus:border-[#2563eb]'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    lastLookedUpCpfRef.current = '';
+                    void handleLookupCpf(cpfCnpj);
+                  }}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>Buscar</span>
+                </button>
+              </div>
+              {errors.cpfCnpj && (
+                <p className="mt-1 text-xs text-[#ef4444]">{errors.cpfCnpj}</p>
+              )}
+
+              {matchedCustomer && (
+                <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                  <UserCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>
+                    Bem-vindo(a) de volta, <strong>{matchedCustomer.full_name}</strong>! Seus dados foram preenchidos automaticamente para recompra rápida.
+                  </span>
+                </div>
+              )}
+            </div>
+
             <div>
               <label
                 htmlFor="pub-name"
@@ -522,31 +716,6 @@ export function PublicBookingModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label
-                  htmlFor="pub-cpf"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  CPF / CNPJ *
-                </label>
-                <input
-                  id="pub-cpf"
-                  type="text"
-                  inputMode="numeric"
-                  value={cpfCnpj}
-                  onChange={(e) => setCpfCnpj(maskCpfCnpj(e.target.value))}
-                  placeholder="000.000.000-00"
-                  className={`mt-1 h-10 w-full rounded-lg border px-3 font-mono text-sm tabular-nums focus:outline-none ${
-                    errors.cpfCnpj
-                      ? 'border-[#ef4444]'
-                      : 'border-slate-200 focus:border-[#2563eb]'
-                  }`}
-                />
-                {errors.cpfCnpj && (
-                  <p className="mt-1 text-xs text-[#ef4444]">{errors.cpfCnpj}</p>
-                )}
-              </div>
-
-              <div>
-                <label
                   htmlFor="pub-phone"
                   className="block text-xs font-semibold text-slate-700"
                 >
@@ -569,54 +738,197 @@ export function PublicBookingModal({
                   <p className="mt-1 text-xs text-[#ef4444]">{errors.phone}</p>
                 )}
               </div>
+
+              <div>
+                <label
+                  htmlFor="pub-email"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  E-mail
+                </label>
+                <input
+                  id="pub-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="seuemail@exemplo.com"
+                  className={`mt-1 h-10 w-full rounded-lg border px-3 text-sm focus:outline-none ${
+                    errors.email
+                      ? 'border-[#ef4444]'
+                      : 'border-slate-200 focus:border-[#2563eb]'
+                  }`}
+                />
+                {errors.email && (
+                  <p className="mt-1 text-xs text-[#ef4444]">{errors.email}</p>
+                )}
+              </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="pub-email"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                E-mail *
-              </label>
-              <input
-                id="pub-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="seuemail@exemplo.com"
-                className={`mt-1 h-10 w-full rounded-lg border px-3 text-sm focus:outline-none ${
-                  errors.email
-                    ? 'border-[#ef4444]'
-                    : 'border-slate-200 focus:border-[#2563eb]'
-                }`}
-              />
-              {errors.email && (
-                <p className="mt-1 text-xs text-[#ef4444]">{errors.email}</p>
-              )}
-            </div>
+            {/* Endereço Estruturado (colunas da tabela customers) */}
+            <div className="space-y-3 rounded-xl border border-slate-200 p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800">
+                  Seu Endereço
+                </span>
+                {isFetchingCep && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#2563eb]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Consultando CEP...
+                  </span>
+                )}
+              </div>
 
-            <div>
-              <label
-                htmlFor="pub-billing-address"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Endereço Completo *
-              </label>
-              <input
-                id="pub-billing-address"
-                type="text"
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="Rua, número, complemento, bairro e cidade"
-                className={`mt-1 h-10 w-full rounded-lg border px-3 text-sm focus:outline-none ${
-                  errors.address
-                    ? 'border-[#ef4444]'
-                    : 'border-slate-200 focus:border-[#2563eb]'
-                }`}
-              />
-              {errors.address && (
-                <p className="mt-1 text-xs text-[#ef4444]">{errors.address}</p>
-              )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="pub-cep"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    CEP
+                  </label>
+                  <input
+                    id="pub-cep"
+                    type="text"
+                    inputMode="numeric"
+                    value={cep}
+                    onChange={(e) => {
+                      const masked = maskCep(e.target.value);
+                      setCep(masked);
+                      const digits = masked.replace(/\D/g, '');
+                      if (digits.length === 8) {
+                        void handleLookupCep(masked);
+                      } else {
+                        lastLookedUpCepRef.current = '';
+                      }
+                    }}
+                    placeholder="00000-000"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm tabular-nums focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="pub-street"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Rua / Logradouro *
+                  </label>
+                  <input
+                    id="pub-street"
+                    type="text"
+                    value={street}
+                    onChange={(e) => setStreet(e.target.value)}
+                    placeholder="Av. ou Rua..."
+                    className={`mt-1 h-9 w-full rounded-lg border px-3 text-sm focus:outline-none ${
+                      errors.street
+                        ? 'border-[#ef4444]'
+                        : 'border-slate-200 focus:border-[#2563eb]'
+                    }`}
+                  />
+                  {errors.street && (
+                    <p className="mt-1 text-xs text-[#ef4444]">{errors.street}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="pub-number"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Número
+                  </label>
+                  <input
+                    id="pub-number"
+                    type="text"
+                    value={number}
+                    onChange={(e) => setNumber(e.target.value)}
+                    placeholder="123"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pub-complement"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Complemento
+                  </label>
+                  <input
+                    id="pub-complement"
+                    type="text"
+                    value={complement}
+                    onChange={(e) => setComplement(e.target.value)}
+                    placeholder="Casa, Apto..."
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+
+                <div className="col-span-2 sm:col-span-1">
+                  <label
+                    htmlFor="pub-neighborhood"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Bairro
+                  </label>
+                  <input
+                    id="pub-neighborhood"
+                    type="text"
+                    value={neighborhood}
+                    onChange={(e) => setNeighborhood(e.target.value)}
+                    placeholder="Centro"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label
+                    htmlFor="pub-city"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Cidade *
+                  </label>
+                  <input
+                    id="pub-city"
+                    type="text"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="Curitiba"
+                    className={`mt-1 h-9 w-full rounded-lg border px-3 text-sm focus:outline-none ${
+                      errors.city
+                        ? 'border-[#ef4444]'
+                        : 'border-slate-200 focus:border-[#2563eb]'
+                    }`}
+                  />
+                  {errors.city && (
+                    <p className="mt-1 text-xs text-[#ef4444]">{errors.city}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pub-state"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    UF
+                  </label>
+                  <input
+                    id="pub-state"
+                    type="text"
+                    maxLength={2}
+                    value={stateUf}
+                    onChange={(e) =>
+                      setStateUf(e.target.value.toUpperCase().slice(0, 2))
+                    }
+                    placeholder="PR"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm uppercase focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
 
             <div>
@@ -641,7 +953,7 @@ export function PublicBookingModal({
                 id="pub-address"
                 type="text"
                 disabled={sameAddress}
-                value={sameAddress ? address : eventAddress}
+                value={sameAddress ? formattedBillingAddress : eventAddress}
                 onChange={(e) => setEventAddress(e.target.value)}
                 placeholder="Salão, chácara, rua, número e bairro do evento"
                 className={`mt-1 h-10 w-full rounded-lg border px-3 text-sm focus:outline-none disabled:bg-slate-50 disabled:text-slate-500 ${

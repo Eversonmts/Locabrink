@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, X } from 'lucide-react';
 import {
+  formatStructuredCustomerAddress,
   isValidCpfCnpjLength,
   isValidWhatsAppPhone,
+  maskCep,
   maskCpfCnpj,
   maskWhatsAppPhone,
 } from '../../lib/formatters';
@@ -27,21 +29,37 @@ export function CustomerFormModal({
   const [cpfCnpj, setCpfCnpj] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
-  const [address, setAddress] = useState('');
+
+  const [cep, setCep] = useState('');
+  const [street, setStreet] = useState('');
+  const [number, setNumber] = useState('');
+  const [complement, setComplement] = useState('');
+  const [neighborhood, setNeighborhood] = useState('');
+  const [city, setCity] = useState('');
+  const [stateUf, setStateUf] = useState('');
+
   const [eventAddress, setEventAddress] = useState('');
   const [sameAsBilling, setSameAsBilling] = useState(false);
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isFetchingCep, setIsFetchingCep] = useState(false);
+  const lastLookedUpCepRef = useRef<string>('');
 
   useEffect(() => {
     if (!isOpen) return;
     if (editingCustomer) {
       setFullName(editingCustomer.full_name);
-      setCpfCnpj(maskCpfCnpj(editingCustomer.cpf_cnpj));
+      setCpfCnpj(maskCpfCnpj(editingCustomer.cpf || editingCustomer.cpf_cnpj));
       setPhone(maskWhatsAppPhone(editingCustomer.phone));
       setEmail(editingCustomer.email ?? '');
-      setAddress(editingCustomer.address ?? '');
+      setCep(editingCustomer.cep ? maskCep(editingCustomer.cep) : '');
+      setStreet(editingCustomer.street ?? editingCustomer.address ?? '');
+      setNumber(editingCustomer.number ?? '');
+      setComplement(editingCustomer.complement ?? '');
+      setNeighborhood(editingCustomer.neighborhood ?? '');
+      setCity(editingCustomer.city ?? '');
+      setStateUf(editingCustomer.state ?? '');
       setEventAddress(editingCustomer.event_address ?? '');
       setSameAsBilling(
         Boolean(
@@ -50,19 +68,68 @@ export function CustomerFormModal({
         ),
       );
       setNotes(editingCustomer.notes ?? '');
+      lastLookedUpCepRef.current = (editingCustomer.cep ?? '').replace(/\D/g, '');
     } else {
       setFullName('');
       setCpfCnpj('');
       setPhone('');
       setEmail('');
-      setAddress('');
+      setCep('');
+      setStreet('');
+      setNumber('');
+      setComplement('');
+      setNeighborhood('');
+      setCity('');
+      setStateUf('');
       setEventAddress('');
       setSameAsBilling(false);
       setNotes('');
+      lastLookedUpCepRef.current = '';
     }
     setErrors({});
     setSubmitError(null);
   }, [isOpen, editingCustomer]);
+
+  const handleLookupCep = useCallback(async (rawCep: string) => {
+    const digits = rawCep.replace(/\D/g, '');
+    if (digits.length !== 8 || lastLookedUpCepRef.current === digits) return;
+    lastLookedUpCepRef.current = digits;
+    setIsFetchingCep(true);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        erro?: boolean;
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        uf?: string;
+      };
+      if (data.erro) return;
+      if (data.logradouro) setStreet(data.logradouro);
+      if (data.bairro) setNeighborhood(data.bairro);
+      if (data.localidade) setCity(data.localidade);
+      if (data.uf) setStateUf(data.uf);
+    } catch {
+      // Não bloqueia preenchimento manual caso o ViaCEP esteja indisponível.
+    } finally {
+      setIsFetchingCep(false);
+    }
+  }, []);
+
+  const formattedAddress = useMemo(
+    () =>
+      formatStructuredCustomerAddress({
+        street,
+        number,
+        complement,
+        neighborhood,
+        city,
+        state: stateUf,
+        cep,
+      }),
+    [street, number, complement, neighborhood, city, stateUf, cep],
+  );
 
   if (!isOpen) return null;
 
@@ -83,8 +150,8 @@ export function CustomerFormModal({
     if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       nextErrors.email = 'Formato de e-mail inválido.';
     }
-    if (!address.trim()) {
-      nextErrors.address = 'Informe o endereço de cobrança.';
+    if (!street.trim()) {
+      nextErrors.street = 'Informe a rua/logradouro do cliente.';
     }
 
     setErrors(nextErrors);
@@ -96,17 +163,26 @@ export function CustomerFormModal({
     setSubmitError(null);
     if (!validate()) return;
 
+    const finalAddress = formattedAddress || street.trim();
     const finalEventAddress = sameAsBilling
-      ? address.trim()
-      : eventAddress.trim() || address.trim();
+      ? finalAddress
+      : eventAddress.trim() || finalAddress;
 
     try {
       await onSubmit({
         full_name: fullName.trim(),
+        cpf: cpfCnpj.trim(),
         cpf_cnpj: cpfCnpj.trim(),
         phone: phone.trim(),
         email: email.trim(),
-        address: address.trim(),
+        cep: cep.trim(),
+        street: street.trim(),
+        number: number.trim(),
+        complement: complement.trim(),
+        neighborhood: neighborhood.trim(),
+        city: city.trim(),
+        state: stateUf.trim().toUpperCase(),
+        address: finalAddress,
         event_address: finalEventAddress,
         notes: notes.trim(),
       });
@@ -135,7 +211,7 @@ export function CustomerFormModal({
               {editingCustomer ? 'Editar Cliente' : 'Cadastrar Novo Cliente'}
             </h2>
             <p className="text-xs text-slate-500">
-              Dados fiscais, contato via WhatsApp, endereço de cobrança e local de entrega.
+              Dados fiscais, contato via WhatsApp e endereço estruturado para contratos.
             </p>
           </div>
           <button
@@ -258,32 +334,164 @@ export function CustomerFormModal({
             )}
           </div>
 
-          <div>
-            <label
-              htmlFor="cust-billing-address"
-              className="block text-xs font-semibold text-slate-700"
-            >
-              Endereço de Cobrança *
-            </label>
-            <input
-              id="cust-billing-address"
-              type="text"
-              value={address}
-              onChange={(e) => {
-                const val = e.target.value;
-                setAddress(val);
-                if (sameAsBilling) setEventAddress(val);
-              }}
-              placeholder="Rua, número, complemento, bairro e cidade/UF"
-              className={`mt-1.5 h-10 w-full rounded-lg border px-3 text-sm text-slate-900 focus:outline-none ${
-                errors.address
-                  ? 'border-[#ef4444]'
-                  : 'border-slate-200 focus:border-[#2563eb]'
-              }`}
-            />
-            {errors.address && (
-              <p className="mt-1 text-xs text-[#ef4444]">{errors.address}</p>
-            )}
+          {/* Endereço Estruturado (CEP, Rua, Número, Complemento, Bairro, Cidade, UF) */}
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-800">
+                Endereço Principal *
+              </span>
+              {isFetchingCep && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563eb]">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Consultando CEP...
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="cust-cep"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  CEP
+                </label>
+                <input
+                  id="cust-cep"
+                  type="text"
+                  inputMode="numeric"
+                  value={cep}
+                  onChange={(e) => {
+                    const masked = maskCep(e.target.value);
+                    setCep(masked);
+                    const digits = masked.replace(/\D/g, '');
+                    if (digits.length === 8) {
+                      void handleLookupCep(masked);
+                    } else {
+                      lastLookedUpCepRef.current = '';
+                    }
+                  }}
+                  placeholder="00000-000"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="cust-street"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Rua / Logradouro *
+                </label>
+                <input
+                  id="cust-street"
+                  type="text"
+                  value={street}
+                  onChange={(e) => setStreet(e.target.value)}
+                  placeholder="Rua, avenida ou estrada..."
+                  className={`mt-1 h-10 w-full rounded-lg border bg-white px-3 text-sm text-slate-900 focus:outline-none ${
+                    errors.street
+                      ? 'border-[#ef4444]'
+                      : 'border-slate-200 focus:border-[#2563eb]'
+                  }`}
+                />
+                {errors.street && (
+                  <p className="mt-1 text-xs text-[#ef4444]">{errors.street}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="cust-number"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Número
+                </label>
+                <input
+                  id="cust-number"
+                  type="text"
+                  value={number}
+                  onChange={(e) => setNumber(e.target.value)}
+                  placeholder="123"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cust-complement"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Complemento
+                </label>
+                <input
+                  id="cust-complement"
+                  type="text"
+                  value={complement}
+                  onChange={(e) => setComplement(e.target.value)}
+                  placeholder="Casa, Sala..."
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div className="col-span-2 sm:col-span-1">
+                <label
+                  htmlFor="cust-neighborhood"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Bairro
+                </label>
+                <input
+                  id="cust-neighborhood"
+                  type="text"
+                  value={neighborhood}
+                  onChange={(e) => setNeighborhood(e.target.value)}
+                  placeholder="Bairro"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label
+                  htmlFor="cust-city"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Cidade
+                </label>
+                <input
+                  id="cust-city"
+                  type="text"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="Cidade"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cust-state"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Estado (UF)
+                </label>
+                <input
+                  id="cust-state"
+                  type="text"
+                  maxLength={2}
+                  value={stateUf}
+                  onChange={(e) =>
+                    setStateUf(e.target.value.toUpperCase().slice(0, 2))
+                  }
+                  placeholder="PR"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm uppercase text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
 
           <div>
@@ -292,7 +500,7 @@ export function CustomerFormModal({
                 htmlFor="cust-event-address"
                 className="block text-xs font-semibold text-slate-700"
               >
-                Endereço do Evento / Entrega
+                Endereço Padrão de Evento / Entrega
               </label>
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
                 <input
@@ -301,18 +509,18 @@ export function CustomerFormModal({
                   onChange={(e) => {
                     const checked = e.target.checked;
                     setSameAsBilling(checked);
-                    if (checked) setEventAddress(address);
+                    if (checked) setEventAddress(formattedAddress);
                   }}
                   className="h-3.5 w-3.5 rounded border-slate-300 text-[#2563eb]"
                 />
-                <span>Mesmo endereço de cobrança</span>
+                <span>Mesmo endereço principal</span>
               </label>
             </div>
             <input
               id="cust-event-address"
               type="text"
               disabled={sameAsBilling}
-              value={sameAsBilling ? address : eventAddress}
+              value={sameAsBilling ? formattedAddress : eventAddress}
               onChange={(e) => setEventAddress(e.target.value)}
               placeholder="Salão, chácara, condomínio ou endereço onde será montado"
               className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
@@ -328,7 +536,7 @@ export function CustomerFormModal({
             </label>
             <textarea
               id="cust-notes"
-              rows={3}
+              rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Regras de portaria, horário de montagem, ponto de energia ou observações..."

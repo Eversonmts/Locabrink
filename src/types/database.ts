@@ -74,17 +74,26 @@ export interface Toy {
 
 export interface Customer {
   id: string;
+  cpf?: string | null;
   full_name: string;
   name?: string | null;
   cpf_cnpj: string;
   phone: string;
   email: string | null;
+  cep?: string | null;
+  street?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
   address: string | null;
   billing_address?: string | null;
   event_address: string | null;
   notes: string | null;
   tenant_id?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface Rental {
@@ -122,8 +131,16 @@ export interface Rental {
 export interface CustomerFormValues {
   full_name: string;
   cpf_cnpj: string;
+  cpf?: string;
   phone: string;
   email: string;
+  cep?: string;
+  street?: string;
+  number?: string;
+  complement?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
   address: string;
   event_address: string;
   notes: string;

@@ -133,6 +133,39 @@ export function isValidCpfCnpjLength(value: string): boolean {
   return digits.length === 11 || digits.length === 14;
 }
 
+export function maskCep(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 5) return digits;
+  return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
+export function formatStructuredCustomerAddress(parts: {
+  street?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
+  cep?: string | null;
+}): string {
+  const streetLine = [
+    parts.street?.trim(),
+    parts.number?.trim() ? `nº ${parts.number.trim()}` : '',
+    parts.complement?.trim(),
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const cityState = [parts.city?.trim(), parts.state?.trim()]
+    .filter(Boolean)
+    .join('/');
+
+  const tail = [parts.neighborhood?.trim(), cityState].filter(Boolean).join(' - ');
+  const cepPart = parts.cep?.trim() ? `CEP ${maskCep(parts.cep)}` : '';
+
+  return [streetLine, tail, cepPart].filter(Boolean).join(' · ');
+}
+
 export function isValidWhatsAppPhone(value: string): boolean {
   const digits = value.replace(/\D/g, '');
   return digits.length === 10 || digits.length === 11;

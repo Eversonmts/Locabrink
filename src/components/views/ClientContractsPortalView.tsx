@@ -35,9 +35,10 @@ import {
   createRentalDocumentPdfBlobUrl,
   downloadRentalDocumentPdf,
 } from '../../lib/pdfGenerator';
+import { lookupCustomerByCpfSupabase } from '../../hooks/useCustomers';
 import { getInfinitePayStatus, isSafeHttpsUrl } from '../../lib/infinitepay';
 import { resolveRentalPricingForDisplay } from '../../lib/rentalScheduling';
-import { getSupabaseClient } from '../../lib/supabase';
+import { ensureSupabaseClient, getSupabaseClient } from '../../lib/supabase';
 import type { Customer, Rental, Settings, Toy } from '../../types/database';
 import { SignatureCanvas } from '../sign/SignatureCanvas';
 import {
@@ -160,7 +161,7 @@ export function ClientContractsPortalView({
       const phoneDigits = initialPhone.replace(/\D/g, '');
       const matched = customers.find(
         (c) =>
-          c.cpf_cnpj.replace(/\D/g, '') === docDigits &&
+          (c.cpf || c.cpf_cnpj).replace(/\D/g, '') === docDigits &&
           c.phone.replace(/\D/g, '').slice(-8) === phoneDigits.slice(-8),
       );
       if (matched) {
@@ -203,7 +204,7 @@ export function ClientContractsPortalView({
     setIsSearching(true);
 
     try {
-      const supabase = getSupabaseClient();
+      const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
       if (supabase) {
         const { data, error: rpcError } = await supabase.rpc(
           'get_customer_portal_contracts',
@@ -218,7 +219,11 @@ export function ClientContractsPortalView({
             rentals: Rental[];
           };
           if (payload.customer) {
-            setVerifiedCustomer(payload.customer);
+            setVerifiedCustomer({
+              ...payload.customer,
+              cpf_cnpj:
+                payload.customer.cpf || payload.customer.cpf_cnpj || cpfInput,
+            });
             setRemoteCustomerRentals(
               (payload.rentals ?? []).map((r) => ({
                 ...r,
@@ -231,11 +236,38 @@ export function ClientContractsPortalView({
             return;
           }
         }
+
+        // Consulta direta na tabela customers (schema com coluna cpf)
+        const remoteCustomer = await lookupCustomerByCpfSupabase(cpfInput);
+        if (
+          remoteCustomer &&
+          remoteCustomer.phone.replace(/\D/g, '').slice(-8) ===
+            phoneDigits.slice(-8)
+        ) {
+          const { data: remoteRentals } = await supabase
+            .from('rentals')
+            .select('*')
+            .eq('customer_id', remoteCustomer.id)
+            .order('start_date', { ascending: false })
+            .returns<Rental[]>();
+
+          setVerifiedCustomer(remoteCustomer);
+          setRemoteCustomerRentals(
+            (remoteRentals ?? []).map((r) => ({
+              ...r,
+              total_price: Number(r.total_price),
+              extra_hours: Number(r.extra_hours ?? 0),
+              extra_hour_rate: Number(r.extra_hour_rate ?? 0),
+              discount_amount: Number(r.discount_amount ?? 0),
+            })),
+          );
+          return;
+        }
       }
 
       const localCustomer = customers.find(
         (c) =>
-          c.cpf_cnpj.replace(/\D/g, '') === docDigits &&
+          (c.cpf || c.cpf_cnpj).replace(/\D/g, '') === docDigits &&
           c.phone.replace(/\D/g, '').slice(-8) === phoneDigits.slice(-8),
       );
 
