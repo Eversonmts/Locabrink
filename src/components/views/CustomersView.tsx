@@ -66,9 +66,11 @@ export function CustomersView({
 
   const toyMap = useMemo(() => new Map(toys.map((t) => [t.id, t])), [toys]);
 
+  const activeCustomers = useMemo(() => customers.filter((c) => c.is_active !== false), [customers]);
+
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return customers.filter(
+    return activeCustomers.filter(
       (c) =>
         !q ||
         c.full_name.toLowerCase().includes(q) ||
@@ -77,7 +79,7 @@ export function CustomersView({
         (c.email ?? '').toLowerCase().includes(q) ||
         (c.event_address ?? '').toLowerCase().includes(q),
     );
-  }, [customers, search]);
+  }, [activeCustomers, search]);
 
   const selectedCustomer =
     customers.find((c) => c.id === selectedId) ?? filteredCustomers[0] ?? null;
@@ -144,7 +146,7 @@ export function CustomersView({
             Gestão de Clientes
           </h1>
           <p className="mt-1 text-sm text-slate-600 tabular-nums">
-            {customers.length} cliente(s) cadastrados · endereços de cobrança, entrega e histórico de locações.
+            {activeCustomers.length} cliente(s) ativos · endereços de cobrança, entrega e histórico de locações.
           </p>
         </div>
 
