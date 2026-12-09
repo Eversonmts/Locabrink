@@ -71,6 +71,16 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.rentals r
+    WHERE r.id = p_rental_id
+      AND r.tenant_id = v_tenant_id
+  ) THEN
+    RAISE EXCEPTION 'Contrato não encontrado nesta unidade ou sem permissão.'
+      USING ERRCODE = '42501';
+  END IF;
+
   -- Remove checklists e comprovantes operacionais vinculados ao contrato
   -- antes de remover a locação, sem afetar registros de outra unidade.
   DELETE FROM public.deliveries d
