@@ -32,14 +32,20 @@ import {
   parseInstagramLink,
 } from '../../lib/formatters';
 import { getSupabaseConfig } from '../../lib/supabase';
-import type { Settings } from '../../types/database';
+import type { Customer, Rental, Settings } from '../../types/database';
 import { BrandAssetUploader } from '../settings/BrandAssetUploader';
 import { SupabaseConnectionPanel } from '../settings/SupabaseConnectionPanel';
+import { DataManagementPanel } from '../settings/DataManagementPanel';
 
 interface SettingsViewProps {
   settings: Settings;
   onSaveSettings: (updated: Settings) => void | Promise<void>;
   onSyncAllData?: () => Promise<void>;
+  customers: Customer[];
+  rentals: Rental[];
+  isAdmin: boolean;
+  onDeleteCustomer: (id: string) => Promise<void>;
+  onDeleteContract: (id: string) => Promise<void>;
 }
 
 const PRESET_COLORS = [
@@ -174,8 +180,13 @@ export function SettingsView({
   settings,
   onSaveSettings,
   onSyncAllData,
+  customers,
+  rentals,
+  isAdmin,
+  onDeleteCustomer,
+  onDeleteContract,
 }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<'company' | 'supabase' | 'sql'>(
+  const [activeTab, setActiveTab] = useState<'company' | 'supabase' | 'sql' | 'data'>(
     'company',
   );
   const [formState, setFormState] = useState<Settings>(settings);
@@ -330,6 +341,20 @@ export function SettingsView({
             <PlugZap className="h-3.5 w-3.5" />
             <span>Conexão & Equipe</span>
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('data')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'data'
+                  ? 'bg-[#2563eb] text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Gerenciamento de dados</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab('sql')}
@@ -345,7 +370,14 @@ export function SettingsView({
         </div>
       </div>
 
-      {activeTab === 'supabase' ? (
+      {activeTab === 'data' && isAdmin ? (
+        <DataManagementPanel
+          customers={customers}
+          rentals={rentals}
+          onDeleteCustomer={onDeleteCustomer}
+          onDeleteContract={onDeleteContract}
+        />
+      ) : activeTab === 'supabase' ? (
         <SupabaseConnectionPanel
           onOpenSqlTab={() => setActiveTab('sql')}
           onSyncAllData={onSyncAllData}
