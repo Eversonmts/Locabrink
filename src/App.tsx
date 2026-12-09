@@ -642,6 +642,8 @@ export default function App() {
     return result;
   };
 
+  const activeRentals = rentals.filter((rental) => !rental.archived_at);
+
   /* --------------------------------------------------------------------------
    * ROTAS PÚBLICAS ISOLADAS (Zero componentes/rotas /admin/* expostos aqui)
    * -------------------------------------------------------------------------- */
@@ -768,7 +770,7 @@ export default function App() {
 
     return (
       <TransportView
-        rentals={rentals}
+        rentals={activeRentals}
         customers={customers}
         toys={toys}
         settings={settings}
@@ -844,7 +846,7 @@ export default function App() {
             toys={toys}
             categories={toyCategories}
             customers={customers}
-            rentals={rentals}
+            rentals={activeRentals}
             settings={settings}
             onNavigate={handleSelectSection}
             onEditRentalContract={handleOpenRentalContractEdit}
@@ -896,7 +898,7 @@ export default function App() {
         {activeSection === 'reservas' && editingRentalRouteId && (
           <AdminRentalEditView
             rentalId={editingRentalRouteId}
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             settings={settings}
@@ -909,7 +911,7 @@ export default function App() {
 
         {activeSection === 'reservas' && !editingRentalRouteId && (
           <RentalsCalendarView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             defaultDepositPercentage={settings.default_deposit_percentage}
@@ -928,7 +930,7 @@ export default function App() {
 
         {activeSection === 'contratos' && (
           <ContractsView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             settings={settings}
@@ -946,7 +948,7 @@ export default function App() {
 
         {activeSection === 'transporte' && (
           <TransportView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             settings={settings}
@@ -960,7 +962,7 @@ export default function App() {
 
         {activeSection === 'financeiro' && (
           <FinanceView
-            rentals={rentals}
+            rentals={activeRentals}
             customers={customers}
             toys={toys}
             gatewaysConfig={settings.payment_gateways_config}
