@@ -218,7 +218,6 @@ export default function App() {
   const [adminAuthLoading, setAdminAuthLoading] = useState(true);
   const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
   const [teamUser, setTeamUser] = useState<AdminSessionUser | null>(null);
-  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
   const [teamAuthError, setTeamAuthError] = useState<string | null>(null);
 
   const isAdminViewport = publicRoute.kind === 'none';
@@ -231,7 +230,7 @@ export default function App() {
     markAsRead,
     markAllAsRead,
   } = useNotifications({
-    enableRealtime: isAdminViewport && Boolean(adminUser),
+    enableRealtime: isAdminViewport,
   });
 
   const [inventoryCreateOpen, setInventoryCreateOpen] = useState(false);
@@ -277,21 +276,8 @@ export default function App() {
         setTeamAuthError(null);
         if (verification.user.role === 'admin') {
           setAdminUser(verification.user);
-          setAdminAuthError(null);
         } else {
-          const isTransportPath =
-            typeof window !== 'undefined' &&
-            window.location.pathname.startsWith('/transporte');
-          if (!isTransportPath) {
-            await client.auth.signOut();
-            if (!cancelled) setTeamUser(null);
-          }
-          if (!cancelled) {
-            setAdminUser(null);
-            setAdminAuthError(
-              'Acesso restrito a administradores. Seu usuário não possui perfil admin.',
-            );
-          }
+          setAdminUser(null);
         }
       } else {
         await client.auth.signOut();
@@ -299,7 +285,6 @@ export default function App() {
           setAdminUser(null);
           setTeamUser(null);
           const msg = verification.error || 'Acesso restrito à equipe cadastrada.';
-          setAdminAuthError(msg);
           setTeamAuthError(msg);
         }
       }
@@ -357,7 +342,6 @@ export default function App() {
     }
     setAdminUser(null);
     setTeamUser(null);
-    setAdminAuthError(null);
     setTeamAuthError(null);
   };
 
@@ -754,35 +738,8 @@ export default function App() {
   }
 
   /* --------------------------------------------------------------------------
-   * PAINEL ADMINISTRATIVO PROTEGIDO (/admin/*)
+   * PAINEL ADMINISTRATIVO (/admin/*) — Acesso direto sem solicitação de login
    * -------------------------------------------------------------------------- */
-  if (adminAuthLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f8fafc] px-4 text-slate-900">
-        <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-8 py-7 shadow-sm">
-          <Loader2 className="h-7 w-7 animate-spin text-[#2563eb]" />
-          <p className="text-sm font-medium text-slate-600">
-            Verificando sessão administrativa...
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!adminUser) {
-    return (
-      <LoginView
-        companyName={settings.company_name}
-        initialError={adminAuthError}
-        onAuthenticated={(user) => {
-          setAdminAuthError(null);
-          setAdminUser(user);
-          setAdminAuthLoading(false);
-        }}
-        onOpenCatalog={() => handleOpenCatalog()}
-      />
-    );
-  }
 
   const primaryActionLabel =
     activeSection === 'inventario'
@@ -809,11 +766,15 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={handleSelectSection}
         companyName={settings.company_name}
-        adminName={adminUser.full_name}
-        adminEmail={adminUser.email}
-        onSignOut={() => {
-          void handleAdminSignOut();
-        }}
+        adminName={adminUser?.full_name}
+        adminEmail={adminUser?.email}
+        onSignOut={
+          adminUser
+            ? () => {
+                void handleAdminSignOut();
+              }
+            : undefined
+        }
         primaryActionLabel={primaryActionLabel}
         onPrimaryAction={handlePrimaryAction}
         notifications={notifications}
