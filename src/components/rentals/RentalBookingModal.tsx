@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Minus,
+  Plus,
   Search,
   User,
   X,
@@ -19,6 +21,7 @@ import {
   extractLocalDateInput,
   extractLocalTimeInput,
   getTodayLocalDateStr,
+  getToyStockAvailability,
 } from '../../lib/rentalScheduling';
 import type {
   Customer,
@@ -68,6 +71,7 @@ export function RentalBookingModal({
   const [endDate, setEndDate] = useState(() => getTodayLocalDateStr());
   const [endTime, setEndTime] = useState('19:00');
   const [selectedToyIds, setSelectedToyIds] = useState<string[]>([]);
+  const [itemsQuantities, setItemsQuantities] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<RentalStatus>('pending');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('unpaid');
   const [customPriceEnabled, setCustomPriceEnabled] = useState(false);
@@ -86,6 +90,7 @@ export function RentalBookingModal({
       setEndDate(extractLocalDateInput(editingRental.end_date));
       setEndTime(extractLocalTimeInput(editingRental.end_date));
       setSelectedToyIds(editingRental.toy_ids);
+      setItemsQuantities(editingRental.items_quantities ?? {});
       setStatus(editingRental.status);
       setPaymentStatus(editingRental.payment_status);
       setCustomPriceEnabled(true);
@@ -99,6 +104,7 @@ export function RentalBookingModal({
       setEndDate(defaultDate);
       setEndTime('19:00');
       setSelectedToyIds([]);
+      setItemsQuantities({});
       setStatus('pending');
       setPaymentStatus('unpaid');
       setCustomPriceEnabled(false);
@@ -125,6 +131,33 @@ export function RentalBookingModal({
     return !Number.isNaN(s) && !Number.isNaN(e) && e > s;
   }, [startIso, endIso]);
 
+  const normalizedSelectedQuantities = useMemo(() => {
+    const result: Record<string, number> = {};
+    for (const toyId of selectedToyIds) {
+      const raw = Number(itemsQuantities[toyId] ?? 1);
+      result[toyId] = Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : 1;
+    }
+    return result;
+  }, [selectedToyIds, itemsQuantities]);
+
+  const stockAvailabilityMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getToyStockAvailability>>();
+    if (!isDateRangeValid) return map;
+    for (const toy of toys) {
+      map.set(
+        toy.id,
+        getToyStockAvailability({
+          toy,
+          startIso,
+          endIso,
+          rentals,
+          excludeRentalId: editingRental?.id ?? null,
+        }),
+      );
+    }
+    return map;
+  }, [toys, rentals, startIso, endIso, isDateRangeValid, editingRental]);
+
   const toyAvailabilityMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof checkToyAvailabilityLocal>[number] | null>();
     if (!isDateRangeValid) {
@@ -134,6 +167,7 @@ export function RentalBookingModal({
 
     const allConflicts = checkToyAvailabilityLocal({
       toyIds: toys.map((t) => t.id),
+      requestedQuantities: normalizedSelectedQuantities,
       startIso,
       endIso,
       toys,
@@ -147,7 +181,16 @@ export function RentalBookingModal({
       map.set(t.id, conflictByToy.get(t.id) ?? null);
     });
     return map;
-  }, [toys, rentals, customers, startIso, endIso, isDateRangeValid, editingRental]);
+  }, [
+    toys,
+    rentals,
+    customers,
+    startIso,
+    endIso,
+    isDateRangeValid,
+    editingRental,
+    normalizedSelectedQuantities,
+  ]);
 
   const selectedConflicts = useMemo(() => {
     return selectedToyIds
@@ -161,8 +204,14 @@ export function RentalBookingModal({
   }, [toys, selectedToyIds]);
 
   const pricingSummary = useMemo(
-    () => calculateRentalPricing(selectedToys, startDate, endDate),
-    [selectedToys, startDate, endDate],
+    () =>
+      calculateRentalPricing(
+        selectedToys,
+        startDate,
+        endDate,
+        normalizedSelectedQuantities,
+      ),
+    [selectedToys, startDate, endDate, normalizedSelectedQuantities],
   );
 
   const filteredCustomers = useMemo(() => {
@@ -189,6 +238,18 @@ export function RentalBookingModal({
     setSelectedToyIds((prev) =>
       alreadySelected ? prev.filter((id) => id !== toyId) : [...prev, toyId],
     );
+    if (!alreadySelected) {
+      setItemsQuantities((prev) => ({
+        ...prev,
+        [toyId]: Math.max(1, prev[toyId] ?? 1),
+      }));
+    }
+  };
+
+  const updateToyQuantity = (toyId: string, nextQty: number) => {
+    const maxAvail = stockAvailabilityMap.get(toyId)?.availableQuantity ?? 1;
+    const clamped = Math.max(1, Math.min(Math.max(1, maxAvail), Math.round(nextQty)));
+    setItemsQuantities((prev) => ({ ...prev, [toyId]: clamped }));
   };
 
   const handleRemoveConflictingToys = () => {
@@ -233,6 +294,7 @@ export function RentalBookingModal({
     try {
       const conflicts = await checkToyAvailabilitySupabase({
         toyIds: selectedToyIds,
+        requestedQuantities: normalizedSelectedQuantities,
         startIso,
         endIso,
         toys,
@@ -252,6 +314,7 @@ export function RentalBookingModal({
         {
           customer_id: customerId,
           toy_ids: selectedToyIds,
+          items_quantities: normalizedSelectedQuantities,
           start_date: startIso,
           end_date: endIso,
           total_price: finalPrice,
@@ -559,62 +622,104 @@ export function RentalBookingModal({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {toys.map((toy) => {
                     const conflict = toyAvailabilityMap.get(toy.id);
+                    const stockInfo = stockAvailabilityMap.get(toy.id);
+                    const availableQty = stockInfo?.availableQuantity ?? Math.max(1, toy.stock_quantity ?? 1);
                     const isSelected = selectedToyIds.includes(toy.id);
+                    const currentQty = normalizedSelectedQuantities[toy.id] ?? 1;
                     const isBlocked = Boolean(conflict) && !isSelected;
 
                     return (
-                      <button
+                      <div
                         key={toy.id}
-                        type="button"
-                        disabled={isBlocked}
-                        onClick={() => toggleToy(toy.id)}
-                        className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
+                        className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors ${
                           conflict && isSelected
                             ? 'border-[#ef4444] bg-[#ef4444]/5'
                             : isSelected
                               ? 'border-[#2563eb] bg-[#2563eb]/5'
                               : conflict
-                                ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-75'
+                                ? 'border-slate-200 bg-slate-50 opacity-75'
                                 : 'border-slate-200 bg-white hover:border-slate-300'
                         }`}
                       >
-                        <ToyMedia
-                          src={toy.photos[0]}
-                          alt={toy.name}
-                          category={toy.category}
-                          className="h-14 w-16 shrink-0 rounded-lg border border-slate-200"
-                        />
+                        <button
+                          type="button"
+                          disabled={isBlocked}
+                          onClick={() => toggleToy(toy.id)}
+                          className={`flex w-full items-start gap-3 text-left ${
+                            isBlocked ? 'cursor-not-allowed' : ''
+                          }`}
+                        >
+                          <ToyMedia
+                            src={toy.photos[0]}
+                            alt={toy.name}
+                            category={toy.category}
+                            className="h-14 w-16 shrink-0 rounded-lg border border-slate-200"
+                          />
 
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="truncate text-sm font-semibold text-slate-900">
-                              {toy.name}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="truncate text-sm font-semibold text-slate-900">
+                                {toy.name}
+                              </p>
+                              {isSelected && !conflict && (
+                                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2563eb]" />
+                              )}
+                            </div>
+
+                            <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
+                              Útil: {formatBRL(toy.price_weekday)} · FDS:{' '}
+                              {formatBRL(toy.price_weekend)}
                             </p>
-                            {isSelected && !conflict && (
-                              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2563eb]" />
+
+                            {conflict ? (
+                              <p className="mt-1 text-[11px] font-medium text-[#ef4444]">
+                                {conflict.reason === 'conflict'
+                                  ? `Bloqueado · Reservado em ${conflict.periodLabel}`
+                                  : conflict.reason === 'maintenance'
+                                    ? 'Indisponível · Em manutenção'
+                                    : 'Indisponível · Inativo'}
+                              </p>
+                            ) : (
+                              <p className="mt-1 text-[11px] font-medium text-emerald-700 tabular-nums">
+                                {availableQty > 1
+                                  ? `Disponível: ${availableQty} unidades`
+                                  : 'Disponível no período'}
+                              </p>
                             )}
                           </div>
+                        </button>
 
-                          <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
-                            Útil: {formatBRL(toy.price_weekday)} · FDS:{' '}
-                            {formatBRL(toy.price_weekend)}
-                          </p>
-
-                          {conflict ? (
-                            <p className="mt-1 text-[11px] font-medium text-[#ef4444]">
-                              {conflict.reason === 'conflict'
-                                ? `Bloqueado · Reservado em ${conflict.periodLabel}`
-                                : conflict.reason === 'maintenance'
-                                  ? 'Indisponível · Em manutenção'
-                                  : 'Indisponível · Inativo'}
-                            </p>
-                          ) : (
-                            <p className="mt-1 text-[11px] font-medium text-emerald-700">
-                              Disponível no período
-                            </p>
-                          )}
-                        </div>
-                      </button>
+                        {isSelected && availableQty > 1 && (
+                          <div className="flex items-center justify-between border-t border-slate-200/80 pt-2">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              Quantidade:
+                            </span>
+                            <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white">
+                              <button
+                                type="button"
+                                onClick={() => updateToyQuantity(toy.id, currentQty - 1)}
+                                disabled={currentQty <= 1}
+                                aria-label="Diminuir quantidade"
+                                className="flex h-7 w-7 items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                              >
+                                <Minus className="h-3 w-3" />
+                              </button>
+                              <span className="w-7 text-center font-mono text-xs font-bold text-slate-900 tabular-nums">
+                                {currentQty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateToyQuantity(toy.id, currentQty + 1)}
+                                disabled={currentQty >= availableQty}
+                                aria-label="Aumentar quantidade"
+                                className="flex h-7 w-7 items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -645,6 +750,7 @@ export function RentalBookingModal({
                       {pricingSummary.perToy.map((item) => (
                         <tr key={item.toyId}>
                           <td className="px-4 py-2.5 font-medium text-slate-900">
+                            {item.quantity > 1 ? `${item.quantity}x ` : ''}
                             {item.toyName}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono text-slate-600 tabular-nums">

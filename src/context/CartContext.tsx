@@ -23,6 +23,7 @@ interface PersistedCartState {
   endDate?: string;
   eventLocation: string;
   cartToyIds: string[];
+  cartQuantities?: Record<string, number>;
 }
 
 const STORAGE_KEY = 'locabrink_public_cart_v2';
@@ -44,15 +45,38 @@ function sanitizeInitialDates(rawDates?: string[]): string[] {
   return sequential;
 }
 
+function sanitizeQuantities(
+  raw: unknown,
+  validIds: string[],
+): Record<string, number> {
+  const allowed = new Set(validIds);
+  const next: Record<string, number> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, qtyRaw] of Object.entries(raw as Record<string, unknown>)) {
+      if (!allowed.has(id)) continue;
+      const qty = Math.round(Number(qtyRaw ?? 1));
+      if (Number.isFinite(qty) && qty >= 1) {
+        next[id] = qty;
+      }
+    }
+  }
+  for (const id of validIds) {
+    if (!next[id]) next[id] = 1;
+  }
+  return next;
+}
+
 function readInitialCartState(): {
   eventDates: string[];
   eventLocation: string;
   cartToyIds: string[];
+  cartQuantities: Record<string, number>;
 } {
   const fallback = {
     eventDates: [getDefaultEventDateStr()],
     eventLocation: '',
     cartToyIds: [],
+    cartQuantities: {},
   };
   if (typeof window === 'undefined') return fallback;
   try {
@@ -71,13 +95,16 @@ function readInitialCartState(): {
       candidateDates = [parsed.startDate];
     }
 
+    const cartToyIds = Array.isArray(parsed.cartToyIds)
+      ? parsed.cartToyIds.filter((id): id is string => typeof id === 'string')
+      : [];
+
     return {
       eventDates: sanitizeInitialDates(candidateDates),
       eventLocation:
         typeof parsed.eventLocation === 'string' ? parsed.eventLocation : '',
-      cartToyIds: Array.isArray(parsed.cartToyIds)
-        ? parsed.cartToyIds.filter((id): id is string => typeof id === 'string')
-        : [],
+      cartToyIds,
+      cartQuantities: sanitizeQuantities(parsed.cartQuantities, cartToyIds),
     };
   } catch {
     return fallback;
@@ -95,6 +122,7 @@ interface CartContextValue {
   endDate: string;
   eventLocation: string;
   cartToyIds: string[];
+  cartQuantities: Record<string, number>;
   isDrawerOpen: boolean;
   isCheckoutOpen: boolean;
   removedUnavailableNames: string[];
@@ -106,11 +134,14 @@ interface CartContextValue {
   removeEventDateAt: (index: number) => void;
   setEventDates: (dates: string[]) => void;
   setEventLocation: (location: string) => void;
-  addToCart: (toyId: string) => void;
+  getToyQuantity: (toyId: string) => number;
+  setToyQuantity: (toyId: string, qty: number, maxQty?: number) => void;
+  addToCart: (toyId: string, qty?: number) => void;
   removeFromCart: (toyId: string) => void;
-  toggleCartItem: (toyId: string) => void;
+  toggleCartItem: (toyId: string, qty?: number) => void;
   clearCart: () => void;
-  reserveNow: (toyId: string) => void;
+  reserveNow: (toyId: string, qty?: number) => void;
+  clampCartQuantities: (maxByToyId: Map<string, number>) => void;
   openDrawer: () => void;
   closeDrawer: () => void;
   proceedToCheckout: () => void;
@@ -131,6 +162,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
   );
   const [eventLocation, setEventLocation] = useState(initial.eventLocation);
   const [cartToyIds, setCartToyIds] = useState<string[]>(initial.cartToyIds);
+  const [cartQuantities, setCartQuantities] = useState<Record<string, number>>(
+    initial.cartQuantities,
+  );
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -150,12 +184,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         endDate: eventDates[eventDates.length - 1],
         eventLocation,
         cartToyIds,
+        cartQuantities,
       };
       window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
     }
-  }, [eventDates, eventLocation, cartToyIds]);
+  }, [eventDates, eventLocation, cartToyIds, cartQuantities]);
 
   const clearDateFeedbackError = useCallback(() => {
     setDateFeedbackError(null);
@@ -249,32 +284,98 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setDateFeedbackError(null);
   }, []);
 
-  const addToCart = useCallback((toyId: string) => {
+  const getToyQuantity = useCallback(
+    (toyId: string) => Math.max(1, Math.round(cartQuantities[toyId] ?? 1)),
+    [cartQuantities],
+  );
+
+  const setToyQuantity = useCallback(
+    (toyId: string, qty: number, maxQty?: number) => {
+      const rounded = Math.max(1, Math.round(Number(qty) || 1));
+      const clamped =
+        maxQty !== undefined && Number.isFinite(maxQty) && maxQty >= 1
+          ? Math.min(rounded, Math.round(maxQty))
+          : rounded;
+      setCartQuantities((prev) => ({
+        ...prev,
+        [toyId]: clamped,
+      }));
+    },
+    [],
+  );
+
+  const addToCart = useCallback((toyId: string, qty = 1) => {
+    const safeQty = Math.max(1, Math.round(Number(qty) || 1));
     setCartToyIds((prev) => (prev.includes(toyId) ? prev : [...prev, toyId]));
+    setCartQuantities((prev) => ({
+      ...prev,
+      [toyId]: safeQty,
+    }));
     setRemovedUnavailableNames([]);
   }, []);
 
   const removeFromCart = useCallback((toyId: string) => {
     setCartToyIds((prev) => prev.filter((id) => id !== toyId));
+    setCartQuantities((prev) => {
+      if (!(toyId in prev)) return prev;
+      const next = { ...prev };
+      delete next[toyId];
+      return next;
+    });
   }, []);
 
-  const toggleCartItem = useCallback((toyId: string) => {
-    setCartToyIds((prev) =>
-      prev.includes(toyId)
-        ? prev.filter((id) => id !== toyId)
-        : [...prev, toyId],
-    );
+  const toggleCartItem = useCallback((toyId: string, qty = 1) => {
+    const safeQty = Math.max(1, Math.round(Number(qty) || 1));
+    setCartToyIds((prev) => {
+      const exists = prev.includes(toyId);
+      if (exists) {
+        setCartQuantities((qPrev) => {
+          if (!(toyId in qPrev)) return qPrev;
+          const next = { ...qPrev };
+          delete next[toyId];
+          return next;
+        });
+        return prev.filter((id) => id !== toyId);
+      }
+      setCartQuantities((qPrev) => ({
+        ...qPrev,
+        [toyId]: safeQty,
+      }));
+      return [...prev, toyId];
+    });
     setRemovedUnavailableNames([]);
   }, []);
 
   const clearCart = useCallback(() => {
     setCartToyIds([]);
+    setCartQuantities({});
   }, []);
 
-  const reserveNow = useCallback((toyId: string) => {
+  const reserveNow = useCallback((toyId: string, qty = 1) => {
+    const safeQty = Math.max(1, Math.round(Number(qty) || 1));
     setCartToyIds((prev) => (prev.includes(toyId) ? prev : [...prev, toyId]));
+    setCartQuantities((prev) => ({
+      ...prev,
+      [toyId]: safeQty,
+    }));
     setRemovedUnavailableNames([]);
     setIsDrawerOpen(true);
+  }, []);
+
+  const clampCartQuantities = useCallback((maxByToyId: Map<string, number>) => {
+    setCartQuantities((prev) => {
+      let changed = false;
+      const next: Record<string, number> = { ...prev };
+      for (const [toyId, maxAvail] of maxByToyId.entries()) {
+        if (maxAvail <= 0) continue;
+        const current = next[toyId] ?? 1;
+        if (current > maxAvail) {
+          next[toyId] = maxAvail;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, []);
 
   const openDrawer = useCallback(() => {
@@ -305,6 +406,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         if (names.length > 0) {
           setRemovedUnavailableNames(names);
         }
+        setCartQuantities((qPrev) => {
+          const next = { ...qPrev };
+          for (const id of blocked) {
+            delete next[id];
+          }
+          return next;
+        });
         return prev.filter((id) => !unavailableToyIds.has(id));
       });
     },
@@ -325,6 +433,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       endDate,
       eventLocation,
       cartToyIds,
+      cartQuantities,
       isDrawerOpen,
       isCheckoutOpen,
       removedUnavailableNames,
@@ -336,11 +445,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
       removeEventDateAt,
       setEventDates,
       setEventLocation,
+      getToyQuantity,
+      setToyQuantity,
       addToCart,
       removeFromCart,
       toggleCartItem,
       clearCart,
       reserveNow,
+      clampCartQuantities,
       openDrawer,
       closeDrawer,
       proceedToCheckout,
@@ -354,6 +466,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       endDate,
       eventLocation,
       cartToyIds,
+      cartQuantities,
       isDrawerOpen,
       isCheckoutOpen,
       removedUnavailableNames,
@@ -364,11 +477,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
       updateEventDateAt,
       removeEventDateAt,
       setEventDates,
+      getToyQuantity,
+      setToyQuantity,
       addToCart,
       removeFromCart,
       toggleCartItem,
       clearCart,
       reserveNow,
+      clampCartQuantities,
       openDrawer,
       closeDrawer,
       proceedToCheckout,

@@ -25,12 +25,26 @@ function normalizeSubcategories(raw: unknown): string[] {
   return result;
 }
 
+function sortCategories(list: ToyCategoryRecord[]): ToyCategoryRecord[] {
+  return [...list].sort((a, b) => {
+    const orderDiff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+    if (orderDiff !== 0) return orderDiff;
+    const createdA = String(a.created_at ?? '');
+    const createdB = String(b.created_at ?? '');
+    const createdDiff = createdA.localeCompare(createdB);
+    if (createdDiff !== 0) return createdDiff;
+    return a.name.localeCompare(b.name, 'pt-BR');
+  });
+}
+
 function normalizeCategoryRow(row: ToyCategoryRecord): ToyCategoryRecord {
+  const rawOrder = Number(row.display_order ?? 0);
   return {
     ...row,
     name: String(row.name ?? '').trim(),
     subcategories: normalizeSubcategories(row.subcategories),
     active: row.active !== false,
+    display_order: Number.isFinite(rawOrder) ? Math.max(0, Math.round(rawOrder)) : 0,
   };
 }
 
@@ -46,8 +60,15 @@ export interface UseToyCategoriesReturn {
   ) => Promise<ToyCategoryRecord>;
   updateCategory: (
     id: string,
-    updates: { name?: string; subcategories?: string[]; active?: boolean },
+    updates: {
+      name?: string;
+      subcategories?: string[];
+      active?: boolean;
+      display_order?: number;
+    },
   ) => Promise<ToyCategoryRecord>;
+  moveCategoryOrder: (id: string, direction: 'up' | 'down') => Promise<void>;
+  setCategoryDisplayOrder: (id: string, displayOrder: number) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   addSubcategory: (
     categoryId: string,
@@ -81,16 +102,31 @@ export function useToyCategories(): UseToyCategoriesReturn {
     setIsLoading(true);
     setError(null);
     try {
-      const { data, error: fetchError } = await supabase
+      const firstRes = await supabase
         .from('toy_categories')
         .select('*')
         .eq('active', true)
+        .order('display_order', { ascending: true })
         .order('created_at', { ascending: true })
         .returns<ToyCategoryRecord[]>();
 
+      let data = firstRes.data;
+      let fetchError = firstRes.error;
+
+      if (fetchError && /display_order/i.test(fetchError.message || '')) {
+        const fallbackRes = await supabase
+          .from('toy_categories')
+          .select('*')
+          .eq('active', true)
+          .order('created_at', { ascending: true })
+          .returns<ToyCategoryRecord[]>();
+        data = fallbackRes.data;
+        fetchError = fallbackRes.error;
+      }
+
       if (fetchError) throw fetchError;
       if (data && data.length > 0) {
-        setCategories(data.map(normalizeCategoryRow));
+        setCategories(sortCategories(data.map(normalizeCategoryRow)));
       } else if (data && data.length === 0) {
         setCategories([]);
       }
@@ -130,27 +166,54 @@ export function useToyCategories(): UseToyCategoriesReturn {
       setError(null);
       try {
         const cleanSubs = normalizeSubcategories(subcategories);
+        const nextOrder =
+          categories.reduce(
+            (max, c, idx) => Math.max(max, Number(c.display_order ?? idx)),
+            -1,
+          ) + 1;
         const supabase = getSupabaseClient();
         if (supabase) {
           const nowIso = new Date().toISOString();
-          const { data, error: insertError } = await supabase
+          const firstRes = await supabase
             .from('toy_categories')
             .insert({
               name: cleanName,
               subcategories: cleanSubs,
               active: true,
+              display_order: nextOrder,
               updated_at: nowIso,
             })
             .select()
             .returns<ToyCategoryRecord[]>();
+
+          let data = firstRes.data;
+          let insertError = firstRes.error;
+
+          if (insertError && /display_order/i.test(insertError.message || '')) {
+            const fallbackRes = await supabase
+              .from('toy_categories')
+              .insert({
+                name: cleanName,
+                subcategories: cleanSubs,
+                active: true,
+                updated_at: nowIso,
+              })
+              .select()
+              .returns<ToyCategoryRecord[]>();
+            data = fallbackRes.data;
+            insertError = fallbackRes.error;
+          }
 
           if (insertError) throw insertError;
           const saved = data?.[0];
           if (!saved) {
             throw new Error('Falha ao salvar categoria no Supabase.');
           }
-          const normalized = normalizeCategoryRow(saved);
-          setCategories((prev) => [...prev, normalized]);
+          const normalized = normalizeCategoryRow({
+            ...saved,
+            display_order: saved.display_order ?? nextOrder,
+          });
+          setCategories((prev) => sortCategories([...prev, normalized]));
           return normalized;
         }
 
@@ -159,9 +222,10 @@ export function useToyCategories(): UseToyCategoriesReturn {
           name: cleanName,
           subcategories: cleanSubs,
           active: true,
+          display_order: nextOrder,
           created_at: new Date().toISOString(),
         };
-        setCategories((prev) => [...prev, localRecord]);
+        setCategories((prev) => sortCategories([...prev, localRecord]));
         return localRecord;
       } catch (err) {
         const message =
@@ -178,7 +242,12 @@ export function useToyCategories(): UseToyCategoriesReturn {
   const updateCategory = useCallback(
     async (
       id: string,
-      updates: { name?: string; subcategories?: string[]; active?: boolean },
+      updates: {
+        name?: string;
+        subcategories?: string[];
+        active?: boolean;
+        display_order?: number;
+      },
     ): Promise<ToyCategoryRecord> => {
       const existing = categories.find((c) => c.id === id);
       if (!existing) {
@@ -204,34 +273,62 @@ export function useToyCategories(): UseToyCategoriesReturn {
           : existing.subcategories;
       const nextActive =
         updates.active !== undefined ? updates.active : existing.active;
+      const nextDisplayOrder =
+        updates.display_order !== undefined &&
+        Number.isFinite(Number(updates.display_order))
+          ? Math.max(0, Math.round(Number(updates.display_order)))
+          : Number(existing.display_order ?? 0);
 
       setIsSaving(true);
       setError(null);
       try {
         const supabase = getSupabaseClient();
         if (supabase) {
-          const { data, error: updateError } = await supabase
+          const firstRes = await supabase
             .from('toy_categories')
             .update({
               name: nextName,
               subcategories: nextSubs,
               active: nextActive,
+              display_order: nextDisplayOrder,
               updated_at: new Date().toISOString(),
             })
             .eq('id', id)
             .select()
             .returns<ToyCategoryRecord[]>();
 
+          let data = firstRes.data;
+          let updateError = firstRes.error;
+
+          if (updateError && /display_order/i.test(updateError.message || '')) {
+            const fallbackRes = await supabase
+              .from('toy_categories')
+              .update({
+                name: nextName,
+                subcategories: nextSubs,
+                active: nextActive,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', id)
+              .select()
+              .returns<ToyCategoryRecord[]>();
+            data = fallbackRes.data;
+            updateError = fallbackRes.error;
+          }
+
           if (updateError) throw updateError;
           const saved = data?.[0];
           if (!saved) {
             throw new Error('Categoria não encontrada após atualização.');
           }
-          const normalized = normalizeCategoryRow(saved);
+          const normalized = normalizeCategoryRow({
+            ...saved,
+            display_order: saved.display_order ?? nextDisplayOrder,
+          });
           setCategories((prev) =>
             nextActive
-              ? prev.map((c) => (c.id === id ? normalized : c))
-              : prev.filter((c) => c.id !== id),
+              ? sortCategories(prev.map((c) => (c.id === id ? normalized : c)))
+              : sortCategories(prev.filter((c) => c.id !== id)),
           );
           return normalized;
         }
@@ -241,12 +338,13 @@ export function useToyCategories(): UseToyCategoriesReturn {
           name: nextName,
           subcategories: nextSubs,
           active: nextActive,
+          display_order: nextDisplayOrder,
           updated_at: new Date().toISOString(),
         };
         setCategories((prev) =>
           nextActive
-            ? prev.map((c) => (c.id === id ? updatedLocal : c))
-            : prev.filter((c) => c.id !== id),
+            ? sortCategories(prev.map((c) => (c.id === id ? updatedLocal : c)))
+            : sortCategories(prev.filter((c) => c.id !== id)),
         );
         return updatedLocal;
       } catch (err) {
@@ -259,6 +357,66 @@ export function useToyCategories(): UseToyCategoriesReturn {
       }
     },
     [categories],
+  );
+
+  const moveCategoryOrder = useCallback(
+    async (id: string, direction: 'up' | 'down'): Promise<void> => {
+      const sorted = sortCategories(categories);
+      const currentIdx = sorted.findIndex((c) => c.id === id);
+      if (currentIdx === -1) return;
+      const targetIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+      if (targetIdx < 0 || targetIdx >= sorted.length) return;
+
+      const reordered = [...sorted];
+      const [moved] = reordered.splice(currentIdx, 1);
+      reordered.splice(targetIdx, 0, moved);
+
+      const indexed = reordered.map((cat, idx) => ({
+        ...cat,
+        display_order: idx,
+      }));
+      setCategories(indexed);
+
+      const supabase = getSupabaseClient();
+      if (!supabase) return;
+
+      setIsSaving(true);
+      setError(null);
+      try {
+        const nowIso = new Date().toISOString();
+        const results = await Promise.all(
+          indexed.map((cat) =>
+            supabase
+              .from('toy_categories')
+              .update({ display_order: cat.display_order, updated_at: nowIso })
+              .eq('id', cat.id),
+          ),
+        );
+        const firstErr = results.find(
+          (r) => r.error && !/display_order/i.test(r.error.message || ''),
+        )?.error;
+        if (firstErr) throw firstErr;
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível salvar a nova ordem das categorias.',
+        );
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [categories],
+  );
+
+  const setCategoryDisplayOrder = useCallback(
+    async (id: string, displayOrder: number): Promise<void> => {
+      const safeOrder = Number.isFinite(displayOrder)
+        ? Math.max(0, Math.round(displayOrder))
+        : 0;
+      await updateCategory(id, { display_order: safeOrder });
+    },
+    [updateCategory],
   );
 
   const deleteCategory = useCallback(async (id: string): Promise<void> => {
@@ -358,6 +516,8 @@ export function useToyCategories(): UseToyCategoriesReturn {
     refreshCategories,
     createCategory,
     updateCategory,
+    moveCategoryOrder,
+    setCategoryDisplayOrder,
     deleteCategory,
     addSubcategory,
     renameSubcategory,

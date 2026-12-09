@@ -18,6 +18,7 @@ export interface ToyCategoryRecord {
   id: string;
   name: string;
   subcategories: string[];
+  display_order?: number;
   active: boolean;
   created_at: string;
   updated_at?: string;
@@ -29,6 +30,8 @@ export interface ToyFormValues {
   category: string;
   subcategory?: string | null;
   included_items?: ToyIncludedItem[];
+  display_order?: number;
+  stock_quantity: number;
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
@@ -54,6 +57,8 @@ export interface Toy {
   category: string;
   subcategory?: string | null;
   included_items?: ToyIncludedItem[];
+  display_order?: number;
+  stock_quantity?: number;
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
@@ -83,6 +88,7 @@ export interface Rental {
   id: string;
   customer_id: string;
   toy_ids: string[];
+  items_quantities?: Record<string, number> | null;
   start_date: string;
   end_date: string;
   event_dates?: string[] | null;

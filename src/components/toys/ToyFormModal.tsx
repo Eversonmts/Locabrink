@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   Edit3,
   FolderCog,
@@ -32,8 +34,12 @@ interface ToyFormModalProps {
   ) => Promise<ToyCategoryRecord>;
   onUpdateCategory: (
     id: string,
-    updates: { name?: string; subcategories?: string[] },
+    updates: { name?: string; subcategories?: string[]; display_order?: number },
   ) => Promise<ToyCategoryRecord>;
+  onMoveCategoryOrder?: (
+    id: string,
+    direction: 'up' | 'down',
+  ) => Promise<void> | void;
   onDeleteCategory: (id: string) => Promise<void>;
   onAddSubcategory: (
     categoryId: string,
@@ -77,6 +83,7 @@ export function ToyFormModal({
   onSubmit,
   onCreateCategory,
   onUpdateCategory,
+  onMoveCategoryOrder,
   onDeleteCategory,
   onAddSubcategory,
   onRemoveSubcategory,
@@ -89,6 +96,7 @@ export function ToyFormModal({
   const [subcategory, setSubcategory] = useState<string>('');
   const [includedItems, setIncludedItems] = useState<IncludedItemRow[]>([]);
   const [status, setStatus] = useState<ToyStatus>('available');
+  const [stockQuantity, setStockQuantity] = useState('1');
   const [priceWeekday, setPriceWeekday] = useState('280');
   const [priceWeekend, setPriceWeekend] = useState('390');
   const [defaultDurationHours, setDefaultDurationHours] = useState('4');
@@ -133,6 +141,7 @@ export function ToyFormModal({
         : [];
       setIncludedItems(existingKit);
       setStatus(editingToy.status);
+      setStockQuantity(String(Math.max(1, Number(editingToy.stock_quantity ?? 1))));
       setPriceWeekday(String(editingToy.price_weekday));
       setPriceWeekend(String(editingToy.price_weekend));
       setDefaultDurationHours(String(editingToy.default_duration_hours ?? 4));
@@ -155,6 +164,7 @@ export function ToyFormModal({
         },
       ]);
       setStatus('available');
+      setStockQuantity('1');
       setPriceWeekday('280');
       setPriceWeekend('390');
       setDefaultDurationHours('4');
@@ -414,6 +424,7 @@ export function ToyFormModal({
     const weekdayVal = Number(priceWeekday);
     const weekendVal = Number(priceWeekend);
     const durationVal = Number(defaultDurationHours);
+    const stockVal = Number(stockQuantity);
 
     if (trimmedName.length < 3) {
       nextErrors.name = 'Informe um nome com pelo menos 3 caracteres.';
@@ -435,6 +446,10 @@ export function ToyFormModal({
     ) {
       nextErrors.defaultDurationHours =
         'Informe uma duração padrão inteira de pelo menos 1 hora.';
+    }
+    if (Number.isNaN(stockVal) || stockVal < 1 || !Number.isInteger(stockVal)) {
+      nextErrors.stockQuantity =
+        'Informe uma quantidade inteira em estoque de pelo menos 1 unidade.';
     }
     if (description.trim().length > 600) {
       nextErrors.description = 'A descrição deve ter no máximo 600 caracteres.';
@@ -477,6 +492,8 @@ export function ToyFormModal({
             1,
             Math.round(Number(defaultDurationHours) || 4),
           ),
+          stock_quantity: Math.max(1, Math.round(Number(stockQuantity) || 1)),
+          display_order: editingToy?.display_order,
           status,
           photos: existingUrls,
         },
@@ -743,8 +760,8 @@ export function ToyFormModal({
                   </button>
                 </div>
 
-                <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
-                  {categories.map((cat) => {
+                <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                  {categories.map((cat, catIdx) => {
                     const isRenaming = renamingCategoryId === cat.id;
                     return (
                       <div
@@ -781,10 +798,43 @@ export function ToyFormModal({
                             </div>
                           ) : (
                             <>
-                              <span className="font-semibold text-slate-900">
-                                {cat.name}
-                              </span>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-100 font-mono text-[10px] font-bold text-slate-600 tabular-nums">
+                                  {catIdx + 1}º
+                                </span>
+                                <span className="font-semibold text-slate-900">
+                                  {cat.name}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {onMoveCategoryOrder && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={catIdx === 0}
+                                      onClick={() =>
+                                        void onMoveCategoryOrder(cat.id, 'up')
+                                      }
+                                      title="Subir categoria"
+                                      aria-label={`Subir categoria ${cat.name}`}
+                                      className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                                    >
+                                      <ArrowUp className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={catIdx === categories.length - 1}
+                                      onClick={() =>
+                                        void onMoveCategoryOrder(cat.id, 'down')
+                                      }
+                                      title="Descer categoria"
+                                      aria-label={`Descer categoria ${cat.name}`}
+                                      className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                                    >
+                                      <ArrowDown className="h-3.5 w-3.5" />
+                                    </button>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -842,7 +892,7 @@ export function ToyFormModal({
               </div>
             )}
 
-            <div className="sm:col-span-2">
+            <div>
               <label
                 htmlFor="toy-status"
                 className="block text-xs font-semibold text-slate-700"
@@ -860,6 +910,37 @@ export function ToyFormModal({
                 <option value="maintenance">Manutenção</option>
                 <option value="inactive">Inativo</option>
               </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="toy-stock-quantity"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Quantidade Total em Estoque *
+              </label>
+              <input
+                id="toy-stock-quantity"
+                type="number"
+                min="1"
+                step="1"
+                value={stockQuantity}
+                onChange={(e) => setStockQuantity(e.target.value)}
+                className={`mt-1.5 h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm text-slate-900 tabular-nums focus:outline-none ${
+                  errors.stockQuantity
+                    ? 'border-[#ef4444] focus:border-[#ef4444]'
+                    : 'border-slate-200 focus:border-[#2563eb]'
+                }`}
+              />
+              {errors.stockQuantity ? (
+                <p className="mt-1 text-xs text-[#ef4444]">
+                  {errors.stockQuantity}
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Ex.: 1 para inflável único, ou 10 para jogos de mesas/cadeiras.
+                </p>
+              )}
             </div>
           </div>
 

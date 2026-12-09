@@ -191,6 +191,21 @@ function persistCachedSettings(next: Settings) {
   }
 }
 
+function normalizeItemsQuantities(raw: unknown): Record<string, number> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  const cleaned: Record<string, number> = {};
+  for (const [toyId, qtyRaw] of entries) {
+    const cleanId = toyId.trim();
+    if (!cleanId) continue;
+    const qty = Math.round(Number(qtyRaw ?? 1));
+    if (Number.isFinite(qty) && qty >= 1) {
+      cleaned[cleanId] = qty;
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
+}
+
 function normalizeRentalRow(row: Rental): Rental {
   const rate = Number(row.extra_hour_rate ?? row.extra_hour_price ?? 0);
   const rawDates = Array.isArray(row.event_dates)
@@ -202,6 +217,7 @@ function normalizeRentalRow(row: Rental): Rental {
   return {
     ...row,
     toy_ids: Array.isArray(row.toy_ids) ? row.toy_ids : [],
+    items_quantities: normalizeItemsQuantities(row.items_quantities),
     event_dates: rawDates && rawDates.length > 0 ? Array.from(new Set(rawDates)).sort() : null,
     total_price: Number(row.total_price ?? 0),
     down_payment: Number(row.down_payment ?? 0),
@@ -279,9 +295,11 @@ export function useFinancialData() {
             ),
           ).sort()
         : undefined;
+      const cleanedQuantities = normalizeItemsQuantities(payload.items_quantities);
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
+        ...(cleanedQuantities ? { items_quantities: cleanedQuantities } : {}),
         extra_hours: Number(payload.extra_hours ?? 0),
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
@@ -299,13 +317,21 @@ export function useFinancialData() {
 
         if (
           insertError &&
-          'event_dates' in normalizedPayload &&
-          /event_dates/i.test(insertError.message || '')
+          /(event_dates|items_quantities)/i.test(insertError.message || '')
         ) {
-          const { event_dates: _omit, ...fallbackPayload } = normalizedPayload;
+          const fallbackPayload: Record<string, unknown> = {
+            ...normalizedPayload,
+            id: targetId,
+          };
+          if (/event_dates/i.test(insertError.message || '')) {
+            delete fallbackPayload.event_dates;
+          }
+          if (/items_quantities/i.test(insertError.message || '')) {
+            delete fallbackPayload.items_quantities;
+          }
           const retryRes = await supabase
             .from('rentals')
-            .insert({ ...fallbackPayload, id: targetId })
+            .insert(fallbackPayload)
             .select()
             .returns<Rental[]>();
           savedRow = retryRes.data?.[0] ?? null;
@@ -317,6 +343,7 @@ export function useFinancialData() {
         const normalized = normalizeRentalRow({
           ...savedRow,
           event_dates: savedRow.event_dates ?? cleanedDates ?? null,
+          items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
         });
         setRentals((prev) => [normalized, ...prev]);
         return normalized;
@@ -348,9 +375,11 @@ export function useFinancialData() {
             ),
           ).sort()
         : undefined;
+      const cleanedQuantities = normalizeItemsQuantities(payload.items_quantities);
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
+        ...(cleanedQuantities ? { items_quantities: cleanedQuantities } : {}),
         extra_hours: Number(payload.extra_hours ?? 0),
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
@@ -369,10 +398,17 @@ export function useFinancialData() {
 
         if (
           updateError &&
-          'event_dates' in normalizedPayload &&
-          /event_dates/i.test(updateError.message || '')
+          /(event_dates|items_quantities)/i.test(updateError.message || '')
         ) {
-          const { event_dates: _omit, ...fallbackPayload } = normalizedPayload;
+          const fallbackPayload: Record<string, unknown> = {
+            ...normalizedPayload,
+          };
+          if (/event_dates/i.test(updateError.message || '')) {
+            delete fallbackPayload.event_dates;
+          }
+          if (/items_quantities/i.test(updateError.message || '')) {
+            delete fallbackPayload.items_quantities;
+          }
           const retryRes = await supabase
             .from('rentals')
             .update(fallbackPayload)
@@ -391,6 +427,7 @@ export function useFinancialData() {
               ? normalizeRentalRow({
                   ...savedRow,
                   event_dates: savedRow.event_dates ?? cleanedDates ?? null,
+                  items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
                 })
               : r,
           ),

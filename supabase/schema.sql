@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS public.toys (
   default_duration_hours integer NOT NULL DEFAULT 4 CHECK (default_duration_hours > 0),
   subcategory text,
   included_items jsonb NOT NULL DEFAULT '[]'::jsonb,
+  display_order integer NOT NULL DEFAULT 0,
+  stock_quantity integer NOT NULL DEFAULT 1 CHECK (stock_quantity >= 0),
   photos text[] NOT NULL DEFAULT '{}'::text[],
   created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -29,20 +31,27 @@ CREATE TABLE IF NOT EXISTS public.toys (
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS default_duration_hours integer NOT NULL DEFAULT 4;
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS subcategory text;
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS included_items jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS display_order integer NOT NULL DEFAULT 0;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS stock_quantity integer NOT NULL DEFAULT 1;
 
 COMMENT ON TABLE public.toys IS 'Catálogo e disponibilidade de brinquedos infláveis e itens de festa.';
 CREATE INDEX IF NOT EXISTS idx_toys_status ON public.toys (status);
 CREATE INDEX IF NOT EXISTS idx_toys_category ON public.toys (category);
 CREATE INDEX IF NOT EXISTS idx_toys_subcategory ON public.toys (subcategory);
+CREATE INDEX IF NOT EXISTS idx_toys_display_order ON public.toys (display_order);
 
 CREATE TABLE IF NOT EXISTS public.toy_categories (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL UNIQUE,
   subcategories jsonb NOT NULL DEFAULT '[]'::jsonb,
+  display_order integer NOT NULL DEFAULT 0,
   active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.toy_categories ADD COLUMN IF NOT EXISTS display_order integer NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_toy_categories_display_order ON public.toy_categories (display_order);
 
 ALTER TABLE public.toy_categories ENABLE ROW LEVEL SECURITY;
 
@@ -90,6 +99,7 @@ CREATE TABLE IF NOT EXISTS public.rentals (
   start_date timestamptz NOT NULL,
   end_date timestamptz NOT NULL,
   event_dates jsonb DEFAULT '[]'::jsonb,
+  items_quantities jsonb NOT NULL DEFAULT '{}'::jsonb,
   total_price numeric(10, 2) NOT NULL CHECK (total_price >= 0),
   extra_hours numeric(5, 2) NOT NULL DEFAULT 0 CHECK (extra_hours >= 0),
   extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0 CHECK (extra_hour_rate >= 0),
@@ -104,6 +114,7 @@ CREATE TABLE IF NOT EXISTS public.rentals (
 );
 
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS event_dates jsonb DEFAULT '[]'::jsonb;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS items_quantities jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hours numeric(5, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS discount_amount numeric(10, 2) NOT NULL DEFAULT 0;

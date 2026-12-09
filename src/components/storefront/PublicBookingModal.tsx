@@ -37,6 +37,7 @@ import type {
 interface PublicBookingModalProps {
   isOpen: boolean;
   selectedToys: Toy[];
+  toyQuantities?: Record<string, number>;
   eventDates: string[];
   initialEventLocation: string;
   allToys: Toy[];
@@ -47,6 +48,7 @@ interface PublicBookingModalProps {
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    itemsQuantities?: Record<string, number>;
     eventDates: string[];
     startIso: string;
     endIso: string;
@@ -60,6 +62,7 @@ interface PublicBookingModalProps {
 export function PublicBookingModal({
   isOpen,
   selectedToys,
+  toyQuantities,
   eventDates,
   initialEventLocation,
   allToys,
@@ -100,9 +103,23 @@ export function PublicBookingModal({
 
   const sortedDates = useMemo(() => sortUniqueDates(eventDates), [eventDates]);
 
+  const normalizedQuantities = useMemo(() => {
+    const map: Record<string, number> = {};
+    selectedToys.forEach((toy) => {
+      const q = Math.round(Number(toyQuantities?.[toy.id] ?? 1));
+      map[toy.id] = Number.isFinite(q) && q >= 1 ? q : 1;
+    });
+    return map;
+  }, [selectedToys, toyQuantities]);
+
   const pricing = useMemo(
-    () => calculateMultiDateRentalPricing(selectedToys, sortedDates),
-    [selectedToys, sortedDates],
+    () =>
+      calculateMultiDateRentalPricing(
+        selectedToys,
+        sortedDates,
+        normalizedQuantities,
+      ),
+    [selectedToys, sortedDates, normalizedQuantities],
   );
 
   if (!isOpen) return null;
@@ -126,7 +143,7 @@ export function PublicBookingModal({
     const toysList = pricing.perToy
       .map(
         (item, index) =>
-          `${index + 1}. ${item.toyName} — ${formatBRL(item.subtotal)}`,
+          `${index + 1}. ${item.quantity > 1 ? `${item.quantity}x ` : ''}${item.toyName} — ${formatBRL(item.subtotal)}`,
       )
       .join('\n');
 
@@ -207,6 +224,7 @@ export function PublicBookingModal({
     try {
       const conflicts = await checkToyAvailabilitySupabase({
         toyIds: selectedToys.map((t) => t.id),
+        requestedQuantities: normalizedQuantities,
         startIso,
         endIso,
         eventDates: sortedDates,
@@ -233,6 +251,7 @@ export function PublicBookingModal({
           notes: notes.trim(),
         },
         toyIds: selectedToys.map((t) => t.id),
+        itemsQuantities: normalizedQuantities,
         eventDates: sortedDates,
         startIso,
         endIso,
@@ -429,7 +448,10 @@ export function PublicBookingModal({
                     key={item.toyId}
                     className="flex items-center justify-between gap-2"
                   >
-                    <span>• {item.toyName}</span>
+                    <span>
+                      • {item.quantity > 1 ? `${item.quantity}x ` : ''}
+                      {item.toyName}
+                    </span>
                     <span className="font-mono font-medium text-slate-800 tabular-nums">
                       {formatBRL(item.subtotal)}
                     </span>

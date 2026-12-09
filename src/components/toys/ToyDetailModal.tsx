@@ -211,6 +211,10 @@ export function ToyDetailModal({
                       Duração padrão: {toy.default_duration_hours ?? 4}h
                     </span>
                     <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                      Estoque: {Math.max(0, Number(toy.stock_quantity ?? 1))} un.
+                    </span>
+                    <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
                       {toy.photos.length} foto(s)
                     </span>

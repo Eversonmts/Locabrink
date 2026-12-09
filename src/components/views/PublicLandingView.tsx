@@ -211,7 +211,7 @@ export function PublicLandingView({
     const sorted = [...active].sort((a, b) => {
       if (a.status === 'available' && b.status !== 'available') return -1;
       if (a.status !== 'available' && b.status === 'available') return 1;
-      return 0;
+      return (Number(a.display_order ?? 0) || 0) - (Number(b.display_order ?? 0) || 0);
     });
     return sorted.slice(0, 6);
   }, [toys]);

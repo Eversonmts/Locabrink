@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -36,6 +39,7 @@ interface InventoryViewProps {
     newFiles: File[],
   ) => Promise<Toy>;
   onToggleToyStatus: (toyId: string, nextStatus: ToyStatus) => Promise<void> | void;
+  onMoveToyOrder: (toyId: string, direction: 'up' | 'down') => Promise<void> | void;
   onDeleteToy: (toyId: string) => Promise<void> | void;
   onCreateCategory: (
     name: string,
@@ -43,8 +47,16 @@ interface InventoryViewProps {
   ) => Promise<ToyCategoryRecord>;
   onUpdateCategory: (
     id: string,
-    updates: { name?: string; subcategories?: string[] },
+    updates: { name?: string; subcategories?: string[]; display_order?: number },
   ) => Promise<ToyCategoryRecord>;
+  onMoveCategoryOrder: (
+    id: string,
+    direction: 'up' | 'down',
+  ) => Promise<void> | void;
+  onSetCategoryDisplayOrder?: (
+    id: string,
+    displayOrder: number,
+  ) => Promise<void> | void;
   onDeleteCategory: (id: string) => Promise<void>;
   onAddSubcategory: (
     categoryId: string,
@@ -72,9 +84,12 @@ export function InventoryView({
   onCreateToy,
   onUpdateToy,
   onToggleToyStatus,
+  onMoveToyOrder,
   onDeleteToy,
   onCreateCategory,
   onUpdateCategory,
+  onMoveCategoryOrder,
+  onSetCategoryDisplayOrder,
   onDeleteCategory,
   onAddSubcategory,
   onRemoveSubcategory,
@@ -91,8 +106,48 @@ export function InventoryView({
   const [detailToy, setDetailToy] = useState<Toy | null>(null);
   const [editingToy, setEditingToy] = useState<Toy | null>(null);
   const [localFormOpen, setLocalFormOpen] = useState(false);
+  const [showCategoryOrderPanel, setShowCategoryOrderPanel] = useState(false);
+  const [orderDrafts, setOrderDrafts] = useState<Record<string, string>>({});
 
   const isFormOpen = localFormOpen || externalCreateOpen;
+
+  const categoryOrderIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    categories.forEach((cat, idx) => {
+      map.set(cat.name.trim().toLowerCase(), idx);
+    });
+    return map;
+  }, [categories]);
+
+  const toyPositionInCategory = useMemo(() => {
+    const grouped = new Map<string, Toy[]>();
+    toys.forEach((t) => {
+      const key = t.category.trim().toLowerCase();
+      const bucket = grouped.get(key) ?? [];
+      bucket.push(t);
+      grouped.set(key, bucket);
+    });
+    const positionMap = new Map<
+      string,
+      { index: number; total: number; canMoveUp: boolean; canMoveDown: boolean }
+    >();
+    grouped.forEach((bucket) => {
+      const sorted = [...bucket].sort((a, b) => {
+        const diff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+        if (diff !== 0) return diff;
+        return String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''));
+      });
+      sorted.forEach((t, idx) => {
+        positionMap.set(t.id, {
+          index: idx,
+          total: sorted.length,
+          canMoveUp: idx > 0,
+          canMoveDown: idx < sorted.length - 1,
+        });
+      });
+    });
+    return positionMap;
+  }, [toys]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = {
@@ -110,7 +165,7 @@ export function InventoryView({
 
   const filteredToys = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return toys.filter((toy) => {
+    const filtered = toys.filter((toy) => {
       const matchesStatus =
         statusFilter === 'all' || toy.status === statusFilter;
       const matchesCategory =
@@ -131,7 +186,23 @@ export function InventoryView({
         matchesStatus && matchesCategory && matchesSubcategory && matchesQuery
       );
     });
-  }, [toys, statusFilter, categoryFilter, subcategoryFilter, search]);
+
+    return [...filtered].sort((a, b) => {
+      const catIdxA = categoryOrderIndex.get(a.category.trim().toLowerCase()) ?? 9999;
+      const catIdxB = categoryOrderIndex.get(b.category.trim().toLowerCase()) ?? 9999;
+      if (catIdxA !== catIdxB) return catIdxA - catIdxB;
+      const orderDiff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+      if (orderDiff !== 0) return orderDiff;
+      return String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''));
+    });
+  }, [
+    toys,
+    statusFilter,
+    categoryFilter,
+    subcategoryFilter,
+    search,
+    categoryOrderIndex,
+  ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredToys.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -198,7 +269,20 @@ export function InventoryView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowCategoryOrderPanel((v) => !v)}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+              showCategoryOrderPanel
+                ? 'border-[#2563eb] bg-[#2563eb]/10 text-[#2563eb]'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ArrowUpDown className="h-3.5 w-3.5" />
+            <span>Ordenar Categorias</span>
+          </button>
+
           <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1">
             <button
               type="button"
@@ -238,6 +322,123 @@ export function InventoryView({
           </button>
         </div>
       </div>
+
+      {showCategoryOrderPanel && (
+        <section
+          aria-label="Ordenar categorias no catálogo"
+          className="rounded-xl border border-slate-200 bg-white p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                Ordem das Categorias no Catálogo Público
+              </h2>
+              <p className="text-xs text-slate-500">
+                Defina a sequência exata das seções em /catalogo usando as setas ou o número da posição.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCategoryOrderPanel(false)}
+              className="text-xs font-medium text-slate-500 hover:text-slate-900"
+            >
+              Fechar
+            </button>
+          </div>
+
+          {categories.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-500">
+              Nenhuma categoria cadastrada ainda.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {categories.map((cat, idx) => {
+                const toyCount = toys.filter(
+                  (t) =>
+                    t.category.trim().toLowerCase() ===
+                    cat.name.trim().toLowerCase(),
+                ).length;
+                const draftVal =
+                  orderDrafts[cat.id] ?? String(cat.display_order ?? idx);
+                return (
+                  <div
+                    key={cat.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-[#f8fafc] px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-5 w-6 shrink-0 items-center justify-center rounded bg-[#2563eb]/10 font-mono text-[11px] font-bold text-[#2563eb] tabular-nums">
+                          {idx + 1}º
+                        </span>
+                        <span className="truncate text-xs font-semibold text-slate-900">
+                          {cat.name}
+                        </span>
+                      </div>
+                      <span className="mt-0.5 block text-[11px] text-slate-500 tabular-nums">
+                        {toyCount} produto(s)
+                      </span>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        aria-label={`Ordem da categoria ${cat.name}`}
+                        value={draftVal}
+                        onChange={(e) =>
+                          setOrderDrafts((prev) => ({
+                            ...prev,
+                            [cat.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={() => {
+                          const parsed = Math.max(
+                            0,
+                            Math.round(Number(draftVal) || 0),
+                          );
+                          setOrderDrafts((prev) => {
+                            const copy = { ...prev };
+                            delete copy[cat.id];
+                            return copy;
+                          });
+                          if (
+                            onSetCategoryDisplayOrder &&
+                            parsed !== Number(cat.display_order ?? idx)
+                          ) {
+                            void onSetCategoryDisplayOrder(cat.id, parsed);
+                          }
+                        }}
+                        className="h-7 w-12 rounded border border-slate-200 bg-white px-1.5 text-center font-mono text-xs text-slate-800 tabular-nums focus:border-[#2563eb] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={idx === 0 || isSaving}
+                        onClick={() => void onMoveCategoryOrder(cat.id, 'up')}
+                        title="Subir categoria"
+                        aria-label={`Subir ${cat.name}`}
+                        className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === categories.length - 1 || isSaving}
+                        onClick={() => void onMoveCategoryOrder(cat.id, 'down')}
+                        title="Descer categoria"
+                        aria-label={`Descer ${cat.name}`}
+                        className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {error && (
         <div
@@ -380,6 +581,8 @@ export function InventoryView({
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
           {paginatedToys.map((toy) => {
             const statusMeta = TOY_STATUS_META[toy.status];
+            const posInfo = toyPositionInCategory.get(toy.id);
+            const stockQty = Math.max(0, Number(toy.stock_quantity ?? 1));
             return (
               <article
                 key={toy.id}
@@ -410,11 +613,11 @@ export function InventoryView({
                         {statusMeta.label}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
-                      <span>{toy.default_duration_hours ?? 4}h</span>
-                      {toy.photos.length > 1 && (
-                        <span>· {toy.photos.length} fotos</span>
-                      )}
+                    <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                      <span className="font-semibold text-slate-700">
+                        {stockQty} un.
+                      </span>
+                      <span>· {toy.default_duration_hours ?? 4}h</span>
                     </div>
                   </div>
 
@@ -456,11 +659,39 @@ export function InventoryView({
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center gap-2 pt-1">
+                  <div className="mt-4 flex items-center gap-1.5 pt-1">
+                    {posInfo && posInfo.total > 1 && (
+                      <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-[#f8fafc] p-0.5">
+                        <button
+                          type="button"
+                          disabled={!posInfo.canMoveUp || isSaving}
+                          onClick={() => void onMoveToyOrder(toy.id, 'up')}
+                          title="Subir na categoria"
+                          aria-label={`Subir ${toy.name}`}
+                          className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-white disabled:opacity-35"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="px-1 font-mono text-[10px] font-semibold text-slate-500 tabular-nums">
+                          {posInfo.index + 1}º
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!posInfo.canMoveDown || isSaving}
+                          onClick={() => void onMoveToyOrder(toy.id, 'down')}
+                          title="Descer na categoria"
+                          aria-label={`Descer ${toy.name}`}
+                          className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-white disabled:opacity-35"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setDetailToy(toy)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Eye className="h-3.5 w-3.5" />
                       <span>Detalhes</span>
@@ -469,7 +700,7 @@ export function InventoryView({
                     <button
                       type="button"
                       onClick={() => openEditModal(toy)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Edit3 className="h-3.5 w-3.5" />
                       <span>Editar</span>
@@ -509,8 +740,9 @@ export function InventoryView({
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="px-5 py-3">Brinquedo</th>
+                  <th className="px-5 py-3">Ordem / Brinquedo</th>
                   <th className="px-4 py-3">Categoria</th>
+                  <th className="px-4 py-3">Estoque</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Seg a Qui</th>
                   <th className="px-4 py-3 text-right">Sex a Dom</th>
@@ -520,10 +752,36 @@ export function InventoryView({
               <tbody className="divide-y divide-slate-100">
                 {paginatedToys.map((toy) => {
                   const statusMeta = TOY_STATUS_META[toy.status];
+                  const posInfo = toyPositionInCategory.get(toy.id);
+                  const stockQty = Math.max(0, Number(toy.stock_quantity ?? 1));
                   return (
                     <tr key={toy.id} className="h-12 hover:bg-slate-50">
                       <td className="px-5 py-2.5">
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2.5">
+                          {posInfo && posInfo.total > 1 && (
+                            <div className="inline-flex shrink-0 items-center gap-0.5 rounded border border-slate-200 bg-white p-0.5">
+                              <button
+                                type="button"
+                                disabled={!posInfo.canMoveUp || isSaving}
+                                onClick={() => void onMoveToyOrder(toy.id, 'up')}
+                                title="Subir na categoria"
+                                aria-label={`Subir ${toy.name}`}
+                                className="flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!posInfo.canMoveDown || isSaving}
+                                onClick={() => void onMoveToyOrder(toy.id, 'down')}
+                                title="Descer na categoria"
+                                aria-label={`Descer ${toy.name}`}
+                                className="flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
                           <ToyMedia
                             src={toy.photos[0]}
                             alt={toy.name}
@@ -550,6 +808,9 @@ export function InventoryView({
                             Kit com {toy.included_items!.length} item(ns)
                           </div>
                         )}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                        {stockQty} un.
                       </td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
                         <span className={`text-xs font-medium ${statusMeta.colorClass}`}>
@@ -634,6 +895,7 @@ export function InventoryView({
         onSubmit={handleFormSubmit}
         onCreateCategory={onCreateCategory}
         onUpdateCategory={onUpdateCategory}
+        onMoveCategoryOrder={onMoveCategoryOrder}
         onDeleteCategory={onDeleteCategory}
         onAddSubcategory={onAddSubcategory}
         onRemoveSubcategory={onRemoveSubcategory}

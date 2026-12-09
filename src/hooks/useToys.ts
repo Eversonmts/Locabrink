@@ -49,6 +49,18 @@ export function normalizeToyIncludedItems(raw: unknown): ToyIncludedItem[] {
   return items;
 }
 
+function sortToysList(list: Toy[]): Toy[] {
+  return [...list].sort((a, b) => {
+    const orderDiff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+    if (orderDiff !== 0) return orderDiff;
+    const createdA = String(a.created_at ?? '');
+    const createdB = String(b.created_at ?? '');
+    const createdDiff = createdB.localeCompare(createdA);
+    if (createdDiff !== 0) return createdDiff;
+    return a.name.localeCompare(b.name, 'pt-BR');
+  });
+}
+
 function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
   const rawPhotos = Array.isArray(row.photos)
     ? row.photos
@@ -58,6 +70,11 @@ function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
   const cleanPhotos = rawPhotos
     .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
     .map((item) => item.trim());
+
+  const rawStock = Number(row.stock_quantity ?? 1);
+  const safeStock = Number.isFinite(rawStock) ? Math.max(0, Math.round(rawStock)) : 1;
+  const rawOrder = Number(row.display_order ?? 0);
+  const safeOrder = Number.isFinite(rawOrder) ? Math.max(0, Math.round(rawOrder)) : 0;
 
   return {
     ...row,
@@ -72,6 +89,8 @@ function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
       1,
       Math.round(Number(row.default_duration_hours) || 4),
     ),
+    stock_quantity: safeStock,
+    display_order: safeOrder,
     photos: cleanPhotos,
   };
 }
@@ -86,6 +105,7 @@ export interface UseToysReturn {
   createToy: (values: ToyFormValues, newFiles: File[]) => Promise<Toy>;
   updateToy: (id: string, values: ToyFormValues, newFiles: File[]) => Promise<Toy>;
   updateToyStatus: (id: string, nextStatus: ToyStatus) => Promise<void>;
+  moveToyOrder: (toyId: string, direction: 'up' | 'down') => Promise<void>;
   deleteToy: (id: string) => Promise<void>;
   clearError: () => void;
 }
@@ -117,7 +137,7 @@ export function useToys(): UseToysReturn {
 
       if (fetchError) throw fetchError;
       if (data) {
-        setToys(data.map(normalizeToyRow));
+        setToys(sortToysList(data.map(normalizeToyRow)));
       }
     } catch (err) {
       setError(
@@ -152,6 +172,24 @@ export function useToys(): UseToysReturn {
           1,
           Math.round(Number(values.default_duration_hours) || 4),
         );
+        const stockQuantity = Math.max(
+          1,
+          Math.round(Number(values.stock_quantity) || 1),
+        );
+
+        const sameCategoryToys = toys.filter(
+          (t) =>
+            t.category.trim().toLowerCase() ===
+            values.category.trim().toLowerCase(),
+        );
+        const nextOrder =
+          values.display_order !== undefined &&
+          Number.isFinite(Number(values.display_order))
+            ? Math.max(0, Math.round(Number(values.display_order)))
+            : sameCategoryToys.reduce(
+                (max, t, idx) => Math.max(max, Number(t.display_order ?? idx)),
+                -1,
+              ) + 1;
 
         const cleanSubcategory =
           typeof values.subcategory === 'string' && values.subcategory.trim()
@@ -163,24 +201,56 @@ export function useToys(): UseToysReturn {
 
         const supabase = getSupabaseClient();
         if (supabase) {
-          const { data, error: insertError } = await supabase
+          const basePayload = {
+            id: targetId,
+            name: values.name.trim(),
+            slug: slugifyToyName(values.name),
+            description: values.description.trim() || null,
+            category: values.category,
+            subcategory: cleanSubcategory,
+            included_items: cleanIncludedItems,
+            price_weekday: values.price_weekday,
+            price_weekend: values.price_weekend,
+            default_duration_hours: durationHours,
+            stock_quantity: stockQuantity,
+            display_order: nextOrder,
+            status: values.status,
+            photos: finalPhotos,
+          };
+
+          const firstRes = await supabase
             .from('toys')
-            .insert({
-              id: targetId,
-              name: values.name.trim(),
-              slug: slugifyToyName(values.name),
-              description: values.description.trim() || null,
-              category: values.category,
-              subcategory: cleanSubcategory,
-              included_items: cleanIncludedItems,
-              price_weekday: values.price_weekday,
-              price_weekend: values.price_weekend,
-              default_duration_hours: durationHours,
-              status: values.status,
-              photos: finalPhotos,
-            })
+            .insert(basePayload)
             .select()
             .returns<Toy[]>();
+
+          let data = firstRes.data;
+          let insertError = firstRes.error;
+
+          if (
+            insertError &&
+            /(display_order|stock_quantity)/i.test(insertError.message || '')
+          ) {
+            const {
+              display_order: _omitOrder,
+              stock_quantity: _omitStock,
+              ...fallbackPayload
+            } = basePayload;
+            const retryPayload: Record<string, unknown> = { ...fallbackPayload };
+            if (!/display_order/i.test(insertError.message || '')) {
+              retryPayload.display_order = nextOrder;
+            }
+            if (!/stock_quantity/i.test(insertError.message || '')) {
+              retryPayload.stock_quantity = stockQuantity;
+            }
+            const fallbackRes = await supabase
+              .from('toys')
+              .insert(retryPayload)
+              .select()
+              .returns<Toy[]>();
+            data = fallbackRes.data;
+            insertError = fallbackRes.error;
+          }
 
           if (insertError) throw insertError;
           const savedRow = data?.[0];
@@ -188,8 +258,12 @@ export function useToys(): UseToysReturn {
             throw new Error('Não foi possível confirmar o cadastro do brinquedo.');
           }
 
-          const created = normalizeToyRow(savedRow);
-          setToys((prev) => [created, ...prev]);
+          const created = normalizeToyRow({
+            ...savedRow,
+            stock_quantity: savedRow.stock_quantity ?? stockQuantity,
+            display_order: savedRow.display_order ?? nextOrder,
+          });
+          setToys((prev) => sortToysList([created, ...prev]));
           return created;
         }
 
@@ -203,11 +277,13 @@ export function useToys(): UseToysReturn {
           price_weekday: values.price_weekday,
           price_weekend: values.price_weekend,
           default_duration_hours: durationHours,
+          stock_quantity: stockQuantity,
+          display_order: nextOrder,
           status: values.status,
           photos: finalPhotos,
           created_at: new Date().toISOString(),
         };
-        setToys((prev) => [localToy, ...prev]);
+        setToys((prev) => sortToysList([localToy, ...prev]));
         return localToy;
       } catch (err) {
         const message =
@@ -218,7 +294,7 @@ export function useToys(): UseToysReturn {
         setIsSaving(false);
       }
     },
-    [],
+    [toys],
   );
 
   const updateToy = useCallback(
@@ -240,6 +316,16 @@ export function useToys(): UseToysReturn {
           1,
           Math.round(Number(values.default_duration_hours) || 4),
         );
+        const stockQuantity = Math.max(
+          1,
+          Math.round(Number(values.stock_quantity) || 1),
+        );
+        const existingToy = toys.find((t) => t.id === id);
+        const displayOrder =
+          values.display_order !== undefined &&
+          Number.isFinite(Number(values.display_order))
+            ? Math.max(0, Math.round(Number(values.display_order)))
+            : Number(existingToy?.display_order ?? 0);
 
         const cleanSubcategory =
           typeof values.subcategory === 'string' && values.subcategory.trim()
@@ -251,24 +337,57 @@ export function useToys(): UseToysReturn {
 
         const supabase = getSupabaseClient();
         if (supabase) {
-          const { data, error: updateError } = await supabase
+          const basePayload = {
+            name: values.name.trim(),
+            slug: slugifyToyName(values.name),
+            description: values.description.trim() || null,
+            category: values.category,
+            subcategory: cleanSubcategory,
+            included_items: cleanIncludedItems,
+            price_weekday: values.price_weekday,
+            price_weekend: values.price_weekend,
+            default_duration_hours: durationHours,
+            stock_quantity: stockQuantity,
+            display_order: displayOrder,
+            status: values.status,
+            photos: finalPhotos,
+          };
+
+          const firstRes = await supabase
             .from('toys')
-            .update({
-              name: values.name.trim(),
-              slug: slugifyToyName(values.name),
-              description: values.description.trim() || null,
-              category: values.category,
-              subcategory: cleanSubcategory,
-              included_items: cleanIncludedItems,
-              price_weekday: values.price_weekday,
-              price_weekend: values.price_weekend,
-              default_duration_hours: durationHours,
-              status: values.status,
-              photos: finalPhotos,
-            })
+            .update(basePayload)
             .eq('id', id)
             .select()
             .returns<Toy[]>();
+
+          let data = firstRes.data;
+          let updateError = firstRes.error;
+
+          if (
+            updateError &&
+            /(display_order|stock_quantity)/i.test(updateError.message || '')
+          ) {
+            const {
+              display_order: _omitOrder,
+              stock_quantity: _omitStock,
+              ...fallbackPayload
+            } = basePayload;
+            const retryPayload: Record<string, unknown> = { ...fallbackPayload };
+            if (!/display_order/i.test(updateError.message || '')) {
+              retryPayload.display_order = displayOrder;
+            }
+            if (!/stock_quantity/i.test(updateError.message || '')) {
+              retryPayload.stock_quantity = stockQuantity;
+            }
+            const fallbackRes = await supabase
+              .from('toys')
+              .update(retryPayload)
+              .eq('id', id)
+              .select()
+              .returns<Toy[]>();
+            data = fallbackRes.data;
+            updateError = fallbackRes.error;
+          }
 
           if (updateError) throw updateError;
           const savedRow = data?.[0];
@@ -276,30 +395,40 @@ export function useToys(): UseToysReturn {
             throw new Error('Brinquedo não encontrado após atualização.');
           }
 
-          const updated = normalizeToyRow(savedRow);
-          setToys((prev) => prev.map((t) => (t.id === id ? updated : t)));
+          const updated = normalizeToyRow({
+            ...savedRow,
+            stock_quantity: savedRow.stock_quantity ?? stockQuantity,
+            display_order: savedRow.display_order ?? displayOrder,
+          });
+          setToys((prev) =>
+            sortToysList(prev.map((t) => (t.id === id ? updated : t))),
+          );
           return updated;
         }
 
         let updatedLocal: Toy | null = null;
         setToys((prev) =>
-          prev.map((t) => {
-            if (t.id !== id) return t;
-            updatedLocal = {
-              ...t,
-              name: values.name.trim(),
-              description: values.description.trim() || null,
-              category: values.category,
-              subcategory: cleanSubcategory,
-              included_items: cleanIncludedItems,
-              price_weekday: values.price_weekday,
-              price_weekend: values.price_weekend,
-              default_duration_hours: durationHours,
-              status: values.status,
-              photos: finalPhotos,
-            };
-            return updatedLocal;
-          }),
+          sortToysList(
+            prev.map((t) => {
+              if (t.id !== id) return t;
+              updatedLocal = {
+                ...t,
+                name: values.name.trim(),
+                description: values.description.trim() || null,
+                category: values.category,
+                subcategory: cleanSubcategory,
+                included_items: cleanIncludedItems,
+                price_weekday: values.price_weekday,
+                price_weekend: values.price_weekend,
+                default_duration_hours: durationHours,
+                stock_quantity: stockQuantity,
+                display_order: displayOrder,
+                status: values.status,
+                photos: finalPhotos,
+              };
+              return updatedLocal;
+            }),
+          ),
         );
 
         if (!updatedLocal) {
@@ -315,7 +444,7 @@ export function useToys(): UseToysReturn {
         setIsSaving(false);
       }
     },
-    [],
+    [toys],
   );
 
   const updateToyStatus = useCallback(
@@ -339,6 +468,73 @@ export function useToys(): UseToysReturn {
       );
     },
     [],
+  );
+
+  const moveToyOrder = useCallback(
+    async (toyId: string, direction: 'up' | 'down') => {
+      const targetToy = toys.find((t) => t.id === toyId);
+      if (!targetToy) return;
+
+      const targetCategoryKey = targetToy.category.trim().toLowerCase();
+      const categoryGroup = sortToysList(
+        toys.filter(
+          (t) => t.category.trim().toLowerCase() === targetCategoryKey,
+        ),
+      );
+      const currentIdx = categoryGroup.findIndex((t) => t.id === toyId);
+      if (currentIdx === -1) return;
+
+      const swapIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+      if (swapIdx < 0 || swapIdx >= categoryGroup.length) return;
+
+      const reordered = [...categoryGroup];
+      const [moved] = reordered.splice(currentIdx, 1);
+      reordered.splice(swapIdx, 0, moved);
+
+      const orderMap = new Map<string, number>();
+      reordered.forEach((toy, idx) => {
+        orderMap.set(toy.id, idx);
+      });
+
+      setToys((prev) =>
+        sortToysList(
+          prev.map((t) =>
+            orderMap.has(t.id)
+              ? { ...t, display_order: orderMap.get(t.id)! }
+              : t,
+          ),
+        ),
+      );
+
+      const supabase = getSupabaseClient();
+      if (!supabase) return;
+
+      setIsSaving(true);
+      setError(null);
+      try {
+        const results = await Promise.all(
+          reordered.map((toy, idx) =>
+            supabase
+              .from('toys')
+              .update({ display_order: idx })
+              .eq('id', toy.id),
+          ),
+        );
+        const firstErr = results.find(
+          (r) => r.error && !/display_order/i.test(r.error.message || ''),
+        )?.error;
+        if (firstErr) throw firstErr;
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível salvar a ordem dos produtos.',
+        );
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [toys],
   );
 
   const deleteToy = useCallback(async (id: string) => {
@@ -369,6 +565,7 @@ export function useToys(): UseToysReturn {
     createToy,
     updateToy,
     updateToyStatus,
+    moveToyOrder,
     deleteToy,
     clearError,
   };

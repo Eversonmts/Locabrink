@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 import {
   ArrowRight,
   Calendar,
+  Minus,
+  Plus,
   ShoppingCart,
   Sparkles,
   Tag,
@@ -18,19 +20,26 @@ import { ToyMedia } from '../ui/ToyMedia';
 
 interface CartDrawerProps {
   allToys: Toy[];
+  availabilityByToyId?: Map<
+    string,
+    { available: boolean; availableQuantity: number; reason?: string }
+  >;
   settings?: Settings;
   onBrowseCatalog?: () => void;
 }
 
 export function CartDrawer({
   allToys,
+  availabilityByToyId,
   settings,
   onBrowseCatalog,
 }: CartDrawerProps) {
   const {
     eventDates,
     cartToyIds,
+    cartQuantities,
     isDrawerOpen,
+    setToyQuantity,
     removeFromCart,
     clearCart,
     closeDrawer,
@@ -45,8 +54,17 @@ export function CartDrawer({
   }, [allToys, cartToyIds]);
 
   const pricing = useMemo(
-    () => calculateMultiDateRentalPricing(cartToys, eventDates),
-    [cartToys, eventDates],
+    () => calculateMultiDateRentalPricing(cartToys, eventDates, cartQuantities),
+    [cartToys, eventDates, cartQuantities],
+  );
+
+  const totalUnits = useMemo(
+    () =>
+      cartToys.reduce(
+        (sum, toy) => sum + Math.max(1, Math.round(cartQuantities[toy.id] ?? 1)),
+        0,
+      ),
+    [cartToys, cartQuantities],
   );
 
   if (!isDrawerOpen) return null;
@@ -90,7 +108,8 @@ export function CartDrawer({
                 Carrinho de Locação
               </h2>
               <p className="text-xs text-slate-500 tabular-nums">
-                {cartToys.length} brinquedo(s) · {pricing.totalDays}{' '}
+                {totalUnits} {totalUnits === 1 ? 'unidade' : 'unidades'} ·{' '}
+                {pricing.totalDays}{' '}
                 {pricing.totalDays === 1 ? 'data' : 'datas'}
               </p>
             </div>
@@ -152,6 +171,13 @@ export function CartDrawer({
                 const subtotal = breakdown?.subtotal ?? toy.price_weekend;
                 const rawSubtotal =
                   breakdown?.subtotalWithoutDiscount ?? subtotal;
+                const maxAvail =
+                  availabilityByToyId?.get(toy.id)?.availableQuantity ??
+                  Math.max(1, Number(toy.stock_quantity ?? 1));
+                const currentQty = Math.min(
+                  Math.max(1, Math.round(cartQuantities[toy.id] ?? 1)),
+                  Math.max(1, maxAvail),
+                );
 
                 return (
                   <div
@@ -186,15 +212,51 @@ export function CartDrawer({
                         </button>
                       </div>
 
+                      {maxAvail > 1 && (
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            Disp.: {maxAvail} un.
+                          </span>
+                          <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-[#f8fafc] p-0.5">
+                            <button
+                              type="button"
+                              disabled={currentQty <= 1}
+                              onClick={() =>
+                                setToyQuantity(toy.id, currentQty - 1, maxAvail)
+                              }
+                              aria-label={`Diminuir quantidade de ${toy.name}`}
+                              className="flex h-6 w-6 items-center justify-center rounded text-slate-700 hover:bg-white disabled:opacity-35"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="min-w-6 text-center font-mono text-xs font-bold text-slate-900 tabular-nums">
+                              {currentQty}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={currentQty >= maxAvail}
+                              onClick={() =>
+                                setToyQuantity(toy.id, currentQty + 1, maxAvail)
+                              }
+                              aria-label={`Aumentar quantidade de ${toy.name}`}
+                              className="flex h-6 w-6 items-center justify-center rounded text-slate-700 hover:bg-white disabled:opacity-35"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <div className="mt-auto flex items-baseline justify-between gap-2 pt-2">
                         <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {currentQty > 1 ? `${currentQty}x · ` : ''}
                           {pricing.weekendCount > 0 &&
                           pricing.weekdayCount === 0
-                            ? `${formatBRL(toy.price_weekend)}/dia (FDS)`
+                            ? `${formatBRL(toy.price_weekend)}/dia`
                             : pricing.weekdayCount > 0 &&
                                 pricing.weekendCount === 0
-                              ? `${formatBRL(toy.price_weekday)}/dia (Útil)`
-                              : `Útil ${formatBRL(toy.price_weekday)} · FDS ${formatBRL(toy.price_weekend)}`}
+                              ? `${formatBRL(toy.price_weekday)}/dia`
+                              : `Útil ${formatBRL(toy.price_weekday)}`}
                         </span>
                         <div className="text-right">
                           {rawSubtotal > subtotal && (
@@ -274,8 +336,8 @@ export function CartDrawer({
               )}
               <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
                 <span className="text-xs font-bold text-slate-800">
-                  Total Final a Pagar ({cartToys.length}{' '}
-                  {cartToys.length === 1 ? 'item' : 'itens'})
+                  Total Final a Pagar ({totalUnits}{' '}
+                  {totalUnits === 1 ? 'un.' : 'uns.'})
                 </span>
                 <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
                   {formatBRL(pricing.totalPrice)}

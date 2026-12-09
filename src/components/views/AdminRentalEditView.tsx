@@ -194,10 +194,26 @@ export function AdminRentalEditView({
 
   const basePricing = useMemo(() => {
     if (hasMultiEventDates && rental?.event_dates) {
-      return calculateMultiDateRentalPricing(rentalToys, rental.event_dates);
+      return calculateMultiDateRentalPricing(
+        rentalToys,
+        rental.event_dates,
+        rental.items_quantities,
+      );
     }
-    return calculateRentalPricing(rentalToys, startDate, endDate);
-  }, [hasMultiEventDates, rental?.event_dates, rentalToys, startDate, endDate]);
+    return calculateRentalPricing(
+      rentalToys,
+      startDate,
+      endDate,
+      rental?.items_quantities,
+    );
+  }, [
+    hasMultiEventDates,
+    rental?.event_dates,
+    rental?.items_quantities,
+    rentalToys,
+    startDate,
+    endDate,
+  ]);
 
   const adjustedBreakdown = useMemo(
     () =>
@@ -262,6 +278,7 @@ export function AdminRentalEditView({
       if (status !== 'cancelled' && status !== 'completed') {
         const conflicts = await checkToyAvailabilitySupabase({
           toyIds: rental.toy_ids,
+          requestedQuantities: rental.items_quantities ?? undefined,
           startIso,
           endIso,
           toys,
@@ -278,6 +295,7 @@ export function AdminRentalEditView({
       await onUpdateRental(rental.id, {
         customer_id: rental.customer_id,
         toy_ids: rental.toy_ids,
+        items_quantities: rental.items_quantities ?? null,
         start_date: startIso,
         end_date: endIso,
         event_dates: rental.event_dates ?? null,
@@ -636,6 +654,9 @@ export function AdminRentalEditView({
                           />
                           <div className="min-w-0">
                             <p className="truncate text-xs font-semibold text-slate-900">
+                              {rowBreakdown && rowBreakdown.quantity > 1
+                                ? `${rowBreakdown.quantity}x `
+                                : ''}
                               {toy.name}
                             </p>
                             <p className="text-[11px] text-slate-500 tabular-nums">

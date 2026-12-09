@@ -5,6 +5,8 @@ import type { Customer, Rental, Toy } from '../types/database';
 export interface ToyPricingBreakdown {
   toyId: string;
   toyName: string;
+  quantity: number;
+  unitSubtotal: number;
   weekdayCount: number;
   weekendCount: number;
   weekdayRate: number;
@@ -42,7 +44,23 @@ export interface RentalConflict {
   customerName?: string;
   periodLabel?: string;
   conflictingDates?: string[];
+  availableQuantity?: number;
+  requestedQuantity?: number;
   message: string;
+}
+
+export interface ToyStockAvailability {
+  toyId: string;
+  totalStock: number;
+  reservedOnPeakDate: number;
+  availableQuantity: number;
+  available: boolean;
+  reason?: 'conflict' | 'maintenance' | 'inactive';
+  periodLabel?: string;
+  conflictingDates?: string[];
+  conflictingRentalId?: string;
+  customerId?: string;
+  message?: string;
 }
 
 function parseLocalDateParts(dateStr: string): {
@@ -198,16 +216,29 @@ export function countWeekdaysAndWeekends(
   };
 }
 
+function resolveToyQuantity(
+  toyId: string,
+  toyQuantities?: Record<string, number> | null,
+): number {
+  const raw = toyQuantities?.[toyId];
+  if (raw === undefined || raw === null) return 1;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) return 1;
+  return Math.round(num);
+}
+
 /**
  * Calcula valores com Desconto Progressivo Multidias sobre datas selecionadas
  * ordenadas cronologicamente:
  * - 1ª Data: 100% da diária (0% OFF - Valor normal)
  * - 2ª Data: 75% da diária (25% OFF aplicado!)
  * - 3ª Data em diante: 50% da diária (50% OFF aplicado!)
+ * Multiplica automaticamente pela quantidade selecionada de cada produto.
  */
 export function calculateMultiDateRentalPricing(
   selectedToys: Toy[],
   eventDates: string[],
+  toyQuantities?: Record<string, number> | null,
 ): RentalPricingSummary {
   const sortedDates = sortUniqueDates(eventDates);
 
@@ -234,19 +265,21 @@ export function calculateMultiDateRentalPricing(
   });
 
   const perToy: ToyPricingBreakdown[] = selectedToys.map((toy) => {
-    let rawTotal = 0;
-    let discountedTotal = 0;
+    const quantity = resolveToyQuantity(toy.id, toyQuantities);
+    let unitRawTotal = 0;
+    let unitDiscountedTotal = 0;
 
     for (const detail of perDate) {
       const dailyBase = detail.isWeekend
         ? Number(toy.price_weekend) || 0
         : Number(toy.price_weekday) || 0;
-      rawTotal += dailyBase;
-      discountedTotal += dailyBase * detail.multiplier;
+      unitRawTotal += dailyBase;
+      unitDiscountedTotal += dailyBase * detail.multiplier;
     }
 
-    const subtotalWithoutDiscount = Number(rawTotal.toFixed(2));
-    const subtotal = Number(discountedTotal.toFixed(2));
+    const unitSubtotal = Number(unitDiscountedTotal.toFixed(2));
+    const subtotalWithoutDiscount = Number((unitRawTotal * quantity).toFixed(2));
+    const subtotal = Number((unitDiscountedTotal * quantity).toFixed(2));
     const discountAmount = Number(
       Math.max(0, subtotalWithoutDiscount - subtotal).toFixed(2),
     );
@@ -254,6 +287,8 @@ export function calculateMultiDateRentalPricing(
     return {
       toyId: toy.id,
       toyName: toy.name,
+      quantity,
+      unitSubtotal,
       weekdayCount,
       weekendCount,
       weekdayRate: toy.price_weekday,
@@ -295,17 +330,18 @@ export function calculateRentalPricing(
   selectedToys: Toy[],
   startDateStr: string,
   endDateStr: string,
+  toyQuantities?: Record<string, number> | null,
 ): RentalPricingSummary {
   const startParts = parseLocalDateParts(startDateStr);
   const endParts = parseLocalDateParts(endDateStr);
   if (!startParts || !endParts) {
-    return calculateMultiDateRentalPricing(selectedToys, []);
+    return calculateMultiDateRentalPricing(selectedToys, [], toyQuantities);
   }
 
   const cursor = new Date(startParts.year, startParts.month - 1, startParts.day);
   const end = new Date(endParts.year, endParts.month - 1, endParts.day);
   if (end < cursor) {
-    return calculateMultiDateRentalPricing(selectedToys, []);
+    return calculateMultiDateRentalPricing(selectedToys, [], toyQuantities);
   }
 
   const expandedDates: string[] = [];
@@ -325,15 +361,19 @@ export function calculateRentalPricing(
   );
 
   const perToy: ToyPricingBreakdown[] = selectedToys.map((toy) => {
-    const subtotal = Number(
+    const quantity = resolveToyQuantity(toy.id, toyQuantities);
+    const unitSubtotal = Number(
       (
         weekdayCount * toy.price_weekday +
         weekendCount * toy.price_weekend
       ).toFixed(2),
     );
+    const subtotal = Number((unitSubtotal * quantity).toFixed(2));
     return {
       toyId: toy.id,
       toyName: toy.name,
+      quantity,
+      unitSubtotal,
       weekdayCount,
       weekendCount,
       weekdayRate: toy.price_weekday,
@@ -372,12 +412,17 @@ export function resolveRentalPricingForDisplay(
   rental: Rental,
 ): RentalPricingSummary {
   if (Array.isArray(rental.event_dates) && rental.event_dates.length > 0) {
-    return calculateMultiDateRentalPricing(selectedToys, rental.event_dates);
+    return calculateMultiDateRentalPricing(
+      selectedToys,
+      rental.event_dates,
+      rental.items_quantities ?? undefined,
+    );
   }
   return calculateRentalPricing(
     selectedToys,
     extractLocalDateInput(rental.start_date),
     extractLocalDateInput(rental.end_date),
+    rental.items_quantities ?? undefined,
   );
 }
 
@@ -565,13 +610,236 @@ export function doesRentalOccupyYmd(rental: Rental, ymd: string): boolean {
   return rStart <= dayEnd && rEnd >= dayStart;
 }
 
+const ACTIVE_RESERVATION_STATUSES = new Set([
+  'pending',
+  'pendente_analise',
+  'confirmed',
+  'in_progress',
+]);
+
+function getRentalQuantityForToy(rental: Rental, toyId: string): number {
+  const raw = rental.items_quantities?.[toyId];
+  const parsed = Number(raw);
+  if (Number.isFinite(parsed) && parsed >= 1) {
+    return Math.round(parsed);
+  }
+  return 1;
+}
+
+/**
+ * Calcula a disponibilidade real em unidades (`availableQuantity = stock_quantity - reservado`)
+ * considerando reservas ativas que ocupam cada data solicitada.
+ */
+export function getToyStockAvailability(params: {
+  toy: Toy;
+  startIso: string;
+  endIso: string;
+  eventDates?: string[];
+  rentals: Rental[];
+  excludeRentalId?: string | null;
+}): ToyStockAvailability {
+  const { toy, startIso, endIso, eventDates, rentals, excludeRentalId } = params;
+  const totalStock = Math.max(0, Math.round(Number(toy.stock_quantity ?? 1)));
+
+  if (toy.status === 'maintenance') {
+    return {
+      toyId: toy.id,
+      totalStock,
+      reservedOnPeakDate: totalStock,
+      availableQuantity: 0,
+      available: false,
+      reason: 'maintenance',
+      message: `${toy.name} está em manutenção preventiva e indisponível para locação.`,
+    };
+  }
+
+  if (toy.status === 'inactive') {
+    return {
+      toyId: toy.id,
+      totalStock,
+      reservedOnPeakDate: totalStock,
+      availableQuantity: 0,
+      available: false,
+      reason: 'inactive',
+      message: `${toy.name} está marcado como inativo no inventário.`,
+    };
+  }
+
+  if (totalStock <= 0) {
+    return {
+      toyId: toy.id,
+      totalStock: 0,
+      reservedOnPeakDate: 0,
+      availableQuantity: 0,
+      available: false,
+      reason: 'conflict',
+      message: `${toy.name} está sem unidades em estoque no momento.`,
+    };
+  }
+
+  const requestedDates = eventDates ? sortUniqueDates(eventDates) : [];
+  const hasMultiDates = requestedDates.length > 0;
+  const reqStart = new Date(startIso).getTime();
+  const reqEnd = new Date(endIso).getTime();
+
+  const relevantRentals = rentals.filter((r) => {
+    if (excludeRentalId && r.id === excludeRentalId) return false;
+    if (!ACTIVE_RESERVATION_STATUSES.has(r.status)) return false;
+    return r.toy_ids.includes(toy.id);
+  });
+
+  if (hasMultiDates) {
+    let peakReserved = 0;
+    const conflictingDates: string[] = [];
+    let firstConflictRental: Rental | undefined;
+
+    for (const dateStr of requestedDates) {
+      let reservedOnDay = 0;
+      for (const r of relevantRentals) {
+        if (doesRentalOccupyYmd(r, dateStr)) {
+          reservedOnDay += getRentalQuantityForToy(r, toy.id);
+          if (!firstConflictRental) {
+            firstConflictRental = r;
+          }
+        }
+      }
+      if (reservedOnDay > peakReserved) {
+        peakReserved = reservedOnDay;
+      }
+      if (reservedOnDay > 0) {
+        conflictingDates.push(dateStr);
+      }
+    }
+
+    const availableQuantity = Math.max(0, totalStock - peakReserved);
+    const periodLabel = conflictingDates.map((d) => formatShortDate(d)).join(', ');
+
+    if (availableQuantity <= 0) {
+      return {
+        toyId: toy.id,
+        totalStock,
+        reservedOnPeakDate: peakReserved,
+        availableQuantity: 0,
+        available: false,
+        reason: 'conflict',
+        conflictingDates,
+        conflictingRentalId: firstConflictRental?.id,
+        customerId: firstConflictRental?.customer_id,
+        periodLabel,
+        message:
+          totalStock > 1
+            ? `${toy.name} está com todas as ${totalStock} unidades reservadas em ${periodLabel}.`
+            : `${toy.name} já possui reserva ativa em ${periodLabel}.`,
+      };
+    }
+
+    return {
+      toyId: toy.id,
+      totalStock,
+      reservedOnPeakDate: peakReserved,
+      availableQuantity,
+      available: true,
+      conflictingDates,
+      periodLabel,
+    };
+  }
+
+  if (Number.isNaN(reqStart) || Number.isNaN(reqEnd) || reqEnd <= reqStart) {
+    return {
+      toyId: toy.id,
+      totalStock,
+      reservedOnPeakDate: 0,
+      availableQuantity: totalStock,
+      available: true,
+    };
+  }
+
+  const startYmd = extractLocalDateInput(startIso);
+  const endYmd = extractLocalDateInput(endIso);
+  const rangeDates = calculateRentalPricing([], startYmd, endYmd).perDate.map(
+    (p) => p.dateStr,
+  );
+
+  let peakReserved = 0;
+  let firstOverlapping: Rental | undefined;
+
+  if (rangeDates.length > 0) {
+    for (const dateStr of rangeDates) {
+      let reservedOnDay = 0;
+      for (const r of relevantRentals) {
+        if (Array.isArray(r.event_dates) && r.event_dates.length > 0) {
+          if (doesRentalOccupyYmd(r, dateStr)) {
+            reservedOnDay += getRentalQuantityForToy(r, toy.id);
+            if (!firstOverlapping) firstOverlapping = r;
+          }
+        } else {
+          const existStart = new Date(r.start_date).getTime();
+          const existEnd = new Date(r.end_date).getTime();
+          if (
+            existStart < reqEnd &&
+            existEnd > reqStart &&
+            doesRentalOccupyYmd(r, dateStr)
+          ) {
+            reservedOnDay += getRentalQuantityForToy(r, toy.id);
+            if (!firstOverlapping) firstOverlapping = r;
+          }
+        }
+      }
+      if (reservedOnDay > peakReserved) {
+        peakReserved = reservedOnDay;
+      }
+    }
+  } else {
+    for (const r of relevantRentals) {
+      const existStart = new Date(r.start_date).getTime();
+      const existEnd = new Date(r.end_date).getTime();
+      if (existStart < reqEnd && existEnd > reqStart) {
+        peakReserved += getRentalQuantityForToy(r, toy.id);
+        if (!firstOverlapping) firstOverlapping = r;
+      }
+    }
+  }
+
+  const availableQuantity = Math.max(0, totalStock - peakReserved);
+  const periodLabel = firstOverlapping
+    ? `${formatShortDate(firstOverlapping.start_date)} (${formatTimeRange(
+        firstOverlapping.start_date,
+        firstOverlapping.end_date,
+      )})`
+    : undefined;
+
+  if (availableQuantity <= 0) {
+    return {
+      toyId: toy.id,
+      totalStock,
+      reservedOnPeakDate: peakReserved,
+      availableQuantity: 0,
+      available: false,
+      reason: 'conflict',
+      conflictingRentalId: firstOverlapping?.id,
+      customerId: firstOverlapping?.customer_id,
+      periodLabel,
+      message: `${toy.name} já possui reserva ativa em ${periodLabel ?? 'na data escolhida'}.`,
+    };
+  }
+
+  return {
+    toyId: toy.id,
+    totalStock,
+    reservedOnPeakDate: peakReserved,
+    availableQuantity,
+    available: true,
+    periodLabel,
+  };
+}
+
 /**
  * Validação síncrona de conflitos de agenda sobre o array `rentals`
- * e bloqueio operacional de brinquedos em manutenção ou inativos.
- * Suporta `eventDates` (array de datas avulsas) ou intervalo [startIso, endIso].
+ * considerando estoque multi-unidade (`stock_quantity`) e quantidades (`items_quantities`).
  */
 export function checkToyAvailabilityLocal(params: {
   toyIds: string[];
+  requestedQuantities?: Record<string, number>;
   startIso: string;
   endIso: string;
   eventDates?: string[];
@@ -582,6 +850,7 @@ export function checkToyAvailabilityLocal(params: {
 }): RentalConflict[] {
   const {
     toyIds,
+    requestedQuantities,
     startIso,
     endIso,
     eventDates,
@@ -605,107 +874,64 @@ export function checkToyAvailabilityLocal(params: {
 
   const toyMap = new Map(toys.map((t) => [t.id, t]));
   const customerMap = new Map(customers.map((c) => [c.id, c]));
-  const activeStatuses = new Set([
-    'pending',
-    'pendente_analise',
-    'confirmed',
-    'in_progress',
-  ]);
   const conflicts: RentalConflict[] = [];
 
   for (const toyId of toyIds) {
     const toy = toyMap.get(toyId);
     if (!toy) continue;
 
-    if (toy.status === 'maintenance') {
-      conflicts.push({
-        toyId,
-        toyName: toy.name,
-        reason: 'maintenance',
-        message: `${toy.name} está em manutenção preventiva e indisponível para locação.`,
-      });
-      continue;
-    }
-
-    if (toy.status === 'inactive') {
-      conflicts.push({
-        toyId,
-        toyName: toy.name,
-        reason: 'inactive',
-        message: `${toy.name} está marcado como inativo no inventário.`,
-      });
-      continue;
-    }
-
-    if (hasMultiDates) {
-      const matchingRentals = rentals.filter((r) => {
-        if (excludeRentalId && r.id === excludeRentalId) return false;
-        if (!activeStatuses.has(r.status)) return false;
-        if (!r.toy_ids.includes(toyId)) return false;
-        return requestedDates.some((d) => doesRentalOccupyYmd(r, d));
-      });
-
-      if (matchingRentals.length > 0) {
-        const firstConflictRental = matchingRentals[0];
-        const conflictingDates = requestedDates.filter((d) =>
-          matchingRentals.some((r) => doesRentalOccupyYmd(r, d)),
-        );
-        const custName =
-          customerMap.get(firstConflictRental.customer_id)?.full_name ??
-          'outro cliente';
-        const formattedDates = conflictingDates.map((d) => formatShortDate(d));
-        const periodLabel = formattedDates.join(', ');
-
-        conflicts.push({
-          toyId,
-          toyName: toy.name,
-          reason: 'conflict',
-          conflictingRentalId: firstConflictRental.id,
-          customerName: custName,
-          periodLabel,
-          conflictingDates,
-          message: `${toy.name} já possui reserva ativa em ${periodLabel}.`,
-        });
-      }
-      continue;
-    }
-
-    const overlappingRental = rentals.find((r) => {
-      if (excludeRentalId && r.id === excludeRentalId) return false;
-      if (!activeStatuses.has(r.status)) return false;
-      if (!r.toy_ids.includes(toyId)) return false;
-
-      if (Array.isArray(r.event_dates) && r.event_dates.length > 0) {
-        const rentalDates = sortUniqueDates(r.event_dates);
-        const reqDatesInRange = calculateRentalPricing(
-          [],
-          extractLocalDateInput(startIso),
-          extractLocalDateInput(endIso),
-        ).perDate.map((p) => p.dateStr);
-        return rentalDates.some((d) => reqDatesInRange.includes(d));
-      }
-
-      const existStart = new Date(r.start_date).getTime();
-      const existEnd = new Date(r.end_date).getTime();
-      return existStart < reqEnd && existEnd > reqStart;
+    const reqQty = resolveToyQuantity(toyId, requestedQuantities);
+    const stockAvail = getToyStockAvailability({
+      toy,
+      startIso,
+      endIso,
+      eventDates,
+      rentals,
+      excludeRentalId,
     });
 
-    if (overlappingRental) {
-      const custName =
-        customerMap.get(overlappingRental.customer_id)?.full_name ?? 'outro cliente';
-      const periodLabel = `${formatShortDate(overlappingRental.start_date)} (${formatTimeRange(
-        overlappingRental.start_date,
-        overlappingRental.end_date,
-      )})`;
+    if (stockAvail.reason === 'maintenance' || stockAvail.reason === 'inactive') {
+      conflicts.push({
+        toyId,
+        toyName: toy.name,
+        reason: stockAvail.reason,
+        availableQuantity: 0,
+        requestedQuantity: reqQty,
+        message: stockAvail.message ?? `${toy.name} indisponível.`,
+      });
+      continue;
+    }
+
+    if (stockAvail.availableQuantity < reqQty) {
+      const custName = stockAvail.customerId
+        ? customerMap.get(stockAvail.customerId)?.full_name ?? 'outro cliente'
+        : undefined;
+      const periodLabel = stockAvail.periodLabel || formatShortDate(startIso);
+
+      let message: string;
+      if (stockAvail.availableQuantity === 0) {
+        if (stockAvail.totalStock > 1) {
+          message = `${toy.name} já está com todas as ${stockAvail.totalStock} unidades reservadas em ${periodLabel}.`;
+        } else if (!hasMultiDates && custName) {
+          message = `${toy.name} já possui reserva ativa para ${custName} em ${periodLabel}.`;
+        } else {
+          message = `${toy.name} já possui reserva ativa em ${periodLabel}.`;
+        }
+      } else {
+        message = `${toy.name} possui apenas ${stockAvail.availableQuantity} unidade(s) disponível(is) em ${periodLabel}.`;
+      }
 
       conflicts.push({
         toyId,
         toyName: toy.name,
         reason: 'conflict',
-        conflictingRentalId: overlappingRental.id,
+        conflictingRentalId: stockAvail.conflictingRentalId,
         customerName: custName,
-        periodLabel,
-        message: `${toy.name} já possui reserva ativa para ${custName} em ${periodLabel}.`,
+        periodLabel: stockAvail.periodLabel,
+        conflictingDates: stockAvail.conflictingDates,
+        availableQuantity: stockAvail.availableQuantity,
+        requestedQuantity: reqQty,
+        message,
       });
     }
   }
@@ -715,11 +941,12 @@ export function checkToyAvailabilityLocal(params: {
 
 /**
  * Validação assíncrona via função RPC `check_toys_availability` no Supabase
- * quando conectado ao banco, com suporte a múltiplas datas avulsas (`eventDates`)
- * e verificação precisa contra `event_dates` para não bloquear dias livres entre datas não consecutivas.
+ * quando conectado ao banco, combinada com `items_quantities` e `stock_quantity`
+ * para suportar corretamente produtos multi-unidade sem falsos bloqueios.
  */
 export async function checkToyAvailabilitySupabase(params: {
   toyIds: string[];
+  requestedQuantities?: Record<string, number>;
   startIso: string;
   endIso: string;
   eventDates?: string[];
@@ -738,9 +965,10 @@ export async function checkToyAvailabilitySupabase(params: {
     ? sortUniqueDates(params.eventDates)
     : [];
   const rentalById = new Map(params.rentals.map((r) => [r.id, r]));
-  const toyMap = new Map(params.toys.map((t) => [t.id, t]));
 
   try {
+    const discoveredRentalIds = new Set<string>();
+
     if (requestedDates.length > 0) {
       const rpcResponses = await Promise.all(
         requestedDates.map(async (dateStr) => {
@@ -760,104 +988,59 @@ export async function checkToyAvailabilitySupabase(params: {
         return localConflicts;
       }
 
-      const conflictDatesByToy = new Map<
-        string,
-        { dates: Set<string>; rentalId: string }
-      >();
-
       for (const res of rpcResponses) {
         const rows = res.data as Array<{
           conflicting_rental_id: string;
           conflicting_toy_id: string;
-          start_date: string;
-          end_date: string;
         }>;
         for (const row of rows) {
-          const knownRental = rentalById.get(row.conflicting_rental_id);
-          if (
-            knownRental &&
-            Array.isArray(knownRental.event_dates) &&
-            knownRental.event_dates.length > 0 &&
-            !doesRentalOccupyYmd(knownRental, res.dateStr)
-          ) {
-            continue;
-          }
-          const existing = conflictDatesByToy.get(row.conflicting_toy_id);
-          if (existing) {
-            existing.dates.add(res.dateStr);
-          } else {
-            conflictDatesByToy.set(row.conflicting_toy_id, {
-              dates: new Set([res.dateStr]),
-              rentalId: row.conflicting_rental_id,
-            });
+          if (row.conflicting_rental_id) {
+            discoveredRentalIds.add(row.conflicting_rental_id);
           }
         }
       }
-
-      const remoteConflicts: RentalConflict[] = [];
-      conflictDatesByToy.forEach((info, toyId) => {
-        const toyName = toyMap.get(toyId)?.name ?? 'Brinquedo';
-        const sortedConflictDates = Array.from(info.dates).sort();
-        const periodLabel = sortedConflictDates
-          .map((d) => formatShortDate(d))
-          .join(', ');
-        remoteConflicts.push({
-          toyId,
-          toyName,
-          reason: 'conflict',
-          conflictingRentalId: info.rentalId,
-          conflictingDates: sortedConflictDates,
-          periodLabel,
-          message: `${toyName} já possui reserva ativa em ${periodLabel}.`,
-        });
+    } else {
+      const { data, error } = await supabase.rpc('check_toys_availability', {
+        p_toy_ids: params.toyIds,
+        p_start_date: params.startIso,
+        p_end_date: params.endIso,
+        p_exclude_rental_id: params.excludeRentalId ?? null,
       });
 
-      const seenToyIds = new Set(remoteConflicts.map((c) => c.toyId));
-      const operationalBlocks = localConflicts.filter(
-        (c) => c.reason !== 'conflict' && !seenToyIds.has(c.toyId),
-      );
-      return [...operationalBlocks, ...remoteConflicts];
+      if (error || !Array.isArray(data)) {
+        return localConflicts;
+      }
+
+      for (const row of data as Array<{ conflicting_rental_id: string }>) {
+        if (row.conflicting_rental_id) {
+          discoveredRentalIds.add(row.conflicting_rental_id);
+        }
+      }
     }
 
-    const { data, error } = await supabase.rpc('check_toys_availability', {
-      p_toy_ids: params.toyIds,
-      p_start_date: params.startIso,
-      p_end_date: params.endIso,
-      p_exclude_rental_id: params.excludeRentalId ?? null,
-    });
+    const missingIds = Array.from(discoveredRentalIds).filter(
+      (id) => !rentalById.has(id),
+    );
 
-    if (error || !Array.isArray(data)) {
+    if (missingIds.length === 0) {
       return localConflicts;
     }
 
-    const remoteConflicts: RentalConflict[] = data.map(
-      (row: {
-        conflicting_rental_id: string;
-        conflicting_toy_id: string;
-        start_date: string;
-        end_date: string;
-      }) => {
-        const toyName = toyMap.get(row.conflicting_toy_id)?.name ?? 'Brinquedo';
-        const periodLabel = `${formatShortDate(row.start_date)} (${formatTimeRange(
-          row.start_date,
-          row.end_date,
-        )})`;
-        return {
-          toyId: row.conflicting_toy_id,
-          toyName,
-          reason: 'conflict',
-          conflictingRentalId: row.conflicting_rental_id,
-          periodLabel,
-          message: `${toyName} já possui reserva no Supabase em ${periodLabel}.`,
-        };
-      },
-    );
+    const { data: extraRentals, error: extraErr } = await supabase
+      .from('rentals')
+      .select('*')
+      .in('id', missingIds)
+      .returns<Rental[]>();
 
-    const seenToyIds = new Set(remoteConflicts.map((c) => c.toyId));
-    const operationalBlocks = localConflicts.filter(
-      (c) => c.reason !== 'conflict' && !seenToyIds.has(c.toyId),
-    );
-    return [...operationalBlocks, ...remoteConflicts];
+    if (extraErr || !Array.isArray(extraRentals) || extraRentals.length === 0) {
+      return localConflicts;
+    }
+
+    const mergedRentals = [...params.rentals, ...extraRentals];
+    return checkToyAvailabilityLocal({
+      ...params,
+      rentals: mergedRentals,
+    });
   } catch {
     return localConflicts;
   }

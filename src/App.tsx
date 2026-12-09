@@ -178,6 +178,7 @@ export default function App() {
     createToy,
     updateToy,
     updateToyStatus,
+    moveToyOrder,
     deleteToy,
     clearError: clearToysError,
   } = useToys();
@@ -188,6 +189,8 @@ export default function App() {
     createCategory,
     updateCategory,
     deleteCategory,
+    moveCategoryOrder,
+    setCategoryDisplayOrder,
     addSubcategory,
     removeSubcategory,
   } = useToyCategories();
@@ -481,6 +484,7 @@ export default function App() {
   const handlePublicPreBooking = async (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    itemsQuantities?: Record<string, number>;
     eventDates: string[];
     startIso: string;
     endIso: string;
@@ -505,6 +509,7 @@ export default function App() {
     const createdRental = await createRental({
       customer_id: customer.id,
       toy_ids: params.toyIds,
+      items_quantities: params.itemsQuantities ?? null,
       start_date: params.startIso,
       end_date: params.endIso,
       event_dates: sortedDates.length > 0 ? sortedDates : null,
@@ -842,10 +847,13 @@ export default function App() {
             onCreateToy={createToy}
             onUpdateToy={updateToy}
             onToggleToyStatus={updateToyStatus}
+            onMoveToyOrder={moveToyOrder}
             onDeleteToy={deleteToy}
             onCreateCategory={createCategory}
             onUpdateCategory={updateCategory}
             onDeleteCategory={deleteCategory}
+            onMoveCategoryOrder={moveCategoryOrder}
+            onSetCategoryDisplayOrder={setCategoryDisplayOrder}
             onAddSubcategory={addSubcategory}
             onRemoveSubcategory={removeSubcategory}
             externalCreateOpen={inventoryCreateOpen}

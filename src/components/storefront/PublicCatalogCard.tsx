@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Check,
   ChevronLeft,
   ChevronRight,
   Eye,
   Link2,
+  Minus,
+  Plus,
   ShoppingCart,
   Zap,
 } from 'lucide-react';
@@ -12,38 +14,69 @@ import {
   formatBRL,
   getPublicCatalogToyUrl,
 } from '../../lib/formatters';
-import type { RentalPricingSummary } from '../../lib/rentalScheduling';
+import { calculateMultiDateRentalPricing } from '../../lib/rentalScheduling';
 import type { Toy } from '../../types/database';
 import { ToyMedia } from '../ui/ToyMedia';
 
 interface PublicCatalogCardProps {
   toy: Toy;
-  pricing: RentalPricingSummary;
+  sortedDates: string[];
   isAvailable: boolean;
+  availableQuantity: number;
   unavailableReason?: string;
   isInCart: boolean;
-  onAddToCart: (toyId: string) => void;
-  onReserveNow: (toyId: string) => void;
+  cartQuantity: number;
+  onAddToCart: (toyId: string, qty?: number) => void;
+  onReserveNow: (toyId: string, qty?: number) => void;
+  onSetQuantity: (toyId: string, nextQty: number) => void;
   onViewDetails: (toy: Toy) => void;
 }
 
 export function PublicCatalogCard({
   toy,
-  pricing,
+  sortedDates,
   isAvailable,
+  availableQuantity,
   unavailableReason,
   isInCart,
+  cartQuantity,
   onAddToCart,
   onReserveNow,
+  onSetQuantity,
   onViewDetails,
 }: PublicCatalogCardProps) {
   const photos = toy.photos.slice(0, 4);
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [pendingQty, setPendingQty] = useState(1);
 
   const safeIndex = photos.length > 0 ? activeIndex % photos.length : 0;
   const activePhoto = photos[safeIndex];
   const dimensions = toy.dimensions?.trim();
+
+  const safeMaxQty = Math.max(1, availableQuantity);
+  const activeQty = isInCart
+    ? Math.min(Math.max(1, Math.round(cartQuantity || 1)), safeMaxQty)
+    : Math.min(Math.max(1, pendingQty), safeMaxQty);
+
+  const pricing = useMemo(
+    () =>
+      calculateMultiDateRentalPricing([toy], sortedDates, {
+        [toy.id]: activeQty,
+      }),
+    [toy, sortedDates, activeQty],
+  );
+
+  const showQuantityStepper = isAvailable && availableQuantity > 1;
+
+  const handleStepQty = (delta: number) => {
+    const next = Math.min(safeMaxQty, Math.max(1, activeQty + delta));
+    if (isInCart) {
+      onSetQuantity(toy.id, next);
+    } else {
+      setPendingQty(next);
+    }
+  };
 
   const handlePrev = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -95,7 +128,7 @@ export function PublicCatalogCard({
             : 'border-[#ef4444]/30 bg-slate-50/40'
       }`}
     >
-      {/* Carrossel / Galeria de até 4 fotos (clique abre página individual) */}
+      {/* Carrossel / Galeria de até 4 fotos (tamanho aspect-[4/3] preservado) */}
       <div
         onClick={() => onViewDetails(toy)}
         role="button"
@@ -116,8 +149,8 @@ export function PublicCatalogCard({
         />
 
         {!isAvailable && (
-          <div className="absolute top-3 left-3 rounded bg-[#ef4444] px-2.5 py-1 text-[11px] font-bold tracking-wider text-white uppercase shadow-sm">
-            INDISPONÍVEL
+          <div className="absolute top-3 left-3 rounded bg-[#ef4444] px-2.5 py-1 text-[11px] font-bold tracking-wide text-white shadow-sm">
+            Indisponível nesta data
           </div>
         )}
 
@@ -171,11 +204,15 @@ export function PublicCatalogCard({
             {dimensions ? ` · ${dimensions}` : ''}
           </span>
           <span
-            className={`shrink-0 font-semibold ${
+            className={`shrink-0 font-semibold tabular-nums ${
               isAvailable ? 'text-emerald-700' : 'text-[#ef4444]'
             }`}
           >
-            {isAvailable ? 'Disponível' : 'INDISPONÍVEL'}
+            {isAvailable
+              ? availableQuantity > 1
+                ? `Disponível: ${availableQuantity} un.`
+                : 'Disponível'
+              : 'Indisponível nesta data'}
           </span>
         </div>
 
@@ -208,12 +245,13 @@ export function PublicCatalogCard({
           </p>
         )}
 
-        {/* Preço Dinâmico + Links Secundários */}
+        {/* Preço Dinâmico + Seletor de Quantidade Multi-Unidade */}
         <div className="mt-auto border-t border-slate-100 pt-4">
           <div className="flex items-baseline justify-between gap-2">
             <div>
-              <span className="block text-xs text-slate-500">
+              <span className="block text-xs text-slate-500 tabular-nums">
                 {periodLabel}
+                {activeQty > 1 ? ` · ${activeQty} un.` : ''}
               </span>
               <div className="flex flex-wrap items-baseline gap-2">
                 <span className="font-mono text-xl font-bold text-slate-900 tabular-nums">
@@ -238,12 +276,51 @@ export function PublicCatalogCard({
             </div>
           </div>
 
+          {/* Seletor de Quantidade quando Estoque Disponível > 1 */}
+          {showQuantityStepper && (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-[#f8fafc] px-3 py-1.5">
+              <div className="text-xs">
+                <span className="font-semibold text-slate-700">Quantidade</span>
+                <span className="ml-1.5 text-[11px] text-slate-500 tabular-nums">
+                  (Disponível: {availableQuantity} un.)
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5">
+                <button
+                  type="button"
+                  disabled={activeQty <= 1}
+                  onClick={() => handleStepQty(-1)}
+                  aria-label={`Diminuir quantidade de ${toy.name}`}
+                  className="flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <span
+                  aria-label="Quantidade selecionada"
+                  className="min-w-7 text-center font-mono text-xs font-bold text-slate-900 tabular-nums"
+                >
+                  {activeQty}
+                </span>
+                <button
+                  type="button"
+                  disabled={activeQty >= availableQuantity}
+                  onClick={() => handleStepQty(1)}
+                  aria-label={`Aumentar quantidade de ${toy.name}`}
+                  className="flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Botão 1: Adicionar ao Carrinho | Botão 2: Reservar Agora */}
-          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
               disabled={!isAvailable}
-              onClick={() => onAddToCart(toy.id)}
+              onClick={() => onAddToCart(toy.id, activeQty)}
               style={
                 !isInCart
                   ? {
@@ -262,7 +339,9 @@ export function PublicCatalogCard({
               {isInCart ? (
                 <>
                   <Check className="h-3.5 w-3.5 shrink-0" />
-                  <span>No Carrinho</span>
+                  <span>
+                    {activeQty > 1 ? `No Carrinho (${activeQty})` : 'No Carrinho'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -275,7 +354,7 @@ export function PublicCatalogCard({
             <button
               type="button"
               disabled={!isAvailable}
-              onClick={() => onReserveNow(toy.id)}
+              onClick={() => onReserveNow(toy.id, activeQty)}
               style={
                 isAvailable
                   ? {
@@ -287,7 +366,9 @@ export function PublicCatalogCard({
               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-opacity hover:opacity-95 whitespace-nowrap disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
             >
               <Zap className="h-3.5 w-3.5 shrink-0" />
-              <span>{isAvailable ? 'Reservar Agora' : 'INDISPONÍVEL'}</span>
+              <span>
+                {isAvailable ? 'Reservar Agora' : 'Indisponível nesta data'}
+              </span>
             </button>
           </div>
 

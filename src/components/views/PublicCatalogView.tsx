@@ -25,9 +25,9 @@ import {
 import {
   areDatesSequential,
   calculateMultiDateRentalPricing,
-  checkToyAvailabilityLocal,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
+  getToyStockAvailability,
   sortUniqueDates,
 } from '../../lib/rentalScheduling';
 import {
@@ -62,6 +62,7 @@ interface PublicCatalogViewProps {
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    itemsQuantities?: Record<string, number>;
     eventDates: string[];
     startIso: string;
     endIso: string;
@@ -87,11 +88,14 @@ export function PublicCatalogView({
     endDate,
     eventLocation,
     cartToyIds,
+    cartQuantities,
     isCheckoutOpen,
     removedUnavailableNames,
     setEventLocation,
+    setToyQuantity,
     toggleCartItem,
     reserveNow,
+    clampCartQuantities,
     openDrawer,
     closeCheckout,
     clearCart,
@@ -137,18 +141,47 @@ export function PublicCatalogView({
   const isDateSelectionValid =
     sortedDates.length > 0 && areDatesSequential(sortedDates);
 
-  const activeCatalogToys = useMemo(
-    () => toys.filter((t) => t.status !== 'inactive'),
-    [toys],
+  const sortedCategories = useMemo(
+    () =>
+      [...categories].sort((a, b) => {
+        const diff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+        if (diff !== 0) return diff;
+        return String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''));
+      }),
+    [categories],
   );
 
-  const availableCategories = useMemo(() => {
-    const set = new Set<string>(categories.map((c) => c.name));
-    activeCatalogToys.forEach((t) => {
-      if (t.category) set.add(t.category);
+  const activeCatalogToys = useMemo(() => {
+    const active = toys.filter((t) => t.status !== 'inactive');
+    return [...active].sort((a, b) => {
+      const orderDiff = Number(a.display_order ?? 0) - Number(b.display_order ?? 0);
+      if (orderDiff !== 0) return orderDiff;
+      return String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''));
     });
-    return Array.from(set);
-  }, [categories, activeCatalogToys]);
+  }, [toys]);
+
+  const availableCategories = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    sortedCategories.forEach((c) => {
+      const clean = c.name.trim();
+      const key = clean.toLowerCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        ordered.push(clean);
+      }
+    });
+    activeCatalogToys.forEach((t) => {
+      const clean = t.category?.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        ordered.push(clean);
+      }
+    });
+    return ordered;
+  }, [sortedCategories, activeCatalogToys]);
 
   const availableSubcategories = useMemo(() => {
     if (selectedCategory === 'all') return [];
@@ -229,39 +262,48 @@ export function PublicCatalogView({
   ]);
 
   const availabilityByToyId = useMemo(() => {
-    const map = new Map<string, { available: boolean; reason?: string }>();
+    const map = new Map<
+      string,
+      { available: boolean; availableQuantity: number; reason?: string }
+    >();
     if (!isDateSelectionValid) {
       activeCatalogToys.forEach((t) =>
-        map.set(t.id, { available: false, reason: 'Selecione uma data válida' }),
+        map.set(t.id, {
+          available: false,
+          availableQuantity: 0,
+          reason: 'Selecione uma data válida',
+        }),
       );
       return map;
     }
 
-    const localConflicts = checkToyAvailabilityLocal({
-      toyIds: activeCatalogToys.map((t) => t.id),
-      startIso,
-      endIso,
-      eventDates: sortedDates,
-      toys: activeCatalogToys,
-      rentals,
-      customers,
-    });
-    const localConflictMap = new Map(localConflicts.map((c) => [c.toyId, c]));
-
     activeCatalogToys.forEach((toy) => {
-      const localConflict = localConflictMap.get(toy.id);
+      const stockInfo = getToyStockAvailability({
+        toy,
+        eventDates: sortedDates,
+        startIso,
+        endIso,
+        rentals,
+      });
       const remoteReason = remoteUnavailableMap[toy.id];
-      if (!localConflict && !remoteReason) {
-        map.set(toy.id, { available: true });
+      if (stockInfo.available && !remoteReason) {
+        map.set(toy.id, {
+          available: true,
+          availableQuantity: stockInfo.availableQuantity,
+        });
       } else {
         const reason =
           remoteReason ??
-          (localConflict?.reason === 'maintenance'
+          (toy.status === 'maintenance'
             ? 'Em manutenção preventiva'
-            : localConflict?.periodLabel
-              ? `Alocado em ${localConflict.periodLabel}`
-              : `Alocado em ${formatShortDate(startIso)}`);
-        map.set(toy.id, { available: false, reason });
+            : stockInfo.periodLabel
+              ? `Sem unidades livres em ${stockInfo.periodLabel}`
+              : `Indisponível em ${formatShortDate(startIso)}`);
+        map.set(toy.id, {
+          available: false,
+          availableQuantity: 0,
+          reason,
+        });
       }
     });
     return map;
@@ -272,24 +314,37 @@ export function PublicCatalogView({
     sortedDates,
     isDateSelectionValid,
     rentals,
-    customers,
     remoteUnavailableMap,
   ]);
 
-  // Remove do carrinho itens que ficarem indisponíveis ao trocar as datas do evento
+  // Remove itens indisponíveis e ajusta quantidades no carrinho ao trocar as datas
   useEffect(() => {
     const unavailableIds = new Set<string>();
     const namesById = new Map<string, string>();
+    const maxQtyById = new Map<string, number>();
+
     activeCatalogToys.forEach((toy) => {
       namesById.set(toy.id, toy.name);
-      if (availabilityByToyId.get(toy.id)?.available === false) {
+      const info = availabilityByToyId.get(toy.id);
+      if (!info || !info.available || info.availableQuantity <= 0) {
         unavailableIds.add(toy.id);
+      } else {
+        maxQtyById.set(toy.id, info.availableQuantity);
       }
     });
+
     if (unavailableIds.size > 0) {
       pruneUnavailableFromCart(unavailableIds, namesById);
     }
-  }, [activeCatalogToys, availabilityByToyId, pruneUnavailableFromCart]);
+    if (maxQtyById.size > 0) {
+      clampCartQuantities(maxQtyById);
+    }
+  }, [
+    activeCatalogToys,
+    availabilityByToyId,
+    pruneUnavailableFromCart,
+    clampCartQuantities,
+  ]);
 
   const displayedToys = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -328,6 +383,52 @@ export function PublicCatalogView({
     searchQuery,
   ]);
 
+  const groupedSections = useMemo(() => {
+    const buckets = new Map<string, { categoryName: string; toys: Toy[] }>();
+    displayedToys.forEach((toy) => {
+      const rawCat = toy.category?.trim() || 'Outros Brinquedos';
+      const key = rawCat.toLowerCase();
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.toys.push(toy);
+      } else {
+        buckets.set(key, { categoryName: rawCat, toys: [toy] });
+      }
+    });
+
+    const orderedSections: Array<{
+      categoryName: string;
+      domId: string;
+      toys: Toy[];
+    }> = [];
+    const consumedKeys = new Set<string>();
+
+    availableCategories.forEach((catName) => {
+      const key = catName.trim().toLowerCase();
+      const bucket = buckets.get(key);
+      if (bucket && bucket.toys.length > 0) {
+        consumedKeys.add(key);
+        orderedSections.push({
+          categoryName: bucket.categoryName,
+          domId: `cat-section-${slugifyToyName(bucket.categoryName)}`,
+          toys: bucket.toys,
+        });
+      }
+    });
+
+    buckets.forEach((bucket, key) => {
+      if (!consumedKeys.has(key) && bucket.toys.length > 0) {
+        orderedSections.push({
+          categoryName: bucket.categoryName,
+          domId: `cat-section-${slugifyToyName(bucket.categoryName)}`,
+          toys: bucket.toys,
+        });
+      }
+    });
+
+    return orderedSections;
+  }, [displayedToys, availableCategories]);
+
   const cartToys = useMemo(() => {
     const toyMap = new Map(activeCatalogToys.map((t) => [t.id, t]));
     return cartToyIds
@@ -336,8 +437,8 @@ export function PublicCatalogView({
   }, [activeCatalogToys, cartToyIds]);
 
   const cartPricing = useMemo(
-    () => calculateMultiDateRentalPricing(cartToys, sortedDates),
-    [cartToys, sortedDates],
+    () => calculateMultiDateRentalPricing(cartToys, sortedDates, cartQuantities),
+    [cartToys, sortedDates, cartQuantities],
   );
   const cartTotal = cartPricing.totalPrice;
 
@@ -798,8 +899,8 @@ export function PublicCatalogView({
           </div>
         )}
 
-        {/* Grid de Produtos */}
-        <section aria-label="Brinquedos do catálogo">
+        {/* Seções Agrupadas por Categoria (Ordenadas por display_order) */}
+        <section aria-label="Brinquedos do catálogo" className="space-y-8">
           {!isDateSelectionValid ? (
             <div className="rounded-xl border border-[#ef4444]/30 bg-white p-8 text-center text-sm text-[#ef4444]">
               Selecione ao menos uma data válida para visualizar os brinquedos disponíveis.
@@ -844,32 +945,92 @@ export function PublicCatalogView({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3 lg:gap-6">
-              {displayedToys.map((toy) => {
-                const avail = availabilityByToyId.get(toy.id) ?? {
-                  available: false,
-                };
-                const pricing = calculateMultiDateRentalPricing(
-                  [toy],
-                  sortedDates,
-                );
+            <div className="space-y-8">
+              {/* Barra rápida para pular diretamente para a seção desejada */}
+              {groupedSections.length > 1 && (
+                <nav
+                  aria-label="Navegação rápida entre seções de categorias"
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3"
+                >
+                  <span className="text-xs font-semibold text-slate-500">
+                    Ir para seção:
+                  </span>
+                  {groupedSections.map((sec) => (
+                    <button
+                      key={sec.domId}
+                      type="button"
+                      onClick={() => {
+                        document.getElementById(sec.domId)?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'start',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-[#f8fafc] px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--brand-primary-border)] hover:bg-[var(--brand-primary-soft)] hover:text-[var(--brand-primary)]"
+                    >
+                      <span>{sec.categoryName}</span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {sec.toys.length}
+                      </span>
+                    </button>
+                  ))}
+                </nav>
+              )}
 
-                return (
-                  <PublicCatalogCard
-                    key={toy.id}
-                    toy={toy}
-                    pricing={pricing}
-                    isAvailable={avail.available}
-                    unavailableReason={avail.reason}
-                    isInCart={cartToyIds.includes(toy.id)}
-                    onAddToCart={toggleCartItem}
-                    onReserveNow={reserveNow}
-                    onViewDetails={(selected) =>
-                      onOpenToySlug(slugifyToyName(selected.name))
-                    }
-                  />
-                );
-              })}
+              {groupedSections.map((section) => (
+                <section
+                  key={section.domId}
+                  id={section.domId}
+                  aria-labelledby={`${section.domId}-title`}
+                  className="scroll-mt-24 space-y-4"
+                >
+                  <div className="flex items-baseline justify-between gap-3 border-b border-slate-200 pb-2.5">
+                    <h2
+                      id={`${section.domId}-title`}
+                      className="font-display text-lg font-bold tracking-tight text-slate-900 sm:text-xl"
+                    >
+                      {section.categoryName}
+                    </h2>
+                    <span className="font-mono text-xs font-medium text-slate-500 tabular-nums">
+                      {section.toys.length}{' '}
+                      {section.toys.length === 1 ? 'opção' : 'opções'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3 lg:gap-6">
+                    {section.toys.map((toy) => {
+                      const avail = availabilityByToyId.get(toy.id) ?? {
+                        available: false,
+                        availableQuantity: 0,
+                      };
+
+                      return (
+                        <PublicCatalogCard
+                          key={toy.id}
+                          toy={toy}
+                          sortedDates={sortedDates}
+                          isAvailable={avail.available}
+                          availableQuantity={avail.availableQuantity}
+                          unavailableReason={avail.reason}
+                          isInCart={cartToyIds.includes(toy.id)}
+                          cartQuantity={cartQuantities[toy.id] ?? 1}
+                          onAddToCart={toggleCartItem}
+                          onReserveNow={reserveNow}
+                          onSetQuantity={(toyId, nextQty) =>
+                            setToyQuantity(
+                              toyId,
+                              nextQty,
+                              avail.availableQuantity,
+                            )
+                          }
+                          onViewDetails={(selected) =>
+                            onOpenToySlug(slugifyToyName(selected.name))
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
           )}
         </section>
@@ -981,11 +1142,16 @@ export function PublicCatalogView({
       />
 
       {/* Drawer do Carrinho + Modal de Finalização Unificada */}
-      <CartDrawer allToys={activeCatalogToys} settings={settings} />
+      <CartDrawer
+        allToys={activeCatalogToys}
+        availabilityByToyId={availabilityByToyId}
+        settings={settings}
+      />
 
       <PublicBookingModal
         isOpen={isCheckoutOpen}
         selectedToys={cartToys}
+        toyQuantities={cartQuantities}
         eventDates={sortedDates}
         initialEventLocation={eventLocation}
         allToys={activeCatalogToys}

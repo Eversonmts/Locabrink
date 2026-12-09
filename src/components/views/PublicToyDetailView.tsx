@@ -8,7 +8,9 @@ import {
   FileText,
   Instagram,
   Link2,
+  Minus,
   PackageCheck,
+  Plus,
   Ruler,
   ShoppingCart,
   Sparkles,
@@ -29,6 +31,7 @@ import {
   checkToyAvailabilityLocal,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
+  getToyStockAvailability,
   sortUniqueDates,
 } from '../../lib/rentalScheduling';
 import type {
@@ -59,6 +62,7 @@ interface PublicToyDetailViewProps {
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
+    itemsQuantities?: Record<string, number>;
     eventDates: string[];
     startIso: string;
     endIso: string;
@@ -83,9 +87,12 @@ export function PublicToyDetailView({
     endDate,
     eventLocation,
     cartToyIds,
+    cartQuantities,
     isCheckoutOpen,
+    setToyQuantity,
     toggleCartItem,
     reserveNow,
+    clampCartQuantities,
     openDrawer,
     closeCheckout,
     clearCart,
@@ -110,12 +117,14 @@ export function PublicToyDetailView({
 
   const [selectedPhotoIdx, setSelectedPhotoIdx] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [pendingQty, setPendingQty] = useState(1);
   const [remoteConflictMsg, setRemoteConflictMsg] = useState<string | null>(
     null,
   );
 
   useEffect(() => {
     setSelectedPhotoIdx(0);
+    setPendingQty(1);
   }, [toy?.id]);
 
   const sortedDates = useMemo(() => sortUniqueDates(eventDates), [eventDates]);
@@ -164,42 +173,80 @@ export function PublicToyDetailView({
     customers,
   ]);
 
-  const availability = useMemo(() => {
-    if (!toy) return { available: false, reason: 'Brinquedo não encontrado' };
-    if (!isDateSelectionValid) {
-      return { available: false, reason: 'Selecione uma data válida' };
-    }
-    const localConflicts = checkToyAvailabilityLocal({
-      toyIds: [toy.id],
-      startIso,
-      endIso,
-      eventDates: sortedDates,
-      toys: activeToys,
-      rentals,
-      customers,
+  const availabilityByToyId = useMemo(() => {
+    const map = new Map<
+      string,
+      { available: boolean; availableQuantity: number; reason?: string }
+    >();
+    if (!isDateSelectionValid) return map;
+    activeToys.forEach((t) => {
+      const info = getToyStockAvailability({
+        toy: t,
+        eventDates: sortedDates,
+        startIso,
+        endIso,
+        rentals,
+      });
+      map.set(t.id, {
+        available: info.available,
+        availableQuantity: info.availableQuantity,
+      });
     });
-    if (localConflicts.length > 0) {
+    return map;
+  }, [activeToys, isDateSelectionValid, sortedDates, startIso, endIso, rentals]);
+
+  const availability = useMemo(() => {
+    if (!toy) {
       return {
         available: false,
-        reason: localConflicts[0].message,
+        availableQuantity: 0,
+        reason: 'Brinquedo não encontrado',
+      };
+    }
+    if (!isDateSelectionValid) {
+      return {
+        available: false,
+        availableQuantity: 0,
+        reason: 'Selecione uma data válida',
+      };
+    }
+    const stockInfo = getToyStockAvailability({
+      toy,
+      eventDates: sortedDates,
+      startIso,
+      endIso,
+      rentals,
+    });
+    if (!stockInfo.available) {
+      return {
+        available: false,
+        availableQuantity: 0,
+        reason:
+          toy.status === 'maintenance'
+            ? `${toy.name} está em manutenção preventiva.`
+            : stockInfo.periodLabel
+              ? `${toy.name} sem unidades livres em ${stockInfo.periodLabel}.`
+              : `${toy.name} indisponível nesta data.`,
       };
     }
     if (remoteConflictMsg) {
       return {
         available: false,
+        availableQuantity: 0,
         reason: remoteConflictMsg,
       };
     }
-    return { available: true };
+    return {
+      available: true,
+      availableQuantity: stockInfo.availableQuantity,
+    };
   }, [
     toy,
     isDateSelectionValid,
     startIso,
     endIso,
     sortedDates,
-    activeToys,
     rentals,
-    customers,
     remoteConflictMsg,
   ]);
 
@@ -219,8 +266,14 @@ export function PublicToyDetailView({
       const namesById = new Map(activeToys.map((t) => [t.id, t.name]));
       pruneUnavailableFromCart(blockedSet, namesById);
     }
+    const maxMap = new Map<string, number>();
+    availabilityByToyId.forEach((v, id) => {
+      if (v.availableQuantity > 0) maxMap.set(id, v.availableQuantity);
+    });
+    if (maxMap.size > 0) clampCartQuantities(maxMap);
   }, [
     activeToys,
+    availabilityByToyId,
     startIso,
     endIso,
     sortedDates,
@@ -228,6 +281,7 @@ export function PublicToyDetailView({
     rentals,
     customers,
     pruneUnavailableFromCart,
+    clampCartQuantities,
   ]);
 
   const cartToys = useMemo(() => {
@@ -237,10 +291,20 @@ export function PublicToyDetailView({
       .filter((t): t is Toy => Boolean(t));
   }, [activeToys, cartToyIds]);
 
+  const isToyInCart = toy ? cartToyIds.includes(toy.id) : false;
+  const safeMaxQty = Math.max(1, availability.availableQuantity);
+  const activeQty = toy
+    ? isToyInCart
+      ? Math.min(Math.max(1, Math.round(cartQuantities[toy.id] ?? 1)), safeMaxQty)
+      : Math.min(Math.max(1, pendingQty), safeMaxQty)
+    : 1;
+
   const pricing = useMemo(() => {
     if (!toy) return null;
-    return calculateMultiDateRentalPricing([toy], sortedDates);
-  }, [toy, sortedDates]);
+    return calculateMultiDateRentalPricing([toy], sortedDates, {
+      [toy.id]: activeQty,
+    });
+  }, [toy, sortedDates, activeQty]);
 
   if (!toy) {
     return (
@@ -551,8 +615,11 @@ export function PublicToyDetailView({
                 <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                   <div>
-                    <p className="font-semibold text-emerald-800">
+                    <p className="font-semibold text-emerald-800 tabular-nums">
                       Disponível{' '}
+                      {availability.availableQuantity > 1
+                        ? `(${availability.availableQuantity} unidades) `
+                        : ''}
                       {sortedDates.length > 1
                         ? `em todas as ${sortedDates.length} datas`
                         : `em ${formatShortDate(sortedDates[0] ?? startDate)}`}
@@ -570,11 +637,74 @@ export function PublicToyDetailView({
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
                   <div>
                     <p className="font-semibold text-[#ef4444]">
-                      INDISPONÍVEL na(s) data(s) selecionada(s)
+                      Indisponível nesta data
                     </p>
                     <p className="mt-0.5 text-slate-700">
                       {availability.reason} Escolha outra data ou clique em &ldquo;Ver Todo o Catálogo&rdquo;.
                     </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Seletor de Quantidade quando disponível > 1 */}
+              {availability.available && availability.availableQuantity > 1 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#f8fafc] px-4 py-2.5">
+                  <div className="text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Quantidade desejada
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-slate-500 tabular-nums">
+                      Disponível: {availability.availableQuantity} unidades
+                    </span>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1">
+                    <button
+                      type="button"
+                      disabled={activeQty <= 1}
+                      onClick={() => {
+                        const next = Math.max(1, activeQty - 1);
+                        if (isInCart) {
+                          setToyQuantity(
+                            toy.id,
+                            next,
+                            availability.availableQuantity,
+                          );
+                        } else {
+                          setPendingQty(next);
+                        }
+                      }}
+                      aria-label="Diminuir quantidade"
+                      className="flex h-8 w-8 items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-8 text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
+                      {activeQty}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeQty >= availability.availableQuantity}
+                      onClick={() => {
+                        const next = Math.min(
+                          availability.availableQuantity,
+                          activeQty + 1,
+                        );
+                        if (isInCart) {
+                          setToyQuantity(
+                            toy.id,
+                            next,
+                            availability.availableQuantity,
+                          );
+                        } else {
+                          setPendingQty(next);
+                        }
+                      }}
+                      aria-label="Aumentar quantidade"
+                      className="flex h-8 w-8 items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               )}
@@ -620,8 +750,9 @@ export function PublicToyDetailView({
                       </div>
                     )}
                     <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
-                      <span className="text-xs font-semibold text-slate-700">
-                        Total Final ({pricing.totalDays}{' '}
+                      <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                        Total Final ({activeQty > 1 ? `${activeQty} un. · ` : ''}
+                        {pricing.totalDays}{' '}
                         {pricing.totalDays === 1 ? 'data' : 'datas'})
                       </span>
                       <span className="font-mono text-2xl font-bold text-[#2563eb] tabular-nums">
@@ -637,7 +768,7 @@ export function PublicToyDetailView({
                 <button
                   type="button"
                   disabled={!availability.available}
-                  onClick={() => toggleCartItem(toy.id)}
+                  onClick={() => toggleCartItem(toy.id, activeQty)}
                   style={
                     !isInCart
                       ? {
@@ -656,7 +787,9 @@ export function PublicToyDetailView({
                   {isInCart ? (
                     <>
                       <Check className="h-4 w-4" />
-                      <span>No Carrinho (Continuar Navegando)</span>
+                      <span>
+                        No Carrinho{activeQty > 1 ? ` (${activeQty})` : ''} (Continuar Navegando)
+                      </span>
                     </>
                   ) : (
                     <>
@@ -669,7 +802,7 @@ export function PublicToyDetailView({
                 <button
                   type="button"
                   disabled={!availability.available}
-                  onClick={() => reserveNow(toy.id)}
+                  onClick={() => reserveNow(toy.id, activeQty)}
                   style={
                     availability.available
                       ? {
@@ -684,7 +817,7 @@ export function PublicToyDetailView({
                   <span>
                     {availability.available
                       ? 'Reservar Agora'
-                      : 'INDISPONÍVEL na Data'}
+                      : 'Indisponível nesta data'}
                   </span>
                 </button>
 
@@ -710,6 +843,7 @@ export function PublicToyDetailView({
 
       <CartDrawer
         allToys={activeToys}
+        availabilityByToyId={availabilityByToyId}
         settings={settings}
         onBrowseCatalog={onBackToCatalog}
       />
@@ -717,6 +851,9 @@ export function PublicToyDetailView({
       <PublicBookingModal
         isOpen={isCheckoutOpen}
         selectedToys={cartToys.length > 0 ? cartToys : [toy]}
+        toyQuantities={
+          cartToys.length > 0 ? cartQuantities : { [toy.id]: activeQty }
+        }
         eventDates={sortedDates}
         initialEventLocation={eventLocation}
         allToys={activeToys}
