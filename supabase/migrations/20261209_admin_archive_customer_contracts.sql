@@ -55,7 +55,7 @@ BEGIN
   IF TG_OP = 'INSERT' OR NEW.customer_id IS DISTINCT FROM OLD.customer_id THEN
     SELECT c.is_active INTO v_is_active
     FROM public.customers c
-    WHERE c.id = NEW.customer_id AND (c.tenant_id IS NULL OR c.tenant_id = NEW.tenant_id);
+    WHERE c.id = NEW.customer_id AND (NEW.tenant_id IS NULL OR c.tenant_id = NEW.tenant_id);
     IF COALESCE(v_is_active, false) = false THEN
       RAISE EXCEPTION 'Não é possível criar ou transferir contrato para um cliente inativo.' USING ERRCODE = '23514';
     END IF;
@@ -67,4 +67,46 @@ DROP TRIGGER IF EXISTS trg_prevent_rental_for_inactive_customer ON public.rental
 CREATE TRIGGER trg_prevent_rental_for_inactive_customer
 BEFORE INSERT OR UPDATE OF customer_id ON public.rentals
 FOR EACH ROW EXECUTE FUNCTION public.prevent_rental_for_inactive_customer();
+
+-- Protege os campos de arquivamento contra alterações diretas por perfis não-admin.
+CREATE OR REPLACE FUNCTION public.guard_customer_archive_fields()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $
+DECLARE v_tenant_id uuid;
+BEGIN
+  IF NEW.is_active IS DISTINCT FROM OLD.is_active OR NEW.archived_at IS DISTINCT FROM OLD.archived_at THEN
+    SELECT p.tenant_id INTO v_tenant_id FROM public.profiles p
+    WHERE p.id = auth.uid() AND p.role = 'admin' AND p.active = true;
+    IF v_tenant_id IS NULL OR NEW.tenant_id IS DISTINCT FROM v_tenant_id THEN
+      RAISE EXCEPTION 'Apenas o administrador ativo da unidade pode alterar o arquivamento do cliente.'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS trg_guard_customer_archive_fields ON public.customers;
+CREATE TRIGGER trg_guard_customer_archive_fields
+BEFORE UPDATE OF is_active, archived_at ON public.customers
+FOR EACH ROW EXECUTE FUNCTION public.guard_customer_archive_fields();
+
+CREATE OR REPLACE FUNCTION public.guard_rental_archive_fields()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $
+DECLARE v_tenant_id uuid;
+BEGIN
+  IF NEW.archived_at IS DISTINCT FROM OLD.archived_at OR NEW.archived_by_customer IS DISTINCT FROM OLD.archived_by_customer THEN
+    SELECT p.tenant_id INTO v_tenant_id FROM public.profiles p
+    WHERE p.id = auth.uid() AND p.role = 'admin' AND p.active = true;
+    IF v_tenant_id IS NULL OR NEW.tenant_id IS DISTINCT FROM v_tenant_id THEN
+      RAISE EXCEPTION 'Apenas o administrador ativo da unidade pode alterar o arquivamento do contrato.'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS trg_guard_rental_archive_fields ON public.rentals;
+CREATE TRIGGER trg_guard_rental_archive_fields
+BEFORE UPDATE OF archived_at, archived_by_customer ON public.rentals
+FOR EACH ROW EXECUTE FUNCTION public.guard_rental_archive_fields();
+
 COMMIT;
