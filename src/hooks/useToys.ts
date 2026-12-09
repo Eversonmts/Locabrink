@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { slugifyToyName } from '../lib/formatters';
 import {
   ensureSupabaseClient,
   getSupabaseClient,
@@ -12,6 +11,34 @@ import type {
   ToyStatus,
 } from '../types/database';
 
+export const SAFE_TOYS_COLUMNS =
+  'id, name, description, category, subcategory, price, daily_price, images, included_items, stock_quantity, display_order, status, created_at';
+
+export const TOYS_CACHE_KEY = 'locabrink_toys_cache';
+const TOYS_FETCH_TIMEOUT_MS = 10000;
+
+interface RawToyRow {
+  id?: string | null;
+  name?: string | null;
+  slug?: string | null;
+  description?: string | null;
+  category?: string | null;
+  subcategory?: string | null;
+  price?: number | string | null;
+  daily_price?: number | string | null;
+  price_weekday?: number | string | null;
+  price_weekend?: number | string | null;
+  images?: unknown;
+  photos?: unknown;
+  included_items?: unknown;
+  stock_quantity?: number | string | null;
+  display_order?: number | string | null;
+  default_duration_hours?: number | string | null;
+  dimensions?: string | null;
+  status?: string | null;
+  created_at?: string | null;
+}
+
 function generateLocalId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return crypto.randomUUID();
@@ -19,10 +46,63 @@ function generateLocalId(): string {
   return `toy-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function toFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizeImageList(rawImages: unknown, rawPhotos?: unknown): string[] {
+  const source =
+    rawImages !== undefined && rawImages !== null ? rawImages : rawPhotos;
+
+  let list: unknown[] = [];
+  if (Array.isArray(source)) {
+    list = source;
+  } else if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          list = parsed;
+        }
+      } catch {
+        list = [];
+      }
+    } else if (trimmed) {
+      list = [trimmed];
+    }
+  }
+
+  return list
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (item && typeof item === 'object' && 'url' in item) {
+        const u = (item as { url?: unknown }).url;
+        return typeof u === 'string' ? u.trim() : '';
+      }
+      return '';
+    })
+    .filter((url) => url.length > 0);
+}
+
 export function normalizeToyIncludedItems(raw: unknown): ToyIncludedItem[] {
-  if (!Array.isArray(raw)) return [];
+  let source = raw;
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        source = JSON.parse(trimmed);
+      } catch {
+        source = [];
+      }
+    }
+  }
+  if (!Array.isArray(source)) return [];
+
   const items: ToyIncludedItem[] = [];
-  for (const entry of raw) {
+  for (const entry of source) {
     if (typeof entry === 'string') {
       const trimmed = entry.trim();
       if (trimmed) {
@@ -49,52 +129,75 @@ export function normalizeToyIncludedItems(raw: unknown): ToyIncludedItem[] {
   return items;
 }
 
-export const TOYS_CACHE_KEY = 'locabrink_toys_cache';
-const TOYS_FETCH_TIMEOUT_MS = 10000;
-
-function sortToysList(list: Toy[]): Toy[] {
-  return [...list].sort((a, b) => {
-    const orderDiff = (Number(a.display_order) || 0) - (Number(b.display_order) || 0);
-    if (orderDiff !== 0) return orderDiff;
-    const createdA = String(a.created_at ?? '');
-    const createdB = String(b.created_at ?? '');
-    const createdDiff = createdB.localeCompare(createdA);
-    if (createdDiff !== 0) return createdDiff;
-    return (a.name || '').localeCompare(b.name || '', 'pt-BR');
-  });
+function normalizeToyStatus(raw: unknown): ToyStatus {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'available' || val === 'disponivel' || val === 'disponível' || val === 'ativo') {
+    return 'available';
+  }
+  if (val === 'rented' || val === 'alugado' || val === 'locado' || val === 'em_locacao') {
+    return 'rented';
+  }
+  if (val === 'maintenance' || val === 'manutencao' || val === 'manutenção') {
+    return 'maintenance';
+  }
+  if (val === 'inactive' || val === 'inativo' || val === 'arquivado') {
+    return 'inactive';
+  }
+  return 'available';
 }
 
-function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
-  const rawPhotos = Array.isArray(row.photos)
-    ? row.photos
-    : Array.isArray(row.images)
-      ? row.images
-      : [];
-  const cleanPhotos = rawPhotos
-    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-    .map((item) => item.trim());
+function sortToysList(list: Toy[]): Toy[] {
+  return [...list].sort(
+    (a, b) => (Number(a.display_order) || 0) - (Number(b.display_order) || 0),
+  );
+}
 
-  const rawStock = Number(row.stock_quantity ?? 1);
-  const safeStock = Number.isFinite(rawStock) ? Math.max(0, Math.round(rawStock)) : 1;
-  const rawOrder = Number(row.display_order ?? 0);
-  const safeOrder = Number.isFinite(rawOrder) ? Math.max(0, Math.round(rawOrder)) : 0;
-  const rawWeekday = Number(row.price_weekday ?? 0);
-  const rawWeekend = Number(row.price_weekend ?? 0);
+function normalizeToyRow(row: RawToyRow): Toy {
+  const cleanPhotos = normalizeImageList(row.images, row.photos);
+  const rawStock = toFiniteNumber(row.stock_quantity);
+  const safeStock = rawStock !== null ? Math.max(0, Math.round(rawStock)) : 1;
+  const rawOrder = toFiniteNumber(row.display_order);
+  const safeOrder = rawOrder !== null ? Math.max(0, Math.round(rawOrder)) : 0;
 
-  const validStatuses = new Set<ToyStatus>([
-    'available',
-    'rented',
-    'maintenance',
-    'inactive',
-  ]);
-  const rawStatus = typeof row.status === 'string' ? row.status.trim() : '';
-  const safeStatus: ToyStatus = validStatuses.has(rawStatus as ToyStatus)
-    ? (rawStatus as ToyStatus)
-    : 'available';
+  const rawWeekday = toFiniteNumber(row.price_weekday);
+  const rawWeekend = toFiniteNumber(row.price_weekend);
+  const rawDailyPrice = toFiniteNumber(row.daily_price);
+  const rawPrice = toFiniteNumber(row.price);
+
+  const resolvedWeekday =
+    rawWeekday ??
+    (rawDailyPrice !== null && rawDailyPrice > 0
+      ? rawDailyPrice
+      : rawPrice !== null && rawPrice > 0
+        ? rawPrice
+        : (rawDailyPrice ?? rawPrice ?? 0));
+
+  const resolvedWeekend =
+    rawWeekend ??
+    (rawPrice !== null && rawPrice > 0
+      ? rawPrice
+      : rawDailyPrice !== null && rawDailyPrice > 0
+        ? rawDailyPrice
+        : resolvedWeekday);
+
+  const rawDuration = toFiniteNumber(row.default_duration_hours);
+  const safeDuration =
+    rawDuration !== null && rawDuration >= 1 ? Math.round(rawDuration) : 4;
 
   return {
-    ...row,
-    name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : 'Brinquedo',
+    id:
+      typeof row.id === 'string' && row.id.trim()
+        ? row.id.trim()
+        : generateLocalId(),
+    name:
+      typeof row.name === 'string' && row.name.trim()
+        ? row.name.trim()
+        : 'Brinquedo',
+    slug: typeof row.slug === 'string' ? row.slug : null,
+    description:
+      typeof row.description === 'string' && row.description.trim()
+        ? row.description.trim()
+        : null,
     category:
       typeof row.category === 'string' && row.category.trim()
         ? row.category.trim()
@@ -104,16 +207,41 @@ function normalizeToyRow(row: Toy & { images?: unknown }): Toy {
         ? row.subcategory.trim()
         : null,
     included_items: normalizeToyIncludedItems(row.included_items),
-    price_weekday: Number.isFinite(rawWeekday) ? rawWeekday : 0,
-    price_weekend: Number.isFinite(rawWeekend) ? rawWeekend : 0,
-    default_duration_hours: Math.max(
-      1,
-      Math.round(Number(row.default_duration_hours) || 4),
-    ),
+    price: resolvedWeekend,
+    daily_price: resolvedWeekday,
+    price_weekday: resolvedWeekday,
+    price_weekend: resolvedWeekend,
+    default_duration_hours: safeDuration,
+    dimensions: typeof row.dimensions === 'string' ? row.dimensions : null,
     stock_quantity: safeStock,
     display_order: safeOrder,
-    status: safeStatus,
+    status: normalizeToyStatus(row.status),
+    images: cleanPhotos,
     photos: cleanPhotos,
+    created_at:
+      typeof row.created_at === 'string' && row.created_at.trim()
+        ? row.created_at
+        : new Date().toISOString(),
+  };
+}
+
+function toSafeToySyncPayload(toy: Toy) {
+  return {
+    id: toy.id,
+    name: toy.name,
+    description: toy.description ?? null,
+    category: toy.category,
+    subcategory: toy.subcategory ?? null,
+    price: Number(toy.price_weekend ?? toy.price ?? 0),
+    daily_price: Number(toy.price_weekday ?? toy.daily_price ?? 0),
+    images: (toy.photos ?? toy.images ?? [])
+      .map((u) => u.trim())
+      .filter((u) => u.startsWith('http')),
+    included_items: toy.included_items ?? [],
+    stock_quantity: Math.max(0, Math.round(Number(toy.stock_quantity ?? 1))),
+    display_order: Math.max(0, Math.round(Number(toy.display_order ?? 0))),
+    status: toy.status,
+    created_at: toy.created_at,
   };
 }
 
@@ -126,7 +254,7 @@ export function readToysCache(): Toy[] {
     if (!Array.isArray(parsed)) return [];
     return sortToysList(
       parsed
-        .filter((item): item is Toy => Boolean(item && typeof item === 'object' && item.id))
+        .filter((item): item is RawToyRow => Boolean(item && typeof item === 'object' && item.id))
         .map(normalizeToyRow),
     );
   } catch {
@@ -143,11 +271,19 @@ export function writeToysCache(list: Toy[]): void {
   }
 }
 
+async function runWithTimeout<T>(promise: PromiseLike<T>, label: string): Promise<T> {
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error(label)), TOYS_FETCH_TIMEOUT_MS);
+  });
+  return Promise.race([Promise.resolve(promise), timeoutPromise]);
+}
+
 /**
  * Consulta independente e isolada da tabela `toys`.
+ * - Usa lista explícita de colunas seguras (sem `select('*')` para evitar erro 500).
  * - Sem filtros restritivos escondidos e sem `.order()` na query SQL.
- * - Ordenação aplicada em JavaScript via `display_order`.
- * - Salva cópia automática em `localStorage` (`locabrink_toys_cache`) e usa como fallback imediato em falhas.
+ * - Faz fallback automático em `toys_old_backup` (e sincroniza para `toys` se `toys` estiver vazia).
+ * - Ordenação aplicada em JavaScript via `(a.display_order || 0) - (b.display_order || 0)`.
  */
 export async function fetchToys(): Promise<{
   toys: Toy[];
@@ -160,41 +296,125 @@ export async function fetchToys(): Promise<{
     return { toys: cached, fromCache: cached.length > 0, errorMessage: null };
   }
 
+  let primaryErrorMsg: string | null = null;
+  let primaryEmpty = false;
+
   try {
-    const queryPromise = supabase.from('toys').select('*').returns<Toy[]>();
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(
-        () => reject(new Error('Tempo limite ao consultar brinquedos no servidor.')),
-        TOYS_FETCH_TIMEOUT_MS,
-      );
-    });
+    const { data, error: fetchError } = await runWithTimeout(
+      supabase
+        .from('toys')
+        .select(SAFE_TOYS_COLUMNS)
+        .returns<RawToyRow[]>(),
+      'Tempo limite ao consultar brinquedos no servidor.',
+    );
 
-    const { data, error: fetchError } = await Promise.race([
-      queryPromise,
-      timeoutPromise,
-    ]);
+    if (fetchError) {
+      throw fetchError;
+    }
 
-    if (fetchError) throw fetchError;
+    const rows = data ?? [];
+    if (rows.length > 0) {
+      const normalized = sortToysList(rows.map(normalizeToyRow));
+      writeToysCache(normalized);
+      return { toys: normalized, fromCache: false, errorMessage: null };
+    }
 
-    const normalized = sortToysList((data ?? []).map(normalizeToyRow));
-    writeToysCache(normalized);
-    return { toys: normalized, fromCache: false, errorMessage: null };
+    primaryEmpty = true;
   } catch (err) {
-    const msg =
+    primaryErrorMsg =
       err instanceof Error
         ? err.message
-        : 'Instabilidade ao consultar brinquedos no Supabase.';
-    const cached = readToysCache();
-    if (cached.length > 0) {
-      console.warn(
-        '[LocaBrink] Falha momentânea ao buscar toys; utilizando cache local:',
-        msg,
-      );
-      return { toys: cached, fromCache: true, errorMessage: null };
-    }
-    console.warn('[LocaBrink] Falha ao buscar toys sem cache local disponível:', msg);
-    return { toys: [], fromCache: false, errorMessage: msg };
+        : 'Instabilidade ao consultar brinquedos em toys.';
+    console.warn(
+      '[LocaBrink] Falha ao consultar tabela toys; tentando fallback em toys_old_backup:',
+      primaryErrorMsg,
+    );
   }
+
+  // Fallback automático em toys_old_backup quando toys estiver vazia ou falhar
+  try {
+    let backupRows: RawToyRow[] = [];
+    let backupError: unknown = null;
+
+    try {
+      const resAll = await runWithTimeout(
+        supabase.from('toys_old_backup').select('*').returns<RawToyRow[]>(),
+        'Tempo limite ao consultar backup de brinquedos.',
+      );
+      if (resAll.error) {
+        backupError = resAll.error;
+      } else {
+        backupRows = resAll.data ?? [];
+      }
+    } catch (err) {
+      backupError = err;
+    }
+
+    if (backupError) {
+      const resSafe = await runWithTimeout(
+        supabase
+          .from('toys_old_backup')
+          .select(SAFE_TOYS_COLUMNS)
+          .returns<RawToyRow[]>(),
+        'Tempo limite ao consultar colunas seguras do backup de brinquedos.',
+      );
+      if (resSafe.error) {
+        throw resSafe.error;
+      }
+      backupRows = resSafe.data ?? [];
+    }
+
+    if (backupRows.length > 0) {
+      const normalizedBackup = sortToysList(backupRows.map(normalizeToyRow));
+      writeToysCache(normalizedBackup);
+
+      if (primaryEmpty) {
+        try {
+          const syncPayloads = normalizedBackup.map(toSafeToySyncPayload);
+          const { error: syncError } = await supabase
+            .from('toys')
+            .upsert(syncPayloads, { onConflict: 'id' });
+          if (syncError) {
+            console.warn(
+              '[LocaBrink] Não foi possível sincronizar toys_old_backup para toys:',
+              syncError.message,
+            );
+          }
+        } catch (syncErr) {
+          console.warn(
+            '[LocaBrink] Erro silencioso ao copiar toys_old_backup para toys:',
+            syncErr instanceof Error ? syncErr.message : syncErr,
+          );
+        }
+      }
+
+      return { toys: normalizedBackup, fromCache: false, errorMessage: null };
+    }
+
+    if (primaryEmpty) {
+      writeToysCache([]);
+      return { toys: [], fromCache: false, errorMessage: null };
+    }
+  } catch (backupErr) {
+    console.warn(
+      '[LocaBrink] Fallback toys_old_backup indisponível:',
+      backupErr instanceof Error ? backupErr.message : backupErr,
+    );
+  }
+
+  const cached = readToysCache();
+  if (cached.length > 0) {
+    console.warn(
+      '[LocaBrink] Utilizando cache local de brinquedos após indisponibilidade do banco.',
+    );
+    return { toys: cached, fromCache: true, errorMessage: null };
+  }
+
+  return {
+    toys: [],
+    fromCache: false,
+    errorMessage: primaryErrorMsg,
+  };
 }
 
 export interface UseToysReturn {
@@ -266,13 +486,18 @@ export function useToys(): UseToysReturn {
       try {
         const targetId = generateLocalId();
         const uploadedUrls = await Promise.all(
-          newFiles.map((file) => uploadToyPhotoToStorage(file, targetId)),
+          newFiles.map((file, index) =>
+            uploadToyPhotoToStorage(file, targetId, index),
+          ),
         );
 
-        const existingNonBlobUrls = values.photos.filter(
-          (url) => !url.startsWith('blob:'),
-        );
-        const finalPhotos = [...existingNonBlobUrls, ...uploadedUrls].slice(0, 4);
+        const existingHttpUrls = values.photos
+          .map((url) => url.trim())
+          .filter((url) => url.startsWith('http'));
+        const finalPhotos = [...existingHttpUrls, ...uploadedUrls]
+          .map((url) => url.trim())
+          .filter((url) => url.startsWith('http'))
+          .slice(0, 4);
         const durationHours = Math.max(
           1,
           Math.round(Number(values.default_duration_hours) || 4),
@@ -304,58 +529,28 @@ export function useToys(): UseToysReturn {
           values.included_items,
         );
 
-        const supabase = getSupabaseClient();
+        const supabase = await ensureSupabaseClient();
         if (supabase) {
-          const basePayload = {
+          const validPayload = {
             id: targetId,
             name: values.name.trim(),
-            slug: slugifyToyName(values.name),
             description: values.description.trim() || null,
-            category: values.category,
+            category: values.category.trim(),
             subcategory: cleanSubcategory,
+            price: Number(values.price_weekend) || 0,
+            daily_price: Number(values.price_weekday) || 0,
+            images: finalPhotos,
             included_items: cleanIncludedItems,
-            price_weekday: values.price_weekday,
-            price_weekend: values.price_weekend,
-            default_duration_hours: durationHours,
             stock_quantity: stockQuantity,
             display_order: nextOrder,
             status: values.status,
-            photos: finalPhotos,
           };
 
-          const firstRes = await supabase
+          const { data, error: insertError } = await supabase
             .from('toys')
-            .insert(basePayload)
-            .select()
-            .returns<Toy[]>();
-
-          let data = firstRes.data;
-          let insertError = firstRes.error;
-
-          if (
-            insertError &&
-            /(display_order|stock_quantity)/i.test(insertError.message || '')
-          ) {
-            const {
-              display_order: _omitOrder,
-              stock_quantity: _omitStock,
-              ...fallbackPayload
-            } = basePayload;
-            const retryPayload: Record<string, unknown> = { ...fallbackPayload };
-            if (!/display_order/i.test(insertError.message || '')) {
-              retryPayload.display_order = nextOrder;
-            }
-            if (!/stock_quantity/i.test(insertError.message || '')) {
-              retryPayload.stock_quantity = stockQuantity;
-            }
-            const fallbackRes = await supabase
-              .from('toys')
-              .insert(retryPayload)
-              .select()
-              .returns<Toy[]>();
-            data = fallbackRes.data;
-            insertError = fallbackRes.error;
-          }
+            .insert(validPayload)
+            .select(SAFE_TOYS_COLUMNS)
+            .returns<RawToyRow[]>();
 
           if (insertError) throw insertError;
           const savedRow = data?.[0];
@@ -365,8 +560,7 @@ export function useToys(): UseToysReturn {
 
           const created = normalizeToyRow({
             ...savedRow,
-            stock_quantity: savedRow.stock_quantity ?? stockQuantity,
-            display_order: savedRow.display_order ?? nextOrder,
+            default_duration_hours: durationHours,
           });
           updateToysAndCache((prev) => sortToysList([created, ...prev]));
           return created;
@@ -376,15 +570,18 @@ export function useToys(): UseToysReturn {
           id: targetId,
           name: values.name.trim(),
           description: values.description.trim() || null,
-          category: values.category,
+          category: values.category.trim(),
           subcategory: cleanSubcategory,
           included_items: cleanIncludedItems,
-          price_weekday: values.price_weekday,
-          price_weekend: values.price_weekend,
+          price: Number(values.price_weekend) || 0,
+          daily_price: Number(values.price_weekday) || 0,
+          price_weekday: Number(values.price_weekday) || 0,
+          price_weekend: Number(values.price_weekend) || 0,
           default_duration_hours: durationHours,
           stock_quantity: stockQuantity,
           display_order: nextOrder,
           status: values.status,
+          images: finalPhotos,
           photos: finalPhotos,
           created_at: new Date().toISOString(),
         };
@@ -412,11 +609,16 @@ export function useToys(): UseToysReturn {
       setError(null);
       try {
         const uploadedUrls = await Promise.all(
-          newFiles.map((file) => uploadToyPhotoToStorage(file, id)),
+          newFiles.map((file, index) => uploadToyPhotoToStorage(file, id, index)),
         );
 
-        const keptUrls = values.photos.filter((url) => !url.startsWith('blob:'));
-        const finalPhotos = [...keptUrls, ...uploadedUrls].slice(0, 4);
+        const keptHttpUrls = values.photos
+          .map((url) => url.trim())
+          .filter((url) => url.startsWith('http'));
+        const finalPhotos = [...keptHttpUrls, ...uploadedUrls]
+          .map((url) => url.trim())
+          .filter((url) => url.startsWith('http'))
+          .slice(0, 4);
         const durationHours = Math.max(
           1,
           Math.round(Number(values.default_duration_hours) || 4),
@@ -440,58 +642,47 @@ export function useToys(): UseToysReturn {
           values.included_items,
         );
 
-        const supabase = getSupabaseClient();
+        const supabase = await ensureSupabaseClient();
         if (supabase) {
-          const basePayload = {
+          const validPayload = {
             name: values.name.trim(),
-            slug: slugifyToyName(values.name),
             description: values.description.trim() || null,
-            category: values.category,
+            category: values.category.trim(),
             subcategory: cleanSubcategory,
+            price: Number(values.price_weekend) || 0,
+            daily_price: Number(values.price_weekday) || 0,
+            images: finalPhotos,
             included_items: cleanIncludedItems,
-            price_weekday: values.price_weekday,
-            price_weekend: values.price_weekend,
-            default_duration_hours: durationHours,
             stock_quantity: stockQuantity,
             display_order: displayOrder,
             status: values.status,
-            photos: finalPhotos,
           };
 
           const firstRes = await supabase
             .from('toys')
-            .update(basePayload)
+            .update(validPayload)
             .eq('id', id)
-            .select()
-            .returns<Toy[]>();
+            .select(SAFE_TOYS_COLUMNS)
+            .returns<RawToyRow[]>();
 
           let data = firstRes.data;
           let updateError = firstRes.error;
 
-          if (
-            updateError &&
-            /(display_order|stock_quantity)/i.test(updateError.message || '')
-          ) {
-            const {
-              display_order: _omitOrder,
-              stock_quantity: _omitStock,
-              ...fallbackPayload
-            } = basePayload;
-            const retryPayload: Record<string, unknown> = { ...fallbackPayload };
-            if (!/display_order/i.test(updateError.message || '')) {
-              retryPayload.display_order = displayOrder;
-            }
-            if (!/stock_quantity/i.test(updateError.message || '')) {
-              retryPayload.stock_quantity = stockQuantity;
-            }
-            const fallbackRes = await supabase
+          // Se o registro veio de toys_old_backup e ainda não existe em toys, realiza upsert
+          if (!updateError && (!data || data.length === 0)) {
+            const upsertRes = await supabase
               .from('toys')
-              .update(retryPayload)
-              .eq('id', id)
-              .select()
-              .returns<Toy[]>();
-            data = fallbackRes.data;
-            updateError = fallbackRes.error;
+              .upsert(
+                {
+                  id,
+                  ...validPayload,
+                },
+                { onConflict: 'id' },
+              )
+              .select(SAFE_TOYS_COLUMNS)
+              .returns<RawToyRow[]>();
+            data = upsertRes.data;
+            updateError = upsertRes.error;
           }
 
           if (updateError) throw updateError;
@@ -502,8 +693,7 @@ export function useToys(): UseToysReturn {
 
           const updated = normalizeToyRow({
             ...savedRow,
-            stock_quantity: savedRow.stock_quantity ?? stockQuantity,
-            display_order: savedRow.display_order ?? displayOrder,
+            default_duration_hours: durationHours,
           });
           updateToysAndCache((prev) =>
             sortToysList(prev.map((t) => (t.id === id ? updated : t))),
@@ -520,15 +710,18 @@ export function useToys(): UseToysReturn {
                 ...t,
                 name: values.name.trim(),
                 description: values.description.trim() || null,
-                category: values.category,
+                category: values.category.trim(),
                 subcategory: cleanSubcategory,
                 included_items: cleanIncludedItems,
-                price_weekday: values.price_weekday,
-                price_weekend: values.price_weekend,
+                price: Number(values.price_weekend) || 0,
+                daily_price: Number(values.price_weekday) || 0,
+                price_weekday: Number(values.price_weekday) || 0,
+                price_weekend: Number(values.price_weekend) || 0,
                 default_duration_hours: durationHours,
                 stock_quantity: stockQuantity,
                 display_order: displayOrder,
                 status: values.status,
+                images: finalPhotos,
                 photos: finalPhotos,
               };
               return updatedLocal;
@@ -555,7 +748,7 @@ export function useToys(): UseToysReturn {
   const updateToyStatus = useCallback(
     async (id: string, nextStatus: ToyStatus) => {
       setError(null);
-      const supabase = getSupabaseClient();
+      const supabase = await ensureSupabaseClient();
       if (supabase) {
         const { error: statusError } = await supabase
           .from('toys')
@@ -611,7 +804,7 @@ export function useToys(): UseToysReturn {
         ),
       );
 
-      const supabase = getSupabaseClient();
+      const supabase = await ensureSupabaseClient();
       if (!supabase) return;
 
       setIsSaving(true);
@@ -645,7 +838,7 @@ export function useToys(): UseToysReturn {
   const deleteToy = useCallback(
     async (id: string) => {
       setError(null);
-      const supabase = getSupabaseClient();
+      const supabase = await ensureSupabaseClient();
       if (supabase) {
         const { error: deleteError } = await supabase
           .from('toys')

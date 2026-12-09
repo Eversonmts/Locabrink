@@ -218,7 +218,10 @@ export async function testSupabaseConnection(): Promise<SupabaseDiagnosticReport
           try {
             const { count, error } = await client
               .from(tableName)
-              .select('*', { count: 'exact', head: true });
+              .select(tableName === 'toys' ? 'id' : '*', {
+                count: 'exact',
+                head: true,
+              });
             return {
               name: tableName,
               ok: !error,
@@ -823,31 +826,49 @@ function readFileAsDataUrl(file: File): Promise<string> {
 export async function uploadToyPhotoToStorage(
   file: File,
   toyFolderId: string,
+  index = 0,
 ): Promise<string> {
-  const client = getSupabaseClient();
+  const client = await ensureSupabaseClient();
 
   if (!client) {
-    return readFileAsDataUrl(file);
+    throw new Error(
+      'Supabase Storage não configurado neste ambiente. Não foi possível enviar a foto.',
+    );
   }
 
-  const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
-  const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-  const filePath = `${toyFolderId}/${safeName}`;
+  const rawExt = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const cleanExt = rawExt.replace(/[^a-z0-9]/g, '') || 'jpg';
+  const safeExt = cleanExt === 'jpeg' ? 'jpg' : cleanExt;
+  const safePrefix = toyFolderId
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 12);
+  const fileName = `${safePrefix ? `${safePrefix}_` : ''}toy_${Date.now()}_${index}.${safeExt}`;
 
   const { error: uploadError } = await client.storage
     .from(TOY_PHOTOS_BUCKET)
-    .upload(filePath, file, {
+    .upload(fileName, file, {
       cacheControl: '3600',
-      upsert: false,
+      upsert: true,
       contentType: file.type || 'image/jpeg',
     });
 
   if (uploadError) {
-    return readFileAsDataUrl(file);
+    throw new Error(
+      `Erro ao enviar a foto "${file.name}" para o Storage (toy-photos): ${uploadError.message}`,
+    );
   }
 
-  const { data } = client.storage.from(TOY_PHOTOS_BUCKET).getPublicUrl(filePath);
-  return data.publicUrl;
+  const { data } = client.storage.from(TOY_PHOTOS_BUCKET).getPublicUrl(fileName);
+  const publicUrl = data?.publicUrl?.trim() ?? '';
+  if (!publicUrl || !publicUrl.startsWith('http')) {
+    throw new Error(
+      `Não foi possível gerar a URL pública da foto "${file.name}" no Storage.`,
+    );
+  }
+
+  return publicUrl;
 }
 
 function dataUrlToBlob(dataUrl: string): Blob {

@@ -146,10 +146,14 @@ export function ToyFormModal({
       setPriceWeekend(String(editingToy.price_weekend));
       setDefaultDurationHours(String(editingToy.default_duration_hours ?? 4));
       setPhotoSlots(
-        editingToy.photos.slice(0, MAX_PHOTOS).map((url, idx) => ({
-          id: `existing-${idx}-${url}`,
-          previewUrl: url,
-        })),
+        editingToy.photos
+          .map((url) => url.trim())
+          .filter((url) => url.startsWith('http'))
+          .slice(0, MAX_PHOTOS)
+          .map((url, idx) => ({
+            id: `existing-${idx}-${url}`,
+            previewUrl: url,
+          })),
       );
     } else {
       setName('');
@@ -466,7 +470,8 @@ export function ToyFormModal({
 
     const existingUrls = photoSlots
       .filter((s) => !s.file)
-      .map((s) => s.previewUrl);
+      .map((s) => s.previewUrl.trim())
+      .filter((url) => url.startsWith('http'));
     const newFiles = photoSlots
       .map((s) => s.file)
       .filter((f): f is File => Boolean(f));
@@ -1274,6 +1279,15 @@ export function ToyFormModal({
               </div>
             )}
           </div>
+
+          {submitError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[#ef4444]/30 bg-[#ef4444]/5 px-4 py-3 text-xs font-medium text-[#ef4444]"
+            >
+              {submitError}
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
             <button

@@ -59,11 +59,14 @@ export interface Toy {
   included_items?: ToyIncludedItem[];
   display_order?: number;
   stock_quantity?: number;
+  price?: number;
+  daily_price?: number;
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
   dimensions?: string | null;
   status: ToyStatus;
+  images?: string[];
   photos: string[];
   tenant_id?: string | null;
   created_at: string;

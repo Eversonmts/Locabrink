@@ -414,14 +414,15 @@ export function createApiApp(): Express {
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null),
           ...DIAGNOSTIC_TABLES.map(async (tableName) => {
+            const countSelect = tableName === 'toys' ? 'id' : '*';
             const [{ count, error }, anonRes] = await Promise.all([
               supabaseAdmin
                 .from(tableName)
-                .select('*', { count: 'exact', head: true }),
+                .select(countSelect, { count: 'exact', head: true }),
               anonClient
                 ? anonClient
                     .from(tableName)
-                    .select('*', { count: 'exact', head: true })
+                    .select(countSelect, { count: 'exact', head: true })
                 : Promise.resolve({ count: null, error: null }),
             ]);
             return {
