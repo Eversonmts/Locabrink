@@ -23,6 +23,7 @@ import {
   normalizePrimaryColor,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
+  resolveRentalDepositBreakdown,
   TOY_STATUS_META,
 } from '../../lib/formatters';
 import {
@@ -103,7 +104,13 @@ export function DashboardView({
     const expectedRevenue = nonCancelled.reduce((sum, r) => sum + r.total_price, 0);
     const receivedRevenue = nonCancelled.reduce((sum, r) => {
       if (r.payment_status === 'paid') return sum + r.total_price;
-      if (r.payment_status === 'partial') return sum + r.total_price * 0.5;
+      if (r.payment_status === 'deposit_paid' || r.payment_status === 'partial') {
+        const { depositAmount } = resolveRentalDepositBreakdown(
+          r,
+          settings?.default_deposit_percentage,
+        );
+        return sum + depositAmount;
+      }
       return sum;
     }, 0);
     const pendingRevenue = Math.max(0, expectedRevenue - receivedRevenue);
@@ -126,7 +133,7 @@ export function DashboardView({
       maintenanceToysCount,
       unsignedRentals,
     };
-  }, [rentals, toys]);
+  }, [rentals, toys, settings?.default_deposit_percentage]);
 
   const upcomingSevenDays = useMemo(() => {
     const today = startOfDayLocal(new Date());

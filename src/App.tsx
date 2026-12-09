@@ -25,7 +25,7 @@ import { useFinancialData } from './hooks/useFinancial';
 import { useNotifications } from './hooks/useNotifications';
 import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
-import { formatShortDate } from './lib/formatters';
+import { formatShortDate, normalizeDepositPercentage } from './lib/formatters';
 import { areDatesSequential, sortUniqueDates } from './lib/rentalScheduling';
 import {
   ensureSupabaseClient,
@@ -217,7 +217,8 @@ export default function App() {
     updateRentalStatus,
     updatePaymentStatus,
     markContractSigned,
-    confirmRentalPixPayment,
+    submitPaymentReceipt,
+    approveDepositReceipt,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,
@@ -510,6 +511,14 @@ export default function App() {
       );
     }
 
+    const depositPercentage = normalizeDepositPercentage(
+      settings.default_deposit_percentage,
+      30,
+    );
+    const depositAmount = Number(
+      ((params.totalPrice * depositPercentage) / 100).toFixed(2),
+    );
+
     const createdRental = await createRental({
       customer_id: customer.id,
       toy_ids: params.toyIds,
@@ -520,6 +529,9 @@ export default function App() {
       event_address: params.customerValues.event_address.trim() || null,
       delivery_notes: params.customerValues.notes.trim() || null,
       discount_amount: Math.max(0, Number(params.discountAmount) || 0),
+      deposit_percentage: depositPercentage,
+      deposit_amount: depositAmount,
+      down_payment: depositAmount,
       total_price: params.totalPrice,
       status: 'pendente_analise',
       payment_status: 'unpaid',
@@ -572,22 +584,20 @@ export default function App() {
     });
   };
 
-  const handleConfirmPixWithNotification = async (
+  const handleSubmitPaymentReceiptWithNotification = async (
     rentalId: string,
-    mode: 'deposit' | 'full',
-  ) => {
-    await confirmRentalPixPayment(rentalId, mode === 'full' ? 'paid' : 'partial');
+    file: File,
+  ): Promise<{ receiptUrl: string; informedAt: string }> => {
+    const result = await submitPaymentReceipt(rentalId, file);
     const customerName = resolveCustomerNameForRental(rentalId);
     void emitNotification({
       type: 'pix_paid',
-      title:
-        mode === 'full'
-          ? 'Pagamento Integral via Pix'
-          : 'Sinal via Pix Confirmado',
-      message: `${customerName} registrou o pagamento (${mode === 'full' ? '100%' : 'sinal 30%'}) da reserva #${rentalId.slice(0, 8)}.`,
-      link: `/admin/rentals/${rentalId}/edit`,
+      title: 'Comprovante de Sinal Enviado',
+      message: `${customerName} anexou o comprovante do sinal da reserva #${rentalId.slice(0, 8)} para conferência.`,
+      link: '/admin/contracts',
       rental_id: rentalId,
     });
+    return result;
   };
 
   const handleGenerateInfinitePayLink = async (
@@ -644,7 +654,7 @@ export default function App() {
         toys={toys}
         settings={settings}
         onSaveSignature={handleSaveSignatureWithNotification}
-        onConfirmPixPayment={handleConfirmPixWithNotification}
+        onSubmitPaymentReceipt={handleSubmitPaymentReceiptWithNotification}
         onCreateInfinitePayLink={handleGenerateInfinitePayLink}
         onVerifyInfinitePayReturn={handleVerifyInfinitePayReturn}
         onOpenClientPortal={() => handleOpenClientPortal()}
@@ -663,7 +673,7 @@ export default function App() {
         initialCpf={portalPrefill.cpf}
         initialPhone={portalPrefill.phone}
         onSaveSignature={handleSaveSignatureWithNotification}
-        onConfirmPixPayment={handleConfirmPixWithNotification}
+        onSubmitPaymentReceipt={handleSubmitPaymentReceiptWithNotification}
         onCreateInfinitePayLink={handleGenerateInfinitePayLink}
         onOpenCatalog={handleOpenCatalog}
         onOpenSignRoute={handleOpenPublicSign}
@@ -890,7 +900,9 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            settings={settings}
             onUpdateRental={updateRental}
+            onApproveDepositReceipt={approveDepositReceipt}
             onBackToRentals={() => handleSelectSection('reservas')}
             onOpenContracts={() => handleSelectSection('contratos')}
           />
@@ -901,6 +913,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            defaultDepositPercentage={settings.default_deposit_percentage}
             onCreateRental={async (payload) => {
               await createRental(payload);
             }}
@@ -928,6 +941,7 @@ export default function App() {
             onUpdateRentalStatus={updateRentalStatus}
             onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={updateRental}
+            onApproveDepositReceipt={approveDepositReceipt}
           />
         )}
 
@@ -951,10 +965,12 @@ export default function App() {
             customers={customers}
             toys={toys}
             gatewaysConfig={settings.payment_gateways_config}
+            defaultDepositPercentage={settings.default_deposit_percentage}
             isSavingGateways={isSavingGateways}
             onUpdatePaymentStatus={(id, status) => {
               void updatePaymentStatus(id, status);
             }}
+            onApproveDepositReceipt={approveDepositReceipt}
             onSaveGatewaysConfig={savePaymentGateways}
             onGenerateInfinitePayLink={handleGenerateInfinitePayLink}
           />
@@ -990,6 +1006,7 @@ export default function App() {
         customers={customers}
         toys={toys}
         rentals={rentals}
+        defaultDepositPercentage={settings.default_deposit_percentage}
         onClose={() => setGlobalBookingOpen(false)}
         onSaveRental={async (payload) => {
           await createRental(payload);

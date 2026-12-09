@@ -10,12 +10,15 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileCheck2,
   FileSignature,
+  FileText,
   LogOut,
   MessageCircle,
   QrCode,
   Search,
   ShieldCheck,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +32,7 @@ import {
   maskCpfCnpj,
   maskWhatsAppPhone,
   PAYMENT_STATUS_META,
+  resolveRentalDepositBreakdown,
 } from '../../lib/formatters';
 import { interpolateContractTemplate } from '../../lib/documentTemplates';
 import {
@@ -56,10 +60,10 @@ interface ClientContractsPortalViewProps {
   initialCpf?: string;
   initialPhone?: string;
   onSaveSignature: (rentalId: string, signatureDataUrl: string) => Promise<void>;
-  onConfirmPixPayment: (
+  onSubmitPaymentReceipt: (
     rentalId: string,
-    mode: 'deposit' | 'full',
-  ) => Promise<void>;
+    file: File,
+  ) => Promise<{ receiptUrl: string; informedAt: string }>;
   onCreateInfinitePayLink?: (
     rentalId: string,
     mode: 'deposit' | 'full',
@@ -68,14 +72,50 @@ interface ClientContractsPortalViewProps {
   onOpenSignRoute?: (rentalId: string) => void;
 }
 
-type PortalStage = 'analysis' | 'awaiting_signature' | 'awaiting_pix' | 'confirmed' | 'cancelled';
+type PortalStage =
+  | 'analysis'
+  | 'awaiting_signature'
+  | 'awaiting_pix'
+  | 'receipt_analysis'
+  | 'confirmed'
+  | 'cancelled';
 
 function resolvePortalStage(rental: Rental): PortalStage {
   if (rental.status === 'cancelled') return 'cancelled';
   if (rental.status === 'pendente_analise') return 'analysis';
   if (!rental.signature_url) return 'awaiting_signature';
+  if (rental.payment_status === 'receipt_submitted') return 'receipt_analysis';
   if (rental.payment_status === 'unpaid') return 'awaiting_pix';
   return 'confirmed';
+}
+
+function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isPdfUrl(url: string): boolean {
+  return /\.pdf($|\?)/i.test(url);
+}
+
+function formatDateTimePtBR(iso?: string | null): string {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
 }
 
 export function ClientContractsPortalView({
@@ -86,7 +126,7 @@ export function ClientContractsPortalView({
   initialCpf = '',
   initialPhone = '',
   onSaveSignature,
-  onConfirmPixPayment,
+  onSubmitPaymentReceipt,
   onCreateInfinitePayLink,
   onOpenCatalog,
   onOpenSignRoute,
@@ -118,7 +158,20 @@ export function ClientContractsPortalView({
   >({});
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
-  const [confirmingPixId, setConfirmingPixId] = useState<string | null>(null);
+
+  const [receiptFileByRental, setReceiptFileByRental] = useState<
+    Record<string, File | null>
+  >({});
+  const [uploadingReceiptId, setUploadingReceiptId] = useState<string | null>(
+    null,
+  );
+  const [receiptErrorByRental, setReceiptErrorByRental] = useState<
+    Record<string, string>
+  >({});
+  const [receiptSuccessByRental, setReceiptSuccessByRental] = useState<
+    Record<string, string>
+  >({});
+
   const [serverIpEnabled, setServerIpEnabled] = useState(false);
   const [generatingIpId, setGeneratingIpId] = useState<string | null>(null);
   const [ipLinksByRental, setIpLinksByRental] = useState<Record<string, string>>(
@@ -154,7 +207,6 @@ export function ClientContractsPortalView({
 
   const toyMap = useMemo(() => new Map(toys.map((t) => [t.id, t])), [toys]);
 
-  // Se já temos cliente verificado no fluxo recém-enviado (CPF + Telefone preenchidos juntos)
   useEffect(() => {
     if (initialCpf && initialPhone && !verifiedCustomer) {
       const docDigits = initialCpf.replace(/\D/g, '');
@@ -177,7 +229,6 @@ export function ClientContractsPortalView({
     );
     if (!remoteCustomerRentals) return localMatches;
 
-    // Mescla estado local mais recente (assinatura/Pix recém salvos) com remoto
     const mergedMap = new Map<string, Rental>();
     remoteCustomerRentals.forEach((r) => mergedMap.set(r.id, r));
     localMatches.forEach((r) => mergedMap.set(r.id, r));
@@ -237,7 +288,6 @@ export function ClientContractsPortalView({
           }
         }
 
-        // Consulta direta na tabela customers (schema com coluna cpf)
         const remoteCustomer = await lookupCustomerByCpfSupabase(cpfInput);
         if (
           remoteCustomer &&
@@ -299,6 +349,21 @@ export function ClientContractsPortalView({
     setIsSavingSig(true);
     try {
       await onSaveSignature(signingRentalId, sigDataUrl);
+      const nowIso = new Date().toISOString();
+      setRemoteCustomerRentals((prev) =>
+        prev
+          ? prev.map((r) =>
+              r.id === signingRentalId
+                ? {
+                    ...r,
+                    signature_url: sigDataUrl,
+                    signed_at: nowIso,
+                    contract_signed_at: nowIso,
+                  }
+                : r,
+            )
+          : prev,
+      );
       setSigningRentalId(null);
     } catch (err) {
       setSigError(
@@ -308,6 +373,52 @@ export function ClientContractsPortalView({
       );
     } finally {
       setIsSavingSig(false);
+    }
+  };
+
+  const handleUploadReceipt = async (rentalId: string) => {
+    const file = receiptFileByRental[rentalId];
+    if (!file) return;
+
+    setUploadingReceiptId(rentalId);
+    setReceiptErrorByRental((prev) => ({ ...prev, [rentalId]: '' }));
+    setReceiptSuccessByRental((prev) => ({ ...prev, [rentalId]: '' }));
+
+    try {
+      const { receiptUrl, informedAt } = await onSubmitPaymentReceipt(
+        rentalId,
+        file,
+      );
+      setRemoteCustomerRentals((prev) =>
+        prev
+          ? prev.map((r) =>
+              r.id === rentalId
+                ? {
+                    ...r,
+                    payment_receipt_url: receiptUrl,
+                    payment_informed_at: informedAt,
+                    payment_status: 'receipt_submitted',
+                  }
+                : r,
+            )
+          : prev,
+      );
+      setReceiptFileByRental((prev) => ({ ...prev, [rentalId]: null }));
+      setReceiptSuccessByRental((prev) => ({
+        ...prev,
+        [rentalId]:
+          'Comprovante enviado com sucesso! Aguarde a conferência da equipe.',
+      }));
+    } catch (err) {
+      setReceiptErrorByRental((prev) => ({
+        ...prev,
+        [rentalId]:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível enviar o comprovante.',
+      }));
+    } finally {
+      setUploadingReceiptId(null);
     }
   };
 
@@ -537,9 +648,11 @@ export function ClientContractsPortalView({
                     .map((id) => toyMap.get(id))
                     .filter((t): t is Toy => Boolean(t));
                   const pixMode = pixModeByRental[rental.id] ?? 'deposit';
-                  const depositAmount = Number(
-                    (rental.total_price * 0.5).toFixed(2),
-                  );
+                  const { depositPercentage, depositAmount, remainingBalance } =
+                    resolveRentalDepositBreakdown(
+                      rental,
+                      settings.default_deposit_percentage,
+                    );
                   const fullPixAmount = Number(
                     (
                       rental.total_price *
@@ -559,17 +672,6 @@ export function ClientContractsPortalView({
                         })
                       : '';
 
-                  const receiptWaHref = adminWaBase
-                    ? `${adminWaBase}?text=${encodeURIComponent(
-                        `Olá! Segue o comprovante do Pix (${
-                          pixMode === 'deposit' ? 'Sinal 50%' : 'Integral'
-                        } - ${formatBRL(selectedPixAmount)}) referente à reserva #${rental.id.slice(
-                          0,
-                          8,
-                        )}.`,
-                      )}`
-                    : null;
-
                   const rentalPricing = resolveRentalPricingForDisplay(
                     rentalToys,
                     rental,
@@ -580,6 +682,11 @@ export function ClientContractsPortalView({
                       item.subtotal,
                     ]),
                   );
+
+                  const selectedFile = receiptFileByRental[rental.id] ?? null;
+                  const isUploadingThis = uploadingReceiptId === rental.id;
+                  const receiptError = receiptErrorByRental[rental.id];
+                  const receiptSuccess = receiptSuccessByRental[rental.id];
 
                   return (
                     <article
@@ -604,6 +711,14 @@ export function ClientContractsPortalView({
                               )}
                               )
                             </span>
+                            {stage === 'receipt_analysis' && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                                <Clock className="h-3 w-3 text-amber-700" />
+                                <span>
+                                  Contrato Assinado — Comprovante em Análise pela Equipe
+                                </span>
+                              </span>
+                            )}
                           </div>
                           <p className="mt-1 text-sm font-semibold text-slate-900">
                             {rentalToys.length > 1
@@ -616,7 +731,12 @@ export function ClientContractsPortalView({
                           <span className="block font-mono text-lg font-bold text-[#2563eb] tabular-nums">
                             {formatBRL(rental.total_price)}
                           </span>
-                          <span className="text-[11px] text-slate-500">
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              PAYMENT_STATUS_META[rental.payment_status]
+                                .colorClass
+                            }`}
+                          >
                             {PAYMENT_STATUS_META[rental.payment_status].label}
                           </span>
                         </div>
@@ -639,7 +759,8 @@ export function ClientContractsPortalView({
                           {rentalToys.length > 0 ? (
                             <ul className="mt-3 divide-y divide-slate-200/80">
                               {rentalToys.map((toy) => {
-                                const dimensions = toy.dimensions?.trim() || null;
+                                const dimensions =
+                                  toy.dimensions?.trim() || null;
                                 const itemSubtotal = subtotalByToyId.get(
                                   toy.id,
                                 );
@@ -717,7 +838,7 @@ export function ClientContractsPortalView({
                           )}
                         </div>
 
-                        {/* Status Claro da Reserva (4 estados: a, b, c, d) */}
+                        {/* Status Claro da Reserva */}
                         {stage === 'analysis' && (
                           <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
                             <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
@@ -741,7 +862,7 @@ export function ClientContractsPortalView({
                                   Aguardando sua Assinatura
                                 </h2>
                                 <p className="mt-0.5 text-xs text-slate-600">
-                                  Contrato liberado! Leia as cláusulas e assine digitalmente para liberar o pagamento do sinal.
+                                  Contrato liberado! Leia as cláusulas, assine digitalmente e depois anexe o comprovante do sinal ({depositPercentage}% = {formatBRL(depositAmount)}).
                                 </p>
                               </div>
                             </div>
@@ -777,10 +898,10 @@ export function ClientContractsPortalView({
                               <QrCode className="mt-0.5 h-5 w-5 shrink-0 text-[#2563eb]" />
                               <div>
                                 <h2 className="text-sm font-bold text-slate-900">
-                                  Aguardando Pagamento do Sinal
+                                  Pagamento do Sinal ({depositPercentage}%) & Envio de Comprovante
                                 </h2>
                                 <p className="mt-0.5 text-xs text-slate-600">
-                                  Contrato assinado! Realize o Pix do sinal de 50% (ou valor integral) abaixo para confirmar sua reserva na agenda.
+                                  Contrato assinado! Realize o pagamento do sinal ({depositPercentage}%) ou valor integral abaixo e anexe o comprovante para conferência da equipe.
                                 </p>
                               </div>
                             </div>
@@ -801,10 +922,13 @@ export function ClientContractsPortalView({
                                 }`}
                               >
                                 <span className="block text-xs font-semibold text-slate-700">
-                                  Sinal de Garantia (50%)
+                                  Sinal de Garantia ({depositPercentage}%)
                                 </span>
                                 <span className="mt-0.5 block font-mono text-lg font-bold text-slate-900 tabular-nums">
                                   {formatBRL(depositAmount)}
+                                </span>
+                                <span className="mt-0.5 block text-[11px] text-slate-500">
+                                  Restante ({formatBRL(remainingBalance)}) na entrega
                                 </span>
                               </button>
 
@@ -831,6 +955,9 @@ export function ClientContractsPortalView({
                                 <span className="mt-0.5 block font-mono text-lg font-bold text-emerald-700 tabular-nums">
                                   {formatBRL(fullPixAmount)}
                                 </span>
+                                <span className="mt-0.5 block text-[11px] text-slate-500">
+                                  Quitação total antecipada
+                                </span>
                               </button>
                             </div>
 
@@ -841,7 +968,8 @@ export function ClientContractsPortalView({
                                     <span>
                                       Chave Pix ({pixBeneficiary}):{' '}
                                       <strong className="font-mono text-slate-900">
-                                        {pixKey || 'Utilize o código Copia e Cola abaixo'}
+                                        {pixKey ||
+                                          'Utilize o código Copia e Cola abaixo'}
                                       </strong>
                                     </span>
                                     {pixKey && (
@@ -873,12 +1001,17 @@ export function ClientContractsPortalView({
                                     <div className="border-t border-slate-200 pt-2">
                                       <div className="flex items-center justify-between">
                                         <span className="text-slate-500">
-                                          Pix Copia e Cola ({formatBRL(selectedPixAmount)})
+                                          Pix Copia e Cola (
+                                          {formatBRL(selectedPixAmount)})
                                         </span>
                                         <button
                                           type="button"
                                           onClick={() =>
-                                            handleCopy(pixCode, rental.id, 'code')
+                                            handleCopy(
+                                              pixCode,
+                                              rental.id,
+                                              'code',
+                                            )
                                           }
                                           className="inline-flex items-center gap-1 font-semibold text-[#2563eb] hover:underline"
                                         >
@@ -910,7 +1043,7 @@ export function ClientContractsPortalView({
                               )
                             ) : !ipEnabled ? (
                               <div className="rounded-lg border border-slate-200 bg-[#f8fafc] p-3 text-xs text-slate-700">
-                                Pagamento online desabilitado. Combine a quitação diretamente com nossa equipe.
+                                Combine a forma de pagamento com nossa equipe e anexe o comprovante abaixo.
                               </div>
                             ) : null}
 
@@ -996,41 +1129,184 @@ export function ClientContractsPortalView({
                               </div>
                             )}
 
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <button
-                                type="button"
-                                disabled={confirmingPixId === rental.id}
-                                onClick={async () => {
-                                  setConfirmingPixId(rental.id);
-                                  try {
-                                    await onConfirmPixPayment(
-                                      rental.id,
-                                      pixMode,
-                                    );
-                                  } finally {
-                                    setConfirmingPixId(null);
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
-                              >
-                                <CheckCircle2 className="h-4 w-4" />
-                                <span>
-                                  {confirmingPixId === rental.id
-                                    ? 'Confirmando...'
-                                    : 'Confirmar Pagamento do Sinal'}
-                                </span>
-                              </button>
+                            {/* Upload de Comprovante de Pagamento (Sinal) */}
+                            <div className="space-y-3 rounded-xl border-2 border-dashed border-[#2563eb]/40 bg-[#f8fafc] p-4">
+                              <div className="flex items-start gap-2.5">
+                                <FileCheck2 className="mt-0.5 h-4 w-4 shrink-0 text-[#2563eb]" />
+                                <div>
+                                  <h3 className="text-xs font-bold text-slate-900">
+                                    Anexar Comprovante de Pagamento (Sinal)
+                                  </h3>
+                                  <p className="mt-0.5 text-[11px] text-slate-600">
+                                    Selecione uma imagem (JPG, PNG, WEBP) ou PDF do comprovante do sinal ({formatBRL(depositAmount)}). A confirmação oficial será feita após conferência da equipe.
+                                  </p>
+                                </div>
+                              </div>
 
-                              {receiptWaHref && (
+                              {receiptError && (
+                                <p
+                                  role="alert"
+                                  className="rounded border border-[#ef4444]/30 bg-[#ef4444]/5 px-3 py-2 text-xs font-medium text-[#ef4444]"
+                                >
+                                  {receiptError}
+                                </p>
+                              )}
+
+                              {receiptSuccess && (
+                                <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                                  {receiptSuccess}
+                                </p>
+                              )}
+
+                              <input
+                                type="file"
+                                accept="image/*,.pdf,application/pdf"
+                                disabled={isUploadingThis}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0] ?? null;
+                                  setReceiptFileByRental((prev) => ({
+                                    ...prev,
+                                    [rental.id]: file,
+                                  }));
+                                  setReceiptErrorByRental((prev) => ({
+                                    ...prev,
+                                    [rental.id]: '',
+                                  }));
+                                }}
+                                className="block w-full rounded-lg border border-slate-200 bg-white p-2 text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-[#2563eb]/10 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#2563eb] hover:file:bg-[#2563eb]/20"
+                              />
+
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <button
+                                  type="button"
+                                  disabled={!selectedFile || isUploadingThis}
+                                  onClick={() =>
+                                    void handleUploadReceipt(rental.id)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <Upload className="h-4 w-4" />
+                                  <span>
+                                    {isUploadingThis
+                                      ? 'Enviando comprovante...'
+                                      : 'Enviar Comprovante para Conferência'}
+                                  </span>
+                                </button>
+
+                                {adminWaBase && (
+                                  <a
+                                    href={adminWaBase}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                                  >
+                                    <MessageCircle className="h-4 w-4" />
+                                    <span>Falar no WhatsApp</span>
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {stage === 'receipt_analysis' && (
+                          <div className="space-y-4 rounded-xl border border-amber-300 bg-amber-50 p-4">
+                            <div className="flex items-start gap-3">
+                              <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                              <div className="space-y-1 text-xs">
+                                <span className="inline-flex items-center rounded-md bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                                  Comprovante Enviado — Aguardando Conferência
+                                </span>
+                                <h2 className="text-sm font-bold text-amber-950">
+                                  Contrato Assinado — Comprovante em Análise pela Equipe
+                                </h2>
+                                <p className="text-amber-900">
+                                  Recebemos o comprovante do sinal ({depositPercentage}% ={' '}
+                                  <strong className="font-mono">
+                                    {formatBRL(depositAmount)}
+                                  </strong>
+                                  )
+                                  {rental.payment_informed_at
+                                    ? ` em ${formatDateTimePtBR(
+                                        rental.payment_informed_at,
+                                      )}`
+                                    : ''}
+                                  . Nossa equipe está conferindo o pagamento para confirmar sua reserva.
+                                </p>
+                              </div>
+                            </div>
+
+                            {isSafeHttpOrHttpsUrl(rental.payment_receipt_url) && (
+                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white p-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  {isPdfUrl(rental.payment_receipt_url) ? (
+                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                                      <FileText className="h-4 w-4" />
+                                    </div>
+                                  ) : (
+                                    <img
+                                      src={rental.payment_receipt_url}
+                                      alt="Comprovante enviado"
+                                      referrerPolicy="no-referrer"
+                                      className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 object-cover"
+                                    />
+                                  )}
+                                  <span className="truncate text-xs font-semibold text-slate-800">
+                                    Comprovante anexado no contrato
+                                  </span>
+                                </div>
                                 <a
-                                  href={receiptWaHref}
+                                  href={rental.payment_receipt_url}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                                 >
-                                  <MessageCircle className="h-4 w-4" />
-                                  <span>Enviar Comprovante no WhatsApp</span>
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>Ver Comprovante</span>
                                 </a>
+                              </div>
+                            )}
+
+                            <div className="rounded-lg border border-amber-200 bg-white/80 p-3 space-y-2">
+                              <span className="block text-[11px] font-semibold text-slate-700">
+                                Enviar outro arquivo de comprovante (opcional):
+                              </span>
+                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                <input
+                                  type="file"
+                                  accept="image/*,.pdf,application/pdf"
+                                  disabled={isUploadingThis}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0] ?? null;
+                                    setReceiptFileByRental((prev) => ({
+                                      ...prev,
+                                      [rental.id]: file,
+                                    }));
+                                  }}
+                                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-200 file:bg-slate-50 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-slate-700"
+                                />
+                                {selectedFile && (
+                                  <button
+                                    type="button"
+                                    disabled={isUploadingThis}
+                                    onClick={() =>
+                                      void handleUploadReceipt(rental.id)
+                                    }
+                                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60 whitespace-nowrap"
+                                  >
+                                    <Upload className="h-3.5 w-3.5" />
+                                    <span>
+                                      {isUploadingThis
+                                        ? 'Enviando...'
+                                        : 'Substituir Comprovante'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                              {receiptError && (
+                                <p className="text-xs font-medium text-[#ef4444]">
+                                  {receiptError}
+                                </p>
                               )}
                             </div>
                           </div>
@@ -1051,7 +1327,8 @@ export function ClientContractsPortalView({
                                   </strong>{' '}
                                   em{' '}
                                   <strong>
-                                    {verifiedCustomer.event_address ??
+                                    {rental.event_address ??
+                                      verifiedCustomer.event_address ??
                                       verifiedCustomer.address ??
                                       'Endereço confirmado'}
                                   </strong>
@@ -1073,7 +1350,8 @@ export function ClientContractsPortalView({
                           <span className="text-slate-500">
                             Local de montagem:{' '}
                             <strong className="text-slate-800">
-                              {verifiedCustomer.event_address ??
+                              {rental.event_address ??
+                                verifiedCustomer.event_address ??
                                 verifiedCustomer.address ??
                                 'A confirmar'}
                             </strong>
@@ -1220,9 +1498,7 @@ export function ClientContractsPortalView({
                   onChange={(e) => setAcceptedTerms(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
                 />
-                <span>
-                  Li e concordo integralmente com o Contrato Oficial de Locação.
-                </span>
+                <span>Li e concordo com todos os termos deste contrato</span>
               </label>
 
               <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">

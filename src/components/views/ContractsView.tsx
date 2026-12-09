@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   FolderOpen,
+  Receipt,
   Search,
 } from 'lucide-react';
 import type { SaveDeliveryChecklistInput } from '../../hooks/useDeliveries';
@@ -46,6 +47,10 @@ interface ContractsViewProps {
     rentalId: string,
     payload: Omit<Rental, 'id' | 'created_at'>,
   ) => Promise<void>;
+  onApproveDepositReceipt?: (
+    rentalId: string,
+    targetStatus?: 'deposit_paid' | 'paid',
+  ) => Promise<void>;
 }
 
 type ContractStatusTab = 'all' | 'pending' | 'active' | 'completed';
@@ -81,6 +86,7 @@ export function ContractsView({
   onUpdateRentalStatus,
   onSaveDeliveryChecklist,
   onUpdateRental,
+  onApproveDepositReceipt,
 }: ContractsViewProps) {
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<ContractStatusTab>('all');
@@ -275,6 +281,28 @@ export function ContractsView({
                         </>
                       )}
                     </span>
+
+                    {rental.payment_status === 'receipt_submitted' && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                        <Receipt className="h-3 w-3" />
+                        <span>Comprovante p/ Conferir</span>
+                      </span>
+                    )}
+
+                    {(rental.payment_status === 'deposit_paid' ||
+                      rental.payment_status === 'partial') && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 whitespace-nowrap">
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>Sinal Pago</span>
+                      </span>
+                    )}
+
+                    {rental.payment_status === 'paid' && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>Pago</span>
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
@@ -336,6 +364,7 @@ export function ContractsView({
           }
           onSaveDeliveryChecklist={onSaveDeliveryChecklist}
           onUpdateRental={onUpdateRental}
+          onApproveDepositReceipt={onApproveDepositReceipt}
         />
       )}
     </div>

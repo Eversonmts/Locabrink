@@ -15,6 +15,7 @@ import {
   normalizePrimaryColor,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
+  resolveRentalDepositBreakdown,
 } from './formatters';
 import type { Customer, Rental, Settings, Toy } from '../types/database';
 
@@ -425,11 +426,22 @@ function createDocumentPdf({
 
     ensureSpace(18);
     y += 4;
+    const { depositAmount } = resolveRentalDepositBreakdown(
+      rental,
+      settings.default_deposit_percentage,
+    );
+    const remainingDue =
+      rental.payment_status === 'paid'
+        ? 0
+        : rental.payment_status === 'deposit_paid' ||
+            rental.payment_status === 'partial'
+          ? Math.max(0, rental.total_price - depositAmount)
+          : rental.total_price;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.text(
       `Horário efetivo de entrega/montagem: _____:_____    Saldo a receber no local: ${formatBRL(
-        rental.payment_status === 'paid' ? 0 : rental.total_price,
+        remainingDue,
       )}`,
       margin,
       y,

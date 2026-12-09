@@ -14,8 +14,13 @@ import {
 } from '../lib/infinitepay';
 import { preloadBrandPdfImages } from '../lib/pdfGenerator';
 import {
+  normalizeDepositPercentage,
+  resolveRentalDepositBreakdown,
+} from '../lib/formatters';
+import {
   ensureSupabaseClient,
   getSupabaseClient,
+  uploadPaymentReceiptToStorage,
   uploadSignatureToStorage,
 } from '../lib/supabase';
 import type {
@@ -150,6 +155,10 @@ function normalizeSettingsRecord(
     pix_key: resolvedPixKey || null,
     pix_beneficiary: raw?.pix_beneficiary?.trim() || null,
     pix_copy_paste: raw?.pix_copy_paste?.trim() || null,
+    default_deposit_percentage: normalizeDepositPercentage(
+      raw?.default_deposit_percentage,
+      30,
+    ),
     active_payment_methods: activeMethods,
     infinitepay_handle: resolvedInfiniteHandle || null,
     infinitepay_api_key: resolvedInfiniteApiKey || null,
@@ -214,13 +223,33 @@ function normalizeRentalRow(row: Rental): Rental {
           typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()),
       )
     : null;
+  const total = Number(row.total_price ?? 0);
+  const rawPct = row.deposit_percentage;
+  const depositPct =
+    rawPct !== null && rawPct !== undefined && Number(rawPct) > 0
+      ? normalizeDepositPercentage(rawPct, 30)
+      : null;
+  const rawDepositAmt = Number(row.deposit_amount ?? row.down_payment ?? 0);
+  const depositAmt =
+    Number.isFinite(rawDepositAmt) && rawDepositAmt > 0
+      ? Number(rawDepositAmt.toFixed(2))
+      : depositPct !== null
+        ? Number(((total * depositPct) / 100).toFixed(2))
+        : 0;
+
   return {
     ...row,
     toy_ids: Array.isArray(row.toy_ids) ? row.toy_ids : [],
     items_quantities: normalizeItemsQuantities(row.items_quantities),
     event_dates: rawDates && rawDates.length > 0 ? Array.from(new Set(rawDates)).sort() : null,
-    total_price: Number(row.total_price ?? 0),
-    down_payment: Number(row.down_payment ?? 0),
+    total_price: total,
+    down_payment: depositAmt,
+    deposit_percentage: depositPct,
+    deposit_amount: depositAmt,
+    payment_receipt_url: row.payment_receipt_url ?? null,
+    payment_informed_at: row.payment_informed_at ?? null,
+    contract_signed_at: row.contract_signed_at ?? row.signed_at ?? null,
+    signed_at: row.signed_at ?? row.contract_signed_at ?? null,
     extra_hours: Number(row.extra_hours ?? 0),
     extra_hour_rate: rate,
     extra_hour_price: rate,
@@ -331,10 +360,25 @@ export function useFinancialData() {
           ).sort()
         : undefined;
       const cleanedQuantities = normalizeItemsQuantities(payload.items_quantities);
+      const defaultPct = normalizeDepositPercentage(
+        settings.default_deposit_percentage,
+        30,
+      );
+      const depositBreakdown = resolveRentalDepositBreakdown(
+        {
+          total_price: Number(payload.total_price ?? 0),
+          deposit_percentage: payload.deposit_percentage ?? defaultPct,
+          deposit_amount: payload.deposit_amount ?? payload.down_payment,
+        },
+        defaultPct,
+      );
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
         ...(cleanedQuantities ? { items_quantities: cleanedQuantities } : {}),
+        deposit_percentage: depositBreakdown.depositPercentage,
+        deposit_amount: depositBreakdown.depositAmount,
+        down_payment: depositBreakdown.depositAmount,
         extra_hours: Number(payload.extra_hours ?? 0),
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
@@ -352,18 +396,19 @@ export function useFinancialData() {
 
         if (
           insertError &&
-          /(event_dates|items_quantities)/i.test(insertError.message || '')
+          /(event_dates|items_quantities|deposit_percentage|deposit_amount)/i.test(
+            insertError.message || '',
+          )
         ) {
           const fallbackPayload: Record<string, unknown> = {
             ...normalizedPayload,
             id: targetId,
           };
-          if (/event_dates/i.test(insertError.message || '')) {
-            delete fallbackPayload.event_dates;
-          }
-          if (/items_quantities/i.test(insertError.message || '')) {
-            delete fallbackPayload.items_quantities;
-          }
+          const msg = insertError.message || '';
+          if (/event_dates/i.test(msg)) delete fallbackPayload.event_dates;
+          if (/items_quantities/i.test(msg)) delete fallbackPayload.items_quantities;
+          if (/deposit_percentage/i.test(msg)) delete fallbackPayload.deposit_percentage;
+          if (/deposit_amount/i.test(msg)) delete fallbackPayload.deposit_amount;
           const retryRes = await supabase
             .from('rentals')
             .insert(fallbackPayload)
@@ -377,6 +422,10 @@ export function useFinancialData() {
         if (!savedRow) throw new Error('Não foi possível confirmar a gravação da reserva.');
         const normalized = normalizeRentalRow({
           ...savedRow,
+          deposit_percentage:
+            savedRow.deposit_percentage ?? depositBreakdown.depositPercentage,
+          deposit_amount:
+            savedRow.deposit_amount ?? depositBreakdown.depositAmount,
           event_dates: savedRow.event_dates ?? cleanedDates ?? null,
           items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
         });
@@ -392,7 +441,7 @@ export function useFinancialData() {
       setRentals((prev) => [newRental, ...prev]);
       return newRental;
     },
-    [],
+    [settings.default_deposit_percentage],
   );
 
   const updateRental = useCallback(
@@ -411,10 +460,34 @@ export function useFinancialData() {
           ).sort()
         : undefined;
       const cleanedQuantities = normalizeItemsQuantities(payload.items_quantities);
+      const defaultPct = normalizeDepositPercentage(
+        settings.default_deposit_percentage,
+        30,
+      );
+      const hasDepositFields =
+        payload.deposit_percentage !== undefined ||
+        payload.deposit_amount !== undefined;
+      const depositBreakdown = hasDepositFields
+        ? resolveRentalDepositBreakdown(
+            {
+              total_price: Number(payload.total_price ?? 0),
+              deposit_percentage: payload.deposit_percentage,
+              deposit_amount: payload.deposit_amount ?? payload.down_payment,
+            },
+            defaultPct,
+          )
+        : null;
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
         ...(cleanedQuantities ? { items_quantities: cleanedQuantities } : {}),
+        ...(depositBreakdown
+          ? {
+              deposit_percentage: depositBreakdown.depositPercentage,
+              deposit_amount: depositBreakdown.depositAmount,
+              down_payment: depositBreakdown.depositAmount,
+            }
+          : {}),
         extra_hours: Number(payload.extra_hours ?? 0),
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
@@ -433,17 +506,18 @@ export function useFinancialData() {
 
         if (
           updateError &&
-          /(event_dates|items_quantities)/i.test(updateError.message || '')
+          /(event_dates|items_quantities|deposit_percentage|deposit_amount)/i.test(
+            updateError.message || '',
+          )
         ) {
           const fallbackPayload: Record<string, unknown> = {
             ...normalizedPayload,
           };
-          if (/event_dates/i.test(updateError.message || '')) {
-            delete fallbackPayload.event_dates;
-          }
-          if (/items_quantities/i.test(updateError.message || '')) {
-            delete fallbackPayload.items_quantities;
-          }
+          const msg = updateError.message || '';
+          if (/event_dates/i.test(msg)) delete fallbackPayload.event_dates;
+          if (/items_quantities/i.test(msg)) delete fallbackPayload.items_quantities;
+          if (/deposit_percentage/i.test(msg)) delete fallbackPayload.deposit_percentage;
+          if (/deposit_amount/i.test(msg)) delete fallbackPayload.deposit_amount;
           const retryRes = await supabase
             .from('rentals')
             .update(fallbackPayload)
@@ -461,6 +535,14 @@ export function useFinancialData() {
             r.id === rentalId
               ? normalizeRentalRow({
                   ...savedRow,
+                  deposit_percentage:
+                    savedRow.deposit_percentage ??
+                    depositBreakdown?.depositPercentage ??
+                    r.deposit_percentage,
+                  deposit_amount:
+                    savedRow.deposit_amount ??
+                    depositBreakdown?.depositAmount ??
+                    r.deposit_amount,
                   event_dates: savedRow.event_dates ?? cleanedDates ?? null,
                   items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
                 })
@@ -476,7 +558,7 @@ export function useFinancialData() {
         ),
       );
     },
-    [],
+    [settings.default_deposit_percentage],
   );
 
   const updateRentalStatus = useCallback(
@@ -530,37 +612,24 @@ export function useFinancialData() {
 
       const supabase = getSupabaseClient();
       if (supabase) {
-        const { error: updateError } = await supabase
-          .from('rentals')
-          .update({ signature_url: sigUrl, signed_at: signedAt })
-          .eq('id', rentalId);
-        if (updateError) {
-          setError(updateError.message);
-          throw updateError;
-        }
-      }
-      setRentals((prev) =>
-        prev.map((r) =>
-          r.id === rentalId
-            ? { ...r, signature_url: sigUrl, signed_at: signedAt }
-            : r,
-        ),
-      );
-    },
-    [],
-  );
-
-  const confirmRentalPixPayment = useCallback(
-    async (rentalId: string, nextPaymentStatus: 'partial' | 'paid') => {
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        const { error: updateError } = await supabase
+        let { error: updateError } = await supabase
           .from('rentals')
           .update({
-            payment_status: nextPaymentStatus,
-            status: 'confirmed',
+            signature_url: sigUrl,
+            signed_at: signedAt,
+            contract_signed_at: signedAt,
           })
           .eq('id', rentalId);
+        if (
+          updateError &&
+          /contract_signed_at/i.test(updateError.message || '')
+        ) {
+          const retry = await supabase
+            .from('rentals')
+            .update({ signature_url: sigUrl, signed_at: signedAt })
+            .eq('id', rentalId);
+          updateError = retry.error;
+        }
         if (updateError) {
           setError(updateError.message);
           throw updateError;
@@ -571,8 +640,9 @@ export function useFinancialData() {
           r.id === rentalId
             ? {
                 ...r,
-                payment_status: nextPaymentStatus,
-                status: r.status === 'pending' ? 'confirmed' : r.status,
+                signature_url: sigUrl,
+                signed_at: signedAt,
+                contract_signed_at: signedAt,
               }
             : r,
         ),
@@ -581,13 +651,101 @@ export function useFinancialData() {
     [],
   );
 
+  const submitPaymentReceipt = useCallback(
+    async (
+      rentalId: string,
+      file: File,
+    ): Promise<{ receiptUrl: string; informedAt: string }> => {
+      const receiptUrl = await uploadPaymentReceiptToStorage(file, rentalId);
+      const informedAt = new Date().toISOString();
+
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { error: updateError } = await supabase
+          .from('rentals')
+          .update({
+            payment_receipt_url: receiptUrl,
+            payment_informed_at: informedAt,
+            payment_status: 'receipt_submitted',
+          })
+          .eq('id', rentalId);
+        if (updateError) {
+          setError(updateError.message);
+          throw updateError;
+        }
+      }
+
+      setRentals((prev) =>
+        prev.map((r) =>
+          r.id === rentalId
+            ? {
+                ...r,
+                payment_receipt_url: receiptUrl,
+                payment_informed_at: informedAt,
+                payment_status: 'receipt_submitted',
+              }
+            : r,
+        ),
+      );
+
+      return { receiptUrl, informedAt };
+    },
+    [],
+  );
+
+  const approveDepositReceipt = useCallback(
+    async (
+      rentalId: string,
+      targetStatus: 'deposit_paid' | 'paid' = 'deposit_paid',
+    ) => {
+      const supabase = getSupabaseClient();
+      const targetRental = rentals.find((r) => r.id === rentalId);
+      const nextStatus: RentalStatus =
+        targetRental &&
+        (targetRental.status === 'pending' ||
+          targetRental.status === 'pendente_analise')
+          ? 'confirmed'
+          : targetRental?.status ?? 'confirmed';
+
+      if (supabase) {
+        const { error: updateError } = await supabase
+          .from('rentals')
+          .update({
+            payment_status: targetStatus,
+            status: nextStatus,
+          })
+          .eq('id', rentalId);
+        if (updateError) {
+          setError(updateError.message);
+          throw updateError;
+        }
+      }
+
+      setRentals((prev) =>
+        prev.map((r) =>
+          r.id === rentalId
+            ? {
+                ...r,
+                payment_status: targetStatus,
+                status:
+                  r.status === 'pending' || r.status === 'pendente_analise'
+                    ? 'confirmed'
+                    : r.status,
+              }
+            : r,
+        ),
+      );
+    },
+    [rentals],
+  );
+
   const saveSettings = useCallback(
     async (updated: Settings) => {
       setIsSavingGateways(true);
       setError(null);
       try {
         const normalizedUpdated = normalizeSettingsRecord(updated);
-        const dbPayload = {
+        const dbPayload: Record<string, unknown> = {
           company_name: normalizedUpdated.company_name,
           unit_name: normalizedUpdated.unit_name ?? null,
           ceo_name: normalizedUpdated.ceo_name ?? null,
@@ -613,6 +771,10 @@ export function useFinancialData() {
           pix_key: normalizedUpdated.pix_key ?? null,
           pix_beneficiary: normalizedUpdated.pix_beneficiary ?? null,
           pix_copy_paste: normalizedUpdated.pix_copy_paste ?? null,
+          default_deposit_percentage: normalizeDepositPercentage(
+            normalizedUpdated.default_deposit_percentage,
+            30,
+          ),
           active_payment_methods: normalizedUpdated.active_payment_methods ?? {
             pix_manual: false,
             infinitepay_checkout: false,
@@ -636,18 +798,44 @@ export function useFinancialData() {
           const targetRowId = existingRows?.[0]?.id;
 
           if (targetRowId) {
-            const { error: updateError } = await supabase
+            let { error: updateError } = await supabase
               .from('settings')
               .update(dbPayload)
               .eq('id', targetRowId);
+            if (
+              updateError &&
+              /default_deposit_percentage/i.test(updateError.message || '')
+            ) {
+              const fallbackPayload = { ...dbPayload };
+              delete fallbackPayload.default_deposit_percentage;
+              const retry = await supabase
+                .from('settings')
+                .update(fallbackPayload)
+                .eq('id', targetRowId);
+              updateError = retry.error;
+            }
             if (updateError) throw updateError;
             normalizedUpdated.id = targetRowId;
           } else {
-            const { data: inserted, error: insertError } = await supabase
+            let { data: inserted, error: insertError } = await supabase
               .from('settings')
               .insert({ id: normalizedUpdated.id, ...dbPayload })
               .select('id')
               .returns<Array<{ id: string }>>();
+            if (
+              insertError &&
+              /default_deposit_percentage/i.test(insertError.message || '')
+            ) {
+              const fallbackPayload = { ...dbPayload };
+              delete fallbackPayload.default_deposit_percentage;
+              const retry = await supabase
+                .from('settings')
+                .insert({ id: normalizedUpdated.id, ...fallbackPayload })
+                .select('id')
+                .returns<Array<{ id: string }>>();
+              inserted = retry.data;
+              insertError = retry.error;
+            }
             if (insertError) throw insertError;
             if (inserted?.[0]?.id) {
               normalizedUpdated.id = inserted[0].id;
@@ -701,7 +889,14 @@ export function useFinancialData() {
       const toyNames = (params.toys ?? [])
         .map((t) => t.name.trim())
         .filter(Boolean);
-      const modeLabel = params.mode === 'deposit' ? 'Sinal 50%' : 'Quitação Integral';
+      const { depositPercentage, depositAmount } = resolveRentalDepositBreakdown(
+        params.rental,
+        settings.default_deposit_percentage,
+      );
+      const modeLabel =
+        params.mode === 'deposit'
+          ? `Sinal ${depositPercentage}%`
+          : 'Quitação Integral';
       const summary =
         toyNames.length > 0
           ? toyNames.slice(0, 3).join(', ')
@@ -711,7 +906,7 @@ export function useFinancialData() {
         rentalId: params.rental.id,
         mode: params.mode,
         totalPrice: params.rental.total_price,
-        downPayment: params.rental.down_payment,
+        downPayment: depositAmount,
         description: `${modeLabel} - ${summary}`,
         customer: params.customer
           ? {
@@ -796,7 +991,8 @@ export function useFinancialData() {
     updateRentalStatus,
     updatePaymentStatus,
     markContractSigned,
-    confirmRentalPixPayment,
+    submitPaymentReceipt,
+    approveDepositReceipt,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,

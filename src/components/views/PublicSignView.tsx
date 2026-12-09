@@ -4,14 +4,18 @@ import {
   CalendarCheck2,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   Download,
   ExternalLink,
+  FileCheck2,
   FileSignature,
+  FileText,
   MessageCircle,
   QrCode,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import {
   buildPixCopyPastePayload,
@@ -21,6 +25,7 @@ import {
   formatTimeRange,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
+  resolveRentalDepositBreakdown,
 } from '../../lib/formatters';
 import {
   getInfinitePayStatus,
@@ -44,10 +49,10 @@ interface PublicSignViewProps {
   toys: Toy[];
   settings: Settings;
   onSaveSignature: (rentalId: string, signatureDataUrl: string) => Promise<void>;
-  onConfirmPixPayment?: (
+  onSubmitPaymentReceipt: (
     rentalId: string,
-    mode: 'deposit' | 'full',
-  ) => Promise<void>;
+    file: File,
+  ) => Promise<{ receiptUrl: string; informedAt: string }>;
   onCreateInfinitePayLink?: (
     rentalId: string,
     mode: 'deposit' | 'full',
@@ -62,6 +67,35 @@ interface PublicSignViewProps {
   onOpenCatalog?: () => void;
 }
 
+function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isPdfUrl(url: string): boolean {
+  return /\.pdf($|\?)/i.test(url);
+}
+
+function formatDateTimePtBR(iso?: string | null): string {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
 export function PublicSignView({
   rentalId,
   rentals,
@@ -69,7 +103,7 @@ export function PublicSignView({
   toys,
   settings,
   onSaveSignature,
-  onConfirmPixPayment,
+  onSubmitPaymentReceipt,
   onCreateInfinitePayLink,
   onVerifyInfinitePayReturn,
   onOpenClientPortal,
@@ -83,10 +117,18 @@ export function PublicSignView({
   const [pixMode, setPixMode] = useState<'deposit' | 'full'>('deposit');
   const [copiedPixKey, setCopiedPixKey] = useState(false);
   const [copiedPixCode, setCopiedPixCode] = useState(false);
-  const [isConfirmingPix, setIsConfirmingPix] = useState(false);
   const [pixError, setPixError] = useState<string | null>(null);
 
-  const [serverInfinitePayEnabled, setServerInfinitePayEnabled] = useState(false);
+  const [selectedReceiptFile, setSelectedReceiptFile] = useState<File | null>(
+    null,
+  );
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
+  const [receiptSuccessNotice, setReceiptSuccessNotice] = useState<
+    string | null
+  >(null);
+
+  const [serverInfinitePayEnabled, setServerInfinitePayEnabled] =
+    useState(false);
   const [generatedIpUrl, setGeneratedIpUrl] = useState<string | null>(null);
   const [isGeneratingIpLink, setIsGeneratingIpLink] = useState(false);
   const [isVerifyingReturn, setIsVerifyingReturn] = useState(false);
@@ -106,12 +148,16 @@ export function PublicSignView({
   }, [rental, toys]);
 
   const isAlreadySigned = Boolean(rental?.signature_url);
-  const isPaymentRegistered =
-    rental?.payment_status === 'partial' || rental?.payment_status === 'paid';
+  const isReceiptSubmitted = rental?.payment_status === 'receipt_submitted';
+  const isPaymentValidated =
+    rental?.payment_status === 'deposit_paid' ||
+    rental?.payment_status === 'partial' ||
+    rental?.payment_status === 'paid';
   const isReservationConfirmed =
     isAlreadySigned &&
-    isPaymentRegistered &&
+    isPaymentValidated &&
     rental?.status !== 'pending' &&
+    rental?.status !== 'pendente_analise' &&
     rental?.status !== 'cancelled';
 
   const pixConfig = settings.payment_gateways_config.pix;
@@ -131,11 +177,15 @@ export function PublicSignView({
     settings.company_name;
   const pixDiscountPct = pixConfig.discount_percent ?? 0;
 
-  const depositAmount = rental ? Number((rental.total_price * 0.5).toFixed(2)) : 0;
+  const { depositPercentage, depositAmount, remainingBalance } = rental
+    ? resolveRentalDepositBreakdown(rental, settings.default_deposit_percentage)
+    : { depositPercentage: 30, depositAmount: 0, remainingBalance: 0 };
+
   const fullPixAmount = rental
     ? Number((rental.total_price * (1 - pixDiscountPct / 100)).toFixed(2))
     : 0;
-  const selectedPixAmount = pixMode === 'deposit' ? depositAmount : fullPixAmount;
+  const selectedPixAmount =
+    pixMode === 'deposit' ? depositAmount : fullPixAmount;
 
   const pixCopyPaste = useMemo(() => {
     if (!rental) return '';
@@ -233,20 +283,27 @@ export function PublicSignView({
     }
   };
 
-  const handleConfirmPix = async () => {
-    if (!rental || !onConfirmPixPayment) return;
+  const handleUploadReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rental || !selectedReceiptFile) return;
+
     setPixError(null);
-    setIsConfirmingPix(true);
+    setReceiptSuccessNotice(null);
+    setIsUploadingReceipt(true);
     try {
-      await onConfirmPixPayment(rental.id, pixMode);
+      await onSubmitPaymentReceipt(rental.id, selectedReceiptFile);
+      setSelectedReceiptFile(null);
+      setReceiptSuccessNotice(
+        'Comprovante enviado com sucesso! Nossa equipe fará a conferência para confirmar sua reserva.',
+      );
     } catch (err) {
       setPixError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível registrar o pagamento via Pix.',
+          : 'Não foi possível enviar o comprovante de pagamento.',
       );
     } finally {
-      setIsConfirmingPix(false);
+      setIsUploadingReceipt(false);
     }
   };
 
@@ -292,7 +349,8 @@ export function PublicSignView({
             Reserva não localizada
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            Verifique se o link do portal está completo ou entre em contato com {settings.company_name}.
+            Verifique se o link do portal está completo ou entre em contato com{' '}
+            {settings.company_name}.
           </p>
           <div className="mt-5 flex items-center justify-center gap-2">
             {onOpenCatalog && (
@@ -321,17 +379,6 @@ export function PublicSignView({
   }
 
   const adminWaBase = buildWhatsAppHref(settings.whatsapp_number ?? '');
-  const pixReceiptWaHref = adminWaBase
-    ? `${adminWaBase}?text=${encodeURIComponent(
-        `Olá! Assinei o contrato e realizei o Pix (${
-          pixMode === 'deposit' ? 'Sinal 50%' : 'Integral'
-        } - ${formatBRL(selectedPixAmount)}) da reserva #${rental.id.slice(
-          0,
-          8,
-        )} para ${formatRentalDatesLabel(rental)}.`,
-      )}`
-    : null;
-
   const rentalStatusMeta = RENTAL_STATUS_META[rental.status];
   const payStatusMeta = PAYMENT_STATUS_META[rental.payment_status];
 
@@ -388,7 +435,7 @@ export function PublicSignView({
       </header>
 
       <main className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
-        {/* Stepper do Portal: Assinatura -> Pagamento do Sinal/Pix -> Reserva Confirmada */}
+        {/* Stepper do Portal: Assinatura -> Comprovante do Sinal -> Reserva Confirmada */}
         <nav
           aria-label="Etapas de confirmação da reserva"
           className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-3"
@@ -415,26 +462,34 @@ export function PublicSignView({
 
           <div
             className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs ${
-              isPaymentRegistered
+              isPaymentValidated
                 ? 'bg-emerald-50 text-emerald-800'
-                : isAlreadySigned
-                  ? 'bg-[#2563eb]/10 text-[#2563eb]'
-                  : 'bg-slate-50 text-slate-400'
+                : isReceiptSubmitted
+                  ? 'bg-amber-50 text-amber-800'
+                  : isAlreadySigned
+                    ? 'bg-[#2563eb]/10 text-[#2563eb]'
+                    : 'bg-slate-50 text-slate-400'
             }`}
           >
-            {isPaymentRegistered ? (
+            {isPaymentValidated ? (
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            ) : isReceiptSubmitted ? (
+              <Clock className="h-4 w-4 shrink-0 text-amber-600" />
             ) : (
               <QrCode className="h-4 w-4 shrink-0" />
             )}
             <div>
-              <span className="block font-semibold">2. Sinal / Pix</span>
+              <span className="block font-semibold">
+                2. Sinal ({depositPercentage}%) & Comprovante
+              </span>
               <span className="text-[11px] opacity-85">
-                {isPaymentRegistered
+                {isPaymentValidated
                   ? payStatusMeta.label
-                  : isAlreadySigned
-                    ? 'Pronto para pagamento'
-                    : 'Após assinatura'}
+                  : isReceiptSubmitted
+                    ? 'Em análise pela equipe'
+                    : isAlreadySigned
+                      ? 'Anexar comprovante'
+                      : 'Após assinatura'}
               </span>
             </div>
           </div>
@@ -473,14 +528,19 @@ export function PublicSignView({
             </div>
 
             {isReservationConfirmed ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
                 <CheckCircle2 className="h-4 w-4" />
                 <span>Reserva Confirmada</span>
+              </span>
+            ) : isAlreadySigned && isReceiptSubmitted ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
+                <Clock className="h-3.5 w-3.5 text-amber-700" />
+                <span>Contrato Assinado — Comprovante em Análise pela Equipe</span>
               </span>
             ) : isAlreadySigned ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563eb]">
                 <QrCode className="h-4 w-4" />
-                <span>Aguardando Sinal / Pix</span>
+                <span>Aguardando Comprovante do Sinal</span>
               </span>
             ) : (
               <span className="text-xs font-semibold text-amber-700">
@@ -515,7 +575,10 @@ export function PublicSignView({
                 Local de Entrega / Montagem
               </dt>
               <dd className="mt-0.5 text-slate-700">
-                {customer.event_address ?? customer.address ?? 'A confirmar'}
+                {rental.event_address ??
+                  customer.event_address ??
+                  customer.address ??
+                  'A confirmar'}
               </dd>
             </div>
 
@@ -526,8 +589,15 @@ export function PublicSignView({
               <dd className="mt-0.5 font-mono text-lg font-bold text-[#2563eb] tabular-nums">
                 {formatBRL(rental.total_price)}
               </dd>
-              <dd className="text-[11px] text-slate-500 tabular-nums">
-                Sinal 50% para garantia: {formatBRL(depositAmount)}
+              <dd className="text-[11px] text-slate-600 tabular-nums">
+                Sinal ({depositPercentage}%) para garantia:{' '}
+                <strong className="font-mono text-slate-900">
+                  {formatBRL(depositAmount)}
+                </strong>{' '}
+                · Saldo na entrega:{' '}
+                <strong className="font-mono text-slate-900">
+                  {formatBRL(remainingBalance)}
+                </strong>
               </dd>
               {((Number(rental.extra_hours ?? 0) > 0 &&
                 Number(rental.extra_hour_rate ?? 0) > 0) ||
@@ -560,16 +630,23 @@ export function PublicSignView({
               Brinquedos e Equipamentos Inclusos
             </h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-800">
-              {rentalToys.map((toy) => (
-                <li key={toy.id}>
-                  {toy.name} ({toy.category})
-                </li>
-              ))}
+              {rentalToys.map((toy) => {
+                const qty = Math.max(
+                  1,
+                  Math.round(Number(rental.items_quantities?.[toy.id] ?? 1)),
+                );
+                return (
+                  <li key={toy.id}>
+                    {qty > 1 ? `${qty}x ` : ''}
+                    {toy.name} ({toy.category})
+                  </li>
+                );
+              })}
             </ul>
           </div>
         </section>
 
-        {/* Etapa 1: Assinatura Digital (se ainda não assinou) */}
+        {/* Etapa 1: Leitura e Assinatura Digital (se ainda não assinou) */}
         {!isAlreadySigned && (
           <>
             <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
@@ -597,7 +674,7 @@ export function PublicSignView({
               <div className="flex items-center gap-2 text-xs text-slate-600">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-[#2563eb]" />
                 <span>
-                  Após assinar, você será direcionado ao pagamento do sinal via Pix para confirmar sua reserva.
+                  Após assinar o contrato, anexe o comprovante do sinal ({depositPercentage}%) para validação da nossa equipe.
                 </span>
               </div>
 
@@ -622,9 +699,7 @@ export function PublicSignView({
                   onChange={(e) => setAcceptedTerms(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#2563eb]"
                 />
-                <span>
-                  Declaro que li e concordo integralmente com as cláusulas deste Contrato Oficial de Locação.
-                </span>
+                <span>Li e concordo com todos os termos deste contrato</span>
               </label>
 
               <button
@@ -634,13 +709,13 @@ export function PublicSignView({
               >
                 {isSubmitting
                   ? 'Salvando assinatura...'
-                  : 'Assinar Contrato e Avançar para o Pix'}
+                  : 'Confirmar Assinatura Digital'}
               </button>
             </form>
           </>
         )}
 
-        {/* Resumo do Contrato Assinado + Download PDF (após Etapa 1) */}
+        {/* Resumo do Contrato Assinado + Download PDF */}
         {isAlreadySigned && (
           <section className="rounded-xl border border-emerald-200 bg-white p-5 sm:p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -651,7 +726,13 @@ export function PublicSignView({
                     Contrato Assinado Digitalmente
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-600">
-                    Assinatura vinculada à reserva #{rental.id.slice(0, 8)}.
+                    Assinatura vinculada à reserva #{rental.id.slice(0, 8)}
+                    {rental.contract_signed_at || rental.signed_at
+                      ? ` em ${formatDateTimePtBR(
+                          rental.contract_signed_at || rental.signed_at,
+                        )}`
+                      : ''}
+                    .
                   </p>
                 </div>
               </div>
@@ -691,10 +772,111 @@ export function PublicSignView({
           </section>
         )}
 
-        {/* Etapa 2: Pagamento do Sinal / Pix */}
-        {isAlreadySigned && !isPaymentRegistered && (
+        {/* Banner amarelo/âmbar enquanto comprovante estiver em análise pela equipe */}
+        {isAlreadySigned && isReceiptSubmitted && (
           <section
-            aria-label="Pagamento do Sinal via Pix"
+            aria-label="Comprovante em análise pela equipe"
+            className="space-y-4 rounded-xl border border-amber-300 bg-amber-50 p-5 sm:p-6"
+          >
+            <div className="flex items-start gap-3">
+              <Clock className="mt-0.5 h-6 w-6 shrink-0 text-amber-600" />
+              <div className="flex-1 space-y-1">
+                <span className="inline-flex items-center rounded-md bg-amber-200/70 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                  Comprovante Enviado — Aguardando Conferência
+                </span>
+                <h2 className="font-display text-base font-bold text-amber-950">
+                  Contrato Assinado — Comprovante em Análise pela Equipe
+                </h2>
+                <p className="text-xs leading-relaxed text-amber-900">
+                  Recebemos o seu comprovante{' '}
+                  {rental.payment_informed_at
+                    ? `em ${formatDateTimePtBR(rental.payment_informed_at)}`
+                    : ''}
+                  . Nossa equipe financeira está conferindo o recebimento para confirmar oficialmente a sua data.
+                </p>
+              </div>
+            </div>
+
+            {isSafeHttpOrHttpsUrl(rental.payment_receipt_url) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white p-3.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  {isPdfUrl(rental.payment_receipt_url) ? (
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                      <FileText className="h-5 w-5" />
+                    </div>
+                  ) : (
+                    <img
+                      src={rental.payment_receipt_url}
+                      alt="Comprovante enviado"
+                      referrerPolicy="no-referrer"
+                      className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <span className="block truncate text-xs font-semibold text-slate-900">
+                      Comprovante anexado
+                    </span>
+                    <span className="block text-[11px] text-slate-500">
+                      Aguardando validação da equipe
+                    </span>
+                  </div>
+                </div>
+                <a
+                  href={rental.payment_receipt_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Visualizar Comprovante</span>
+                </a>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleUploadReceipt}
+              className="space-y-3 rounded-lg border border-amber-200 bg-white/80 p-4"
+            >
+              <label
+                htmlFor="sign-replace-receipt"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Precisa substituir ou enviar outro comprovante? (Imagem ou PDF)
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  id="sign-replace-receipt"
+                  type="file"
+                  accept="image/*,.pdf,application/pdf"
+                  disabled={isUploadingReceipt}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    setSelectedReceiptFile(f);
+                    setPixError(null);
+                  }}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-slate-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-100"
+                />
+                {selectedReceiptFile && (
+                  <button
+                    type="submit"
+                    disabled={isUploadingReceipt}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>
+                      {isUploadingReceipt ? 'Enviando...' : 'Reenviar Comprovante'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </form>
+          </section>
+        )}
+
+        {/* Etapa 2: Dados do Sinal via Pix e Upload Obrigatório de Comprovante (sem botão de auto-confirmação "Pago") */}
+        {isAlreadySigned && !isPaymentValidated && !isReceiptSubmitted && (
+          <section
+            aria-label="Pagamento do Sinal e Envio de Comprovante"
             className="space-y-5 rounded-xl border border-[#2563eb]/30 bg-white p-5 sm:p-6"
           >
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
@@ -704,16 +886,16 @@ export function PublicSignView({
                 </div>
                 <div>
                   <h2 className="font-display text-base font-bold text-slate-900">
-                    Pagamento do Sinal via Pix
+                    Pagamento do Sinal ({depositPercentage}%) & Envio de Comprovante
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-600">
-                    Realize o pagamento do sinal de 50% (ou valor integral) para garantir a reserva na agenda.
+                    Realize o pagamento do sinal de {depositPercentage}% (ou valor integral) e anexe o comprovante abaixo para conferência da nossa equipe.
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* Opção Sinal 50% vs Quitação Integral */}
+            {/* Opção Sinal configurado vs Quitação Integral */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
@@ -725,13 +907,13 @@ export function PublicSignView({
                 }`}
               >
                 <span className="block text-xs font-semibold text-slate-700">
-                  Sinal de Garantia (50%)
+                  Sinal de Garantia ({depositPercentage}%)
                 </span>
                 <span className="mt-1 block font-mono text-xl font-bold text-slate-900 tabular-nums">
                   {formatBRL(depositAmount)}
                 </span>
                 <span className="mt-0.5 block text-[11px] text-slate-500">
-                  Restante ({formatBRL(rental.total_price - depositAmount)}) na entrega
+                  Restante ({formatBRL(remainingBalance)}) na entrega
                 </span>
               </button>
 
@@ -805,7 +987,9 @@ export function PublicSignView({
                           {copiedPixCode ? (
                             <>
                               <Check className="h-3.5 w-3.5 text-emerald-600" />
-                              <span className="text-emerald-700">Código Copiado</span>
+                              <span className="text-emerald-700">
+                                Código Copiado
+                              </span>
                             </>
                           ) : (
                             <>
@@ -823,12 +1007,12 @@ export function PublicSignView({
                 </div>
               ) : (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
-                  Chave Pix não configurada pela unidade. Utilize o checkout online abaixo ou envie uma mensagem para nossa equipe.
+                  Chave Pix não configurada pela unidade. Utilize o checkout online ou anexe o comprovante após combinar com nossa equipe.
                 </div>
               )
             ) : !ipEnabled ? (
               <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4 text-xs text-slate-700">
-                O pagamento online está temporariamente desabilitado. Combine a quitação diretamente com a equipe da unidade.
+                Combine os dados da transferência com a equipe e anexe o comprovante do sinal abaixo para conferência.
               </div>
             ) : null}
 
@@ -855,7 +1039,10 @@ export function PublicSignView({
                       </h3>
                       <p className="mt-0.5 text-[11px] text-slate-600">
                         Gere o link seguro da InfinitePay para pagar o{' '}
-                        {pixMode === 'deposit' ? 'sinal (50%)' : 'valor integral'} online com confirmação automática.
+                        {pixMode === 'deposit'
+                          ? `sinal (${depositPercentage}%)`
+                          : 'valor integral'}{' '}
+                        online com confirmação automática.
                       </p>
                     </div>
                   </div>
@@ -870,7 +1057,9 @@ export function PublicSignView({
                     <span>
                       {isGeneratingIpLink
                         ? 'Gerando Checkout...'
-                        : isSafeHttpsUrl(generatedIpUrl || rental.payment_link_url)
+                        : isSafeHttpsUrl(
+                              generatedIpUrl || rental.payment_link_url,
+                            )
                           ? 'Atualizar Link InfinitePay'
                           : 'Pagar via InfinitePay'}
                     </span>
@@ -905,41 +1094,74 @@ export function PublicSignView({
               </div>
             )}
 
-            <div className="flex flex-col gap-2.5 sm:flex-row">
-              {onConfirmPixPayment && (
+            {receiptSuccessNotice && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+                {receiptSuccessNotice}
+              </div>
+            )}
+
+            {/* Anexar Comprovante de Pagamento (Sinal) — única ação manual permitida ao cliente */}
+            <form
+              onSubmit={handleUploadReceipt}
+              className="space-y-3 rounded-xl border-2 border-dashed border-[#2563eb]/40 bg-[#f8fafc] p-4"
+            >
+              <div className="flex items-start gap-2.5">
+                <FileCheck2 className="mt-0.5 h-5 w-5 shrink-0 text-[#2563eb]" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Anexar Comprovante de Pagamento (Sinal)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Envie a imagem (JPG, PNG, WEBP) ou PDF do comprovante bancário do sinal ({formatBRL(depositAmount)}). O status será atualizado após conferência da equipe.
+                  </p>
+                </div>
+              </div>
+
+              <input
+                id="sign-receipt-file-input"
+                type="file"
+                accept="image/*,.pdf,application/pdf"
+                disabled={isUploadingReceipt}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  setSelectedReceiptFile(file);
+                  setPixError(null);
+                }}
+                className="block w-full rounded-lg border border-slate-200 bg-white p-2 text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-[#2563eb]/10 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#2563eb] hover:file:bg-[#2563eb]/20"
+              />
+
+              <div className="flex flex-col gap-2.5 sm:flex-row">
                 <button
-                  type="button"
-                  disabled={isConfirmingPix}
-                  onClick={handleConfirmPix}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563eb] px-4 py-3 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
+                  type="submit"
+                  disabled={!selectedReceiptFile || isUploadingReceipt}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563eb] px-4 py-3 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
+                  <Upload className="h-4 w-4" />
                   <span>
-                    {isConfirmingPix
-                      ? 'Confirmando pagamento...'
-                      : 'Confirmar Pagamento do Sinal / Pix'}
+                    {isUploadingReceipt
+                      ? 'Enviando comprovante...'
+                      : 'Enviar Comprovante para Conferência'}
                   </span>
                 </button>
-              )}
 
-              {pixReceiptWaHref && (
-                <a
-                  href={pixReceiptWaHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-3 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
-                >
-                  <MessageCircle className="h-4 w-4" />
-                  <span>Enviar Comprovante</span>
-                  <ExternalLink className="h-3 w-3 opacity-80" />
-                </a>
-              )}
-            </div>
+                {adminWaBase && (
+                  <a
+                    href={adminWaBase}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    <span>Dúvidas no WhatsApp</span>
+                  </a>
+                )}
+              </div>
+            </form>
           </section>
         )}
 
-        {/* Etapa 3: Reserva Confirmada */}
-        {isAlreadySigned && isPaymentRegistered && (
+        {/* Etapa 3: Reserva Confirmada (após validação do admin ou InfinitePay) */}
+        {isAlreadySigned && isPaymentValidated && (
           <section
             aria-label="Reserva Confirmada"
             className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-6"
@@ -951,7 +1173,7 @@ export function PublicSignView({
                   Reserva Confirmada!
                 </h2>
                 <p className="mt-1 text-sm text-slate-700">
-                  Contrato assinado e pagamento ({payStatusMeta.label}) registrado. Sua(s) data(s){' '}
+                  Contrato assinado e pagamento ({payStatusMeta.label}) validado. Sua(s) data(s){' '}
                   <strong className="font-mono">
                     {formatRentalDatesLabel(rental)}
                   </strong>{' '}

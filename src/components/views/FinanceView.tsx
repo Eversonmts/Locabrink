@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Link2,
+  Receipt,
   Save,
   Search,
   ShieldCheck,
@@ -19,6 +20,7 @@ import {
   formatShortDate,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
+  resolveRentalDepositBreakdown,
 } from '../../lib/formatters';
 import {
   getInfinitePayStatus,
@@ -39,8 +41,13 @@ interface FinanceViewProps {
   customers: Customer[];
   toys: Toy[];
   gatewaysConfig: PaymentGatewaysConfig;
+  defaultDepositPercentage?: number | null;
   isSavingGateways?: boolean;
   onUpdatePaymentStatus: (rentalId: string, status: PaymentStatus) => void;
+  onApproveDepositReceipt?: (
+    rentalId: string,
+    targetStatus?: 'deposit_paid' | 'paid',
+  ) => Promise<void>;
   onSaveGatewaysConfig: (config: PaymentGatewaysConfig) => Promise<void>;
   onGenerateInfinitePayLink?: (
     rentalId: string,
@@ -51,13 +58,25 @@ interface FinanceViewProps {
 type FinanceTab = 'ledger' | 'integrations';
 type PaymentFilter = 'all' | PaymentStatus;
 
+function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function FinanceView({
   rentals,
   customers,
   toys,
   gatewaysConfig,
+  defaultDepositPercentage,
   isSavingGateways = false,
   onUpdatePaymentStatus,
+  onApproveDepositReceipt,
   onSaveGatewaysConfig,
   onGenerateInfinitePayLink,
 }: FinanceViewProps) {
@@ -146,19 +165,36 @@ export function FinanceView({
       totalBilled += r.total_price;
       if (r.payment_status === 'paid') {
         confirmedInflow += r.total_price;
-      } else if (r.payment_status === 'partial' || r.payment_status === 'unpaid') {
+      } else if (
+        r.payment_status === 'deposit_paid' ||
+        r.payment_status === 'partial'
+      ) {
+        const { depositAmount, remainingBalance } = resolveRentalDepositBreakdown(
+          r,
+          defaultDepositPercentage,
+        );
+        confirmedInflow += depositAmount;
+        pendingReceivables += remainingBalance;
+      } else if (
+        r.payment_status === 'unpaid' ||
+        r.payment_status === 'receipt_submitted'
+      ) {
         pendingReceivables += r.total_price;
       }
     });
 
     return { totalBilled, confirmedInflow, pendingReceivables };
-  }, [rentals]);
+  }, [rentals, defaultDepositPercentage]);
 
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rentals.filter((rental) => {
       const matchesStatus =
-        paymentFilter === 'all' || rental.payment_status === paymentFilter;
+        paymentFilter === 'all' ||
+        (paymentFilter === 'deposit_paid'
+          ? rental.payment_status === 'deposit_paid' ||
+            rental.payment_status === 'partial'
+          : rental.payment_status === paymentFilter);
       if (!matchesStatus) return false;
       if (!q) return true;
 
@@ -258,8 +294,12 @@ export function FinanceView({
       } catch {
         // clipboard optional
       }
+      const { depositPercentage } = resolveRentalDepositBreakdown(
+        rental,
+        defaultDepositPercentage,
+      );
       setLedgerNotice(
-        `Link InfinitePay (${mode === 'deposit' ? 'Sinal 50%' : 'Integral'}) gerado para #${rental.id.slice(0, 8)}.`,
+        `Link InfinitePay (${mode === 'deposit' ? `Sinal ${depositPercentage}%` : 'Integral'}) gerado para #${rental.id.slice(0, 8)}.`,
       );
     } catch (err) {
       setLedgerError(
@@ -370,8 +410,12 @@ export function FinanceView({
               {(
                 [
                   { id: 'all', label: 'Todos' },
+                  {
+                    id: 'receipt_submitted',
+                    label: 'Comprovante p/ Conferência',
+                  },
+                  { id: 'deposit_paid', label: 'Sinal Pago' },
                   { id: 'paid', label: 'Pago' },
-                  { id: 'partial', label: 'Sinal pago' },
                   { id: 'unpaid', label: 'Em aberto' },
                 ] as const
               ).map((tab) => (
@@ -488,6 +532,18 @@ export function FinanceView({
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
+                              {isSafeHttpOrHttpsUrl(rental.payment_receipt_url) && (
+                                <a
+                                  href={rental.payment_receipt_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Abrir comprovante enviado pelo cliente"
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                                >
+                                  <Receipt className="h-3.5 w-3.5" />
+                                  <span>Ver Comprovante</span>
+                                </a>
+                              )}
                               {rental.payment_status !== 'paid' &&
                                 canUseInfinitePay &&
                                 onGenerateInfinitePayLink && (
@@ -497,7 +553,8 @@ export function FinanceView({
                                     onClick={() =>
                                       void handleCreateLedgerLink(
                                         rental,
-                                        rental.payment_status === 'partial'
+                                        rental.payment_status === 'partial' ||
+                                          rental.payment_status === 'deposit_paid'
                                           ? 'full'
                                           : 'deposit',
                                       )
@@ -550,23 +607,41 @@ export function FinanceView({
                                   </a>
                                 </>
                               )}
-                              {rental.payment_status === 'unpaid' && (
+                              {(rental.payment_status === 'unpaid' ||
+                                rental.payment_status === 'receipt_submitted') && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUpdatePaymentStatus(rental.id, 'partial')
-                                  }
-                                  className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                                  onClick={() => {
+                                    if (onApproveDepositReceipt) {
+                                      void onApproveDepositReceipt(
+                                        rental.id,
+                                        'deposit_paid',
+                                      );
+                                    } else {
+                                      onUpdatePaymentStatus(
+                                        rental.id,
+                                        'deposit_paid',
+                                      );
+                                    }
+                                  }}
+                                  className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
                                 >
-                                  Sinal
+                                  Validar Sinal Pago
                                 </button>
                               )}
                               {rental.payment_status !== 'paid' ? (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUpdatePaymentStatus(rental.id, 'paid')
-                                  }
+                                  onClick={() => {
+                                    if (onApproveDepositReceipt) {
+                                      void onApproveDepositReceipt(
+                                        rental.id,
+                                        'paid',
+                                      );
+                                    } else {
+                                      onUpdatePaymentStatus(rental.id, 'paid');
+                                    }
+                                  }}
                                   className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />

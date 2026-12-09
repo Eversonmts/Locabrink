@@ -97,10 +97,70 @@ export const PAYMENT_STATUS_META: Record<
   { label: string; colorClass: string }
 > = {
   paid: { label: 'Pago', colorClass: 'text-emerald-700' },
-  partial: { label: 'Sinal pago', colorClass: 'text-amber-700' },
+  deposit_paid: { label: 'Sinal Pago', colorClass: 'text-[#2563eb]' },
+  partial: { label: 'Sinal Pago', colorClass: 'text-[#2563eb]' },
+  receipt_submitted: {
+    label: 'Comprovante Enviado — Aguardando Conferência',
+    colorClass: 'text-amber-700',
+  },
   unpaid: { label: 'Em aberto', colorClass: 'text-[#ef4444]' },
   refunded: { label: 'Estornado', colorClass: 'text-slate-500' },
 };
+
+export function normalizeDepositPercentage(
+  raw?: number | null,
+  fallback = 30,
+): number {
+  const numeric = Number(raw);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return fallback;
+  }
+  return Math.min(100, Math.max(1, Number(numeric.toFixed(2))));
+}
+
+export function resolveRentalDepositBreakdown(
+  rental: {
+    total_price: number;
+    deposit_percentage?: number | null;
+    deposit_amount?: number | null;
+    down_payment?: number | null;
+  },
+  defaultDepositPercentage?: number | null,
+): {
+  depositPercentage: number;
+  depositAmount: number;
+  remainingBalance: number;
+} {
+  const total = Math.max(0, Number(rental.total_price) || 0);
+  const fallbackPct = normalizeDepositPercentage(defaultDepositPercentage, 30);
+  const hasExplicitPct =
+    rental.deposit_percentage !== null &&
+    rental.deposit_percentage !== undefined &&
+    Number(rental.deposit_percentage) > 0;
+  const depositPercentage = hasExplicitPct
+    ? normalizeDepositPercentage(rental.deposit_percentage, fallbackPct)
+    : fallbackPct;
+
+  const computedFromPct = Number(((total * depositPercentage) / 100).toFixed(2));
+  const storedAmount = Number(
+    rental.deposit_amount ?? rental.down_payment ?? 0,
+  );
+  const depositAmount =
+    !hasExplicitPct &&
+    Number.isFinite(storedAmount) &&
+    storedAmount > 0 &&
+    storedAmount <= total
+      ? Number(storedAmount.toFixed(2))
+      : computedFromPct;
+
+  const remainingBalance = Number(Math.max(0, total - depositAmount).toFixed(2));
+
+  return {
+    depositPercentage,
+    depositAmount,
+    remainingBalance,
+  };
+}
 
 export function maskWhatsAppPhone(raw: string): string {
   const digits = raw.replace(/\D/g, '').slice(0, 11);

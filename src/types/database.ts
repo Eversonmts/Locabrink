@@ -47,7 +47,13 @@ export type RentalStatus =
   | 'completed'
   | 'cancelled';
 
-export type PaymentStatus = 'unpaid' | 'partial' | 'paid' | 'refunded';
+export type PaymentStatus =
+  | 'unpaid'
+  | 'receipt_submitted'
+  | 'deposit_paid'
+  | 'partial'
+  | 'paid'
+  | 'refunded';
 
 export interface Toy {
   id: string;
@@ -108,18 +114,23 @@ export interface Rental {
   event_end_time?: string | null;
   total_price: number;
   down_payment?: number;
+  deposit_percentage?: number | null;
+  deposit_amount?: number | null;
   extra_hours?: number;
   extra_hour_rate?: number;
   extra_hour_price?: number;
   discount_amount?: number;
   status: RentalStatus;
   payment_status: PaymentStatus;
+  payment_receipt_url?: string | null;
+  payment_informed_at?: string | null;
   contract_number?: string | null;
   payment_link_url?: string | null;
   payment_gateway_id?: string | null;
   payment_provider?: string | null;
   signature_url: string | null;
   signed_at?: string | null;
+  contract_signed_at?: string | null;
   event_address?: string | null;
   delivery_notes?: string | null;
   seller_id?: string | null;
@@ -208,6 +219,7 @@ export interface Settings {
   pix_key?: string | null;
   pix_beneficiary?: string | null;
   pix_copy_paste?: string | null;
+  default_deposit_percentage?: number | null;
   enable_whatsapp_float?: boolean;
   use_mock_data?: boolean;
   infinitepay_handle?: string | null;

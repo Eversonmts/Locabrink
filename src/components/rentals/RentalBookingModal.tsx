@@ -12,7 +12,11 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { formatBRL } from '../../lib/formatters';
+import {
+  formatBRL,
+  PAYMENT_STATUS_META,
+  resolveRentalDepositBreakdown,
+} from '../../lib/formatters';
 import {
   calculateRentalPricing,
   checkToyAvailabilityLocal,
@@ -39,6 +43,7 @@ interface RentalBookingModalProps {
   customers: Customer[];
   toys: Toy[];
   rentals: Rental[];
+  defaultDepositPercentage?: number | null;
   onClose: () => void;
   onSaveRental: (
     payload: Omit<Rental, 'id' | 'created_at'>,
@@ -60,6 +65,7 @@ export function RentalBookingModal({
   customers,
   toys,
   rentals,
+  defaultDepositPercentage = 30,
   onClose,
   onSaveRental,
 }: RentalBookingModalProps) {
@@ -309,6 +315,15 @@ export function RentalBookingModal({
         return;
       }
 
+      const depositBreakdown = resolveRentalDepositBreakdown(
+        {
+          total_price: finalPrice,
+          deposit_percentage:
+            editingRental?.deposit_percentage ?? defaultDepositPercentage ?? 30,
+        },
+        defaultDepositPercentage ?? 30,
+      );
+
       setIsSaving(true);
       await onSaveRental(
         {
@@ -318,6 +333,9 @@ export function RentalBookingModal({
           start_date: startIso,
           end_date: endIso,
           total_price: finalPrice,
+          deposit_percentage: depositBreakdown.depositPercentage,
+          deposit_amount: depositBreakdown.depositAmount,
+          down_payment: depositBreakdown.depositAmount,
           extra_hours: editingRental?.extra_hours ?? 0,
           extra_hour_rate: editingRental?.extra_hour_rate ?? 0,
           discount_amount: editingRental?.discount_amount ?? 0,
@@ -841,10 +859,11 @@ export function RentalBookingModal({
                       }
                       className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
                     >
-                      <option value="unpaid">Em aberto</option>
-                      <option value="partial">Sinal pago</option>
-                      <option value="paid">Pago</option>
-                      <option value="refunded">Estornado</option>
+                      {Object.entries(PAYMENT_STATUS_META).map(([key, meta]) => (
+                        <option key={key} value={key}>
+                          {meta.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>

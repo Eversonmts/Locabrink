@@ -112,8 +112,13 @@ CREATE TABLE IF NOT EXISTS public.rentals (
   status text NOT NULL DEFAULT 'pendente_analise'
     CHECK (status IN ('pending', 'pendente_analise', 'confirmed', 'in_progress', 'completed', 'cancelled')),
   payment_status text NOT NULL DEFAULT 'unpaid'
-    CHECK (payment_status IN ('unpaid', 'partial', 'paid', 'refunded')),
+    CHECK (payment_status IN ('unpaid', 'receipt_submitted', 'deposit_paid', 'partial', 'paid', 'refunded')),
+  deposit_percentage numeric(5, 2) NOT NULL DEFAULT 30 CHECK (deposit_percentage > 0 AND deposit_percentage <= 100),
+  deposit_amount numeric(10, 2) NOT NULL DEFAULT 0 CHECK (deposit_amount >= 0),
+  payment_receipt_url text,
+  payment_informed_at timestamptz,
   signature_url text,
+  contract_signed_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT chk_rentals_date_range CHECK (end_date > start_date)
 );
@@ -123,6 +128,16 @@ ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS items_quantities jsonb NOT N
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hours numeric(5, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS extra_hour_rate numeric(10, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS discount_amount numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS deposit_percentage numeric(5, 2) NOT NULL DEFAULT 30;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS deposit_amount numeric(10, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS payment_receipt_url text;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS payment_informed_at timestamptz;
+ALTER TABLE public.rentals ADD COLUMN IF NOT EXISTS contract_signed_at timestamptz;
+
+ALTER TABLE public.rentals DROP CONSTRAINT IF EXISTS rentals_payment_status_check;
+ALTER TABLE public.rentals
+  ADD CONSTRAINT rentals_payment_status_check
+  CHECK (payment_status IN ('unpaid', 'receipt_submitted', 'deposit_paid', 'partial', 'paid', 'refunded'));
 
 COMMENT ON TABLE public.rentals IS 'Reservas vinculadas a clientes e lista de brinquedos locados.';
 CREATE INDEX IF NOT EXISTS idx_rentals_customer_id ON public.rentals (customer_id);
@@ -169,6 +184,7 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pickup_checklist_template j
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pix_key text;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pix_beneficiary text;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS pix_copy_paste text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS default_deposit_percentage integer NOT NULL DEFAULT 30;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS active_payment_methods jsonb NOT NULL DEFAULT '{"pix_manual": true, "infinitepay_checkout": false}'::jsonb;
 
 COMMENT ON TABLE public.settings IS 'Parâmetros globais da empresa, identidade da unidade, modelos de contratos/checklists e gateways.';
@@ -696,6 +712,41 @@ CREATE POLICY "Update access for delivery-proofs"
   FOR UPDATE
   TO public
   USING (bucket_id = 'delivery-proofs');
+
+-- ----------------------------------------------------------------------------
+-- 17. SUPABASE STORAGE: BUCKET payment-receipts (COMPROVANTES DE SINAL/PIX)
+-- ----------------------------------------------------------------------------
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'payment-receipts',
+  'payment-receipts',
+  true,
+  10485760,
+  ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/gif', 'application/pdf']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for payment-receipts" ON storage.objects;
+CREATE POLICY "Public read access for payment-receipts"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'payment-receipts');
+
+DROP POLICY IF EXISTS "Public upload access for payment-receipts" ON storage.objects;
+CREATE POLICY "Public upload access for payment-receipts"
+  ON storage.objects
+  FOR INSERT
+  TO public
+  WITH CHECK (bucket_id = 'payment-receipts');
+
+DROP POLICY IF EXISTS "Public update access for payment-receipts" ON storage.objects;
+CREATE POLICY "Public update access for payment-receipts"
+  ON storage.objects
+  FOR UPDATE
+  TO public
+  USING (bucket_id = 'payment-receipts');
+
 
 
 

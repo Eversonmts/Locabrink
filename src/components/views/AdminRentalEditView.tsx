@@ -5,19 +5,25 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileSignature,
+  FileText,
   Lock,
   Percent,
+  Receipt,
   RotateCcw,
   Save,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   formatBRL,
   formatRentalDatesLabel,
   formatShortDate,
   formatTimeRange,
+  normalizeDepositPercentage,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
+  resolveRentalDepositBreakdown,
 } from '../../lib/formatters';
 import {
   addHoursToDateAndTime,
@@ -36,6 +42,7 @@ import type {
   PaymentStatus,
   Rental,
   RentalStatus,
+  Settings,
   Toy,
 } from '../../types/database';
 import { ToyMedia } from '../ui/ToyMedia';
@@ -45,12 +52,27 @@ interface AdminRentalEditViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
+  settings?: Settings;
   onUpdateRental: (
     rentalId: string,
     payload: Omit<Rental, 'id' | 'created_at'>,
   ) => Promise<void>;
+  onApproveDepositReceipt?: (
+    rentalId: string,
+    targetStatus?: 'deposit_paid' | 'paid',
+  ) => Promise<void>;
   onBackToRentals: () => void;
   onOpenContracts: () => void;
+}
+
+function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 export function AdminRentalEditView({
@@ -58,7 +80,9 @@ export function AdminRentalEditView({
   rentals,
   customers,
   toys,
+  settings,
   onUpdateRental,
+  onApproveDepositReceipt,
   onBackToRentals,
   onOpenContracts,
 }: AdminRentalEditViewProps) {
@@ -95,6 +119,7 @@ export function AdminRentalEditView({
   const [extraHoursInput, setExtraHoursInput] = useState('');
   const [extraHourRateInput, setExtraHourRateInput] = useState('');
   const [discountInput, setDiscountInput] = useState('');
+  const [depositPctInput, setDepositPctInput] = useState('30');
 
   const [status, setStatus] = useState<RentalStatus>('pending');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('unpaid');
@@ -102,6 +127,8 @@ export function AdminRentalEditView({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [isValidatingReceipt, setIsValidatingReceipt] = useState(false);
+  const [receiptFeedback, setReceiptFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (!rental) return;
@@ -122,15 +149,21 @@ export function AdminRentalEditView({
     const eh = Number(rental.extra_hours ?? 0);
     const ehr = Number(rental.extra_hour_rate ?? 0);
     const disc = Number(rental.discount_amount ?? 0);
+    const depBreakdown = resolveRentalDepositBreakdown(
+      rental,
+      settings?.default_deposit_percentage,
+    );
     setExtraHoursInput(eh > 0 ? String(eh) : '');
     setExtraHourRateInput(ehr > 0 ? String(ehr) : '');
     setDiscountInput(disc > 0 ? String(disc) : '');
+    setDepositPctInput(String(depBreakdown.depositPercentage));
 
     setStatus(rental.status);
     setPaymentStatus(rental.payment_status);
     setSaveError(null);
     setSavedSuccess(false);
-  }, [rental?.id, defaultDurationHours]);
+    setReceiptFeedback(null);
+  }, [rental?.id, defaultDurationHours, settings?.default_deposit_percentage]);
 
   const handleStartDateChange = (nextDate: string) => {
     setStartDate(nextDate);
@@ -226,6 +259,17 @@ export function AdminRentalEditView({
     [basePricing.totalPrice, extraHoursInput, extraHourRateInput, discountInput],
   );
 
+  const depositPercentageValue = normalizeDepositPercentage(
+    Number(depositPctInput),
+    normalizeDepositPercentage(settings?.default_deposit_percentage, 30),
+  );
+  const depositAmountValue = Number(
+    ((adjustedBreakdown.finalTotal * depositPercentageValue) / 100).toFixed(2),
+  );
+  const remainingAmountValue = Number(
+    Math.max(0, adjustedBreakdown.finalTotal - depositAmountValue).toFixed(2),
+  );
+
   if (!rental) {
     return (
       <div className="space-y-4">
@@ -299,13 +343,23 @@ export function AdminRentalEditView({
         start_date: startIso,
         end_date: endIso,
         event_dates: rental.event_dates ?? null,
+        event_address: rental.event_address ?? null,
+        delivery_notes: rental.delivery_notes ?? null,
+        contract_number: rental.contract_number ?? null,
         total_price: adjustedBreakdown.finalTotal,
         extra_hours: extraHoursVal,
         extra_hour_rate: extraHourRateVal,
         discount_amount: discountVal,
+        down_payment: depositAmountValue,
+        deposit_percentage: depositPercentageValue,
+        deposit_amount: depositAmountValue,
         status,
         payment_status: paymentStatus,
-        signature_url: rental.signature_url,
+        signature_url: rental.signature_url ?? null,
+        signed_at: rental.signed_at ?? null,
+        contract_signed_at: rental.contract_signed_at ?? null,
+        payment_receipt_url: rental.payment_receipt_url ?? null,
+        payment_informed_at: rental.payment_informed_at ?? null,
       });
 
       setSavedSuccess(true);
@@ -317,6 +371,29 @@ export function AdminRentalEditView({
       );
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleValidateReceipt = async () => {
+    if (!onApproveDepositReceipt) return;
+    setIsValidatingReceipt(true);
+    setSaveError(null);
+    setReceiptFeedback(null);
+    try {
+      await onApproveDepositReceipt(rental.id, 'deposit_paid');
+      setPaymentStatus('deposit_paid');
+      if (status === 'pending' || status === 'pendente_analise') {
+        setStatus('confirmed');
+      }
+      setReceiptFeedback('Comprovante validado e sinal pago confirmado!');
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível validar o comprovante.',
+      );
+    } finally {
+      setIsValidatingReceipt(false);
     }
   };
 
@@ -694,6 +771,141 @@ export function AdminRentalEditView({
               </div>
             </div>
           </section>
+
+          {/* 3. Sinal de Entrada (%) e Conferência do Comprovante */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+            <div className="flex items-center gap-2.5 border-b border-slate-100 pb-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#2563eb]/10 text-[#2563eb]">
+                <Receipt className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Sinal de Entrada (%) e Conferência do Comprovante
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Edite a porcentagem do sinal deste contrato ou valide o comprovante enviado pelo cliente.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="edit-deposit-pct"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Percentual de Sinal (%)
+                </label>
+                <input
+                  id="edit-deposit-pct"
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={0.5}
+                  value={depositPctInput}
+                  onChange={(e) => {
+                    setDepositPctInput(e.target.value);
+                    setSavedSuccess(false);
+                  }}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-sm font-bold text-slate-900 tabular-nums focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-[#f8fafc] px-3.5 py-2.5">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Valor do Sinal ({depositPercentageValue}%)
+                </span>
+                <span className="mt-0.5 block font-mono text-sm font-bold text-[#2563eb] tabular-nums">
+                  {formatBRL(depositAmountValue)}
+                </span>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-[#f8fafc] px-3.5 py-2.5">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Saldo Restante na Entrega
+                </span>
+                <span className="mt-0.5 block font-mono text-sm font-bold text-slate-800 tabular-nums">
+                  {formatBRL(remainingAmountValue)}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-3 border-t border-slate-100 pt-4">
+              {isSafeHttpOrHttpsUrl(rental.payment_receipt_url) ? (
+                <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-3.5 sm:flex-row sm:items-center">
+                  {/\.pdf($|\?)/i.test(rental.payment_receipt_url) ? (
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-[#2563eb]">
+                      <FileText className="h-6 w-6" />
+                    </div>
+                  ) : (
+                    <a
+                      href={rental.payment_receipt_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white"
+                    >
+                      <img
+                        src={rental.payment_receipt_url}
+                        alt="Comprovante do cliente"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    </a>
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-xs font-semibold text-slate-900">
+                      Comprovante anexado pelo cliente
+                    </p>
+                    {rental.payment_informed_at && (
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Enviado em{' '}
+                        {new Date(rental.payment_informed_at).toLocaleString(
+                          'pt-BR',
+                        )}
+                      </p>
+                    )}
+                    <a
+                      href={rental.payment_receipt_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563eb] hover:underline"
+                    >
+                      <span>Abrir / Baixar Comprovante</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Nenhum comprovante de pagamento anexado pelo cliente até o momento.
+                </p>
+              )}
+
+              {receiptFeedback && (
+                <p className="text-xs font-semibold text-emerald-700">
+                  {receiptFeedback}
+                </p>
+              )}
+
+              {onApproveDepositReceipt &&
+                paymentStatus !== 'deposit_paid' &&
+                paymentStatus !== 'paid' && (
+                  <button
+                    type="button"
+                    disabled={isValidatingReceipt}
+                    onClick={() => void handleValidateReceipt()}
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>
+                      {isValidatingReceipt
+                        ? 'Validando...'
+                        : 'Validar Comprovante e Confirmar Sinal Pago'}
+                    </span>
+                  </button>
+                )}
+            </div>
+          </section>
         </div>
 
         {/* Coluna Direita: Resumo Financeiro e Ação de Salvar */}
@@ -815,6 +1027,22 @@ export function AdminRentalEditView({
                 </dt>
                 <dd className="font-mono text-xl font-bold text-[#2563eb] tabular-nums">
                   {formatBRL(adjustedBreakdown.finalTotal)}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <dt className="text-slate-600">
+                  Sinal de Entrada ({depositPercentageValue}%)
+                </dt>
+                <dd className="font-mono font-semibold text-emerald-700 tabular-nums">
+                  {formatBRL(depositAmountValue)}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <dt className="text-slate-600">Saldo na Entrega</dt>
+                <dd className="font-mono font-semibold text-slate-800 tabular-nums">
+                  {formatBRL(remainingAmountValue)}
                 </dd>
               </div>
             </dl>

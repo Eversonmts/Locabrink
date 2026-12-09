@@ -991,7 +991,7 @@ export function createApiApp(): Express {
     if (supabaseAdmin) {
       const { data: rentalRow, error: rentalError } = await supabaseAdmin
         .from('rentals')
-        .select('id, customer_id, toy_ids, total_price, down_payment, status')
+        .select('id, customer_id, toy_ids, total_price, down_payment, deposit_amount, deposit_percentage, status')
         .eq('id', rawRentalId)
         .maybeSingle();
 
@@ -1006,16 +1006,21 @@ export function createApiApp(): Express {
       }
 
       const totalPrice = Number(rentalRow.total_price ?? 0);
-      const downPayment = Number(rentalRow.down_payment ?? 0);
+      const depositPct = Number(rentalRow.deposit_percentage ?? 30) > 0
+        ? Math.min(100, Number(rentalRow.deposit_percentage ?? 30))
+        : 30;
+      const downPayment = Number(
+        rentalRow.deposit_amount ?? rentalRow.down_payment ?? 0,
+      );
       if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
         return res.status(400).json({ error: 'Valor da locação inválido.' });
       }
 
       const targetAmount =
         mode === 'deposit'
-          ? downPayment > 0 && downPayment < totalPrice
+          ? downPayment > 0 && downPayment <= totalPrice
             ? downPayment
-            : totalPrice * 0.5
+            : Number(((totalPrice * depositPct) / 100).toFixed(2))
           : totalPrice;
 
       amountCents = Math.round(targetAmount * 100);
@@ -1038,7 +1043,7 @@ export function createApiApp(): Express {
       const toyNames = (toysRes.data ?? [])
         .map((t) => String(t.name || '').trim())
         .filter(Boolean);
-      const modeLabel = mode === 'deposit' ? 'Sinal 50%' : 'Quitação Integral';
+      const modeLabel = mode === 'deposit' ? `Sinal ${depositPct}%` : 'Quitação Integral';
       const baseSummary =
         toyNames.length > 0
           ? toyNames.slice(0, 3).join(', ') +
@@ -1070,9 +1075,9 @@ export function createApiApp(): Express {
       const downPayment = Number(body.downPayment ?? 0);
       const targetAmount =
         mode === 'deposit'
-          ? downPayment > 0 && downPayment < totalPrice
+          ? downPayment > 0 && downPayment <= totalPrice
             ? downPayment
-            : totalPrice * 0.5
+            : Number((totalPrice * 0.3).toFixed(2))
           : totalPrice;
       amountCents = Math.round(targetAmount * 100);
 
@@ -1268,7 +1273,7 @@ export function createApiApp(): Express {
 
       const isPaid = Boolean(checkData.paid);
       const mode = resolveModeFromOrderNsu(orderNsu);
-      const nextPaymentStatus = mode === 'full' ? 'paid' : 'partial';
+      const nextPaymentStatus = mode === 'full' ? 'paid' : 'deposit_paid';
 
       if (isPaid && supabaseAdmin) {
         await supabaseAdmin
@@ -1354,7 +1359,7 @@ export function createApiApp(): Express {
 
       if (checkRes.ok && Boolean(checkData.paid)) {
         const mode = resolveModeFromOrderNsu(orderNsu);
-        const nextPaymentStatus = mode === 'full' ? 'paid' : 'partial';
+        const nextPaymentStatus = mode === 'full' ? 'paid' : 'deposit_paid';
         let rentalId = resolveRentalIdFromOrderNsu(orderNsu);
 
         if (!rentalId && supabaseAdmin) {

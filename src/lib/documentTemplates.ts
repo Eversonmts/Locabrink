@@ -9,6 +9,7 @@ import {
   formatBRL,
   formatRentalDatesLabel,
   formatTimeRange,
+  resolveRentalDepositBreakdown,
 } from './formatters';
 import type { Customer, Rental, Settings, Toy } from '../types/database';
 
@@ -138,7 +139,10 @@ export function interpolateContractTemplate(
     customer.event_address?.trim() ||
     customer.address?.trim() ||
     'A confirmar';
-  const depositAmount = Number((rental.total_price * 0.5).toFixed(2));
+  const { depositAmount } = resolveRentalDepositBreakdown(
+    rental,
+    settings.default_deposit_percentage,
+  );
   const unitText =
     settings.unit_name?.trim() || settings.company_name?.trim() || 'LocaBrink';
 
@@ -274,7 +278,10 @@ export function buildRentalWhatsAppShareUrl(params: {
     'Endereço a confirmar';
   const signUrl = getPublicSignUrl(rental.id);
 
-  const depositAmount = rental.total_price * 0.5;
+  const { depositPercentage, depositAmount } = resolveRentalDepositBreakdown(
+    rental,
+    settings.default_deposit_percentage,
+  );
   const safePaymentLink =
     rental.payment_link_url && /^https:\/\//i.test(rental.payment_link_url)
       ? rental.payment_link_url
@@ -290,9 +297,9 @@ export function buildRentalWhatsAppShareUrl(params: {
     `📍 *Endereço do Evento:* ${eventAddress}`,
     `🎪 *Brinquedos:*`,
     toyListText,
-    `💰 *Valor Total:* ${formatBRL(rental.total_price)} (Sinal 50% Pix: ${formatBRL(depositAmount)})`,
+    `💰 *Valor Total:* ${formatBRL(rental.total_price)} (Sinal ${depositPercentage}% Pix: ${formatBRL(depositAmount)})`,
     '',
-    `✍️ *Acesse o portal para assinar o contrato e realizar o pagamento do sinal:*`,
+    `✍️ *Acesse o portal para assinar o contrato e enviar o comprovante do sinal:*`,
     signUrl,
     ...(safePaymentLink
       ? ['', `💳 *Link de Pagamento Online (Pix / Cartão):*`, safePaymentLink]

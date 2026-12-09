@@ -64,6 +64,7 @@ export const DEFAULT_EMPTY_SETTINGS: Settings = {
   pix_key: null,
   pix_beneficiary: null,
   pix_copy_paste: null,
+  default_deposit_percentage: 30,
   active_payment_methods: {
     pix_manual: false,
     infinitepay_checkout: false,

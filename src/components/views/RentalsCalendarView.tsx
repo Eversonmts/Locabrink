@@ -35,6 +35,7 @@ interface RentalsCalendarViewProps {
   ) => Promise<void>;
   onUpdateRentalStatus: (rentalId: string, status: RentalStatus) => void;
   onEditRentalContract?: (rentalId: string) => void;
+  defaultDepositPercentage?: number | null;
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
 }
@@ -76,6 +77,7 @@ export function RentalsCalendarView({
   onUpdateRental,
   onUpdateRentalStatus,
   onEditRentalContract,
+  defaultDepositPercentage = 30,
   externalCreateOpen = false,
   onCloseExternalCreate,
 }: RentalsCalendarViewProps) {
@@ -771,6 +773,7 @@ export function RentalsCalendarView({
         customers={customers}
         toys={toys}
         rentals={rentals}
+        defaultDepositPercentage={defaultDepositPercentage}
         onClose={closeBookingModal}
         onSaveRental={handleSaveBooking}
       />

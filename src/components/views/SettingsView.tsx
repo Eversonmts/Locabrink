@@ -811,17 +811,59 @@ export function SettingsView({
 
           {/* 3. Pagamentos, Pix e Integrações API */}
           <section className="space-y-5 border-t border-slate-200 pt-6">
-            <div className="flex items-start gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700">
-                <CreditCard className="h-4 w-4" />
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700">
+                  <CreditCard className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900">
+                    Pagamentos, Pix e Integrações API
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Configure o percentual padrão de sinal e as formas de recebimento exibidas ao cliente no portal de assinatura e checkout.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="font-display text-base font-semibold text-slate-900">
-                  Pagamentos, Pix e Integrações API
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Configure as formas de recebimento exibidas ao cliente no portal de assinatura e checkout.
-                </p>
+            </div>
+
+            <div className="rounded-xl border border-[#2563eb]/20 bg-[#2563eb]/5 p-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <label
+                    htmlFor="settings-default-deposit-percentage"
+                    className="block text-sm font-bold text-slate-900"
+                  >
+                    Percentual Padrão de Sinal / Entrada (%)
+                  </label>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Aplicado automaticamente em todas as novas reservas para calcular o valor do sinal exigido na assinatura (padrão: 30%).
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    id="settings-default-deposit-percentage"
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={formState.default_deposit_percentage ?? 30}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      const clamped = Number.isFinite(raw)
+                        ? Math.max(1, Math.min(100, Math.round(raw)))
+                        : 30;
+                      setFormState({
+                        ...formState,
+                        default_deposit_percentage: clamped,
+                      });
+                    }}
+                    className="h-10 w-24 rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold text-[#2563eb] tabular-nums focus:border-[#2563eb] focus:outline-none"
+                  />
+                  <span className="font-mono text-sm font-bold text-slate-600">
+                    %
+                  </span>
+                </div>
               </div>
             </div>
 
