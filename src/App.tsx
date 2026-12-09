@@ -203,7 +203,7 @@ export default function App() {
     refreshCustomers,
     createCustomer,
     updateCustomer,
-    deleteCustomer,
+    setCustomerActive,
     clearError: clearCustomersError,
   } = useCustomers();
 
@@ -214,7 +214,6 @@ export default function App() {
     refreshFinancial,
     createRental,
     updateRental,
-    deleteRental,
     updateRentalStatus,
     updatePaymentStatus,
     markContractSigned,
@@ -988,11 +987,9 @@ export default function App() {
             customers={customers}
             rentals={rentals}
             isAdmin={adminUser?.role === 'admin'}
-            onDeleteCustomer={deleteCustomer}
-            onDeleteContract={async (id) => {
-              await deleteRental(id);
-              await refreshDeliveries();
-              await refreshNotifications();
+            onSetCustomerActive={async (id, isActive) => {
+              await setCustomerActive(id, isActive);
+              await Promise.all([refreshCustomers(), refreshFinancial(), refreshDeliveries(), refreshNotifications()]);
             }}
             onSaveSettings={saveSettings}
             onSyncAllData={async () => {
