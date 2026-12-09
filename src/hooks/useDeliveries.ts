@@ -176,13 +176,18 @@ export function useDeliveries() {
               .returns<DeliveryRecord[]>();
             if (updateError) throw updateError;
             const updated = data?.[0];
-            if (updated) {
-              const normalized = normalizeDeliveryRow(updated);
-              setDeliveries((prev) =>
-                prev.map((d) => (d.id === normalized.id ? normalized : d)),
+            if (!updated) {
+              throw new Error(
+                'O checklist informado não foi encontrado ou não pode ser atualizado. Atualize a lista e tente novamente.',
               );
-              return normalized;
             }
+            const normalized = normalizeDeliveryRow(updated);
+            setDeliveries((prev) =>
+              prev.some((d) => d.id === normalized.id)
+                ? prev.map((d) => (d.id === normalized.id ? normalized : d))
+                : [normalized, ...prev],
+            );
+            return normalized;
           }
 
           const { data, error: insertError } = await supabase
