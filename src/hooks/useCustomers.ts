@@ -184,6 +184,10 @@ export interface UseCustomersReturn {
   createCustomer: (values: CustomerFormValues) => Promise<Customer>;
   updateCustomer: (id: string, values: CustomerFormValues) => Promise<Customer>;
   deleteCustomer: (id: string) => Promise<void>;
+  deleteCustomerCascade: (
+    id: string,
+    linkedRentalIds?: string[],
+  ) => Promise<{ deletedRentalIds: string[] }>;
   clearError: () => void;
 }
 
@@ -412,6 +416,96 @@ export function useCustomers(): UseCustomersReturn {
     setCustomers((prev) => prev.filter((c) => c.id !== id));
   }, []);
 
+  const deleteCustomerCascade = useCallback(
+    async (
+      id: string,
+      linkedRentalIds: string[] = [],
+    ): Promise<{ deletedRentalIds: string[] }> => {
+      setIsSaving(true);
+      setError(null);
+      try {
+        const rentalIdSet = new Set(
+          linkedRentalIds.map((rid) => rid.trim()).filter(Boolean),
+        );
+        const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
+
+        if (supabase) {
+          // Coleta IDs de contratos vinculados no banco antes da remoção
+          const { data: dbRentals } = await supabase
+            .from('rentals')
+            .select('id')
+            .eq('customer_id', id)
+            .returns<Array<{ id: string }>>();
+          if (Array.isArray(dbRentals)) {
+            dbRentals.forEach((row) => {
+              if (row?.id) rentalIdSet.add(row.id);
+            });
+          }
+
+          // Executa RPC transacional no Supabase
+          const { error: rpcError } = await supabase.rpc(
+            'delete_customer_cascade',
+            { target_customer_id: id },
+          );
+
+          // Segurança adicional: remove diretamente registros órfãos/antigos (ex.: sem customer_id no vínculo)
+          // ou conclui a cascata caso a função RPC ainda não esteja publicada no banco
+          const allRentalIds = Array.from(rentalIdSet);
+          if (allRentalIds.length > 0) {
+            const { error: finErr } = await supabase
+              .from('financial_transactions')
+              .delete()
+              .in('rental_id', allRentalIds);
+            if (finErr && rpcError) throw finErr;
+
+            await supabase
+              .from('deliveries')
+              .delete()
+              .in('rental_id', allRentalIds);
+            await supabase
+              .from('notifications')
+              .delete()
+              .in('rental_id', allRentalIds);
+
+            const { error: rentalsByIdErr } = await supabase
+              .from('rentals')
+              .delete()
+              .in('id', allRentalIds);
+            if (rentalsByIdErr && rpcError) throw rentalsByIdErr;
+          }
+
+          const { error: rentalsByCustErr } = await supabase
+            .from('rentals')
+            .delete()
+            .eq('customer_id', id);
+          if (rentalsByCustErr && rpcError) throw rentalsByCustErr;
+
+          const { error: directCustErr } = await supabase
+            .from('customers')
+            .delete()
+            .eq('id', id);
+
+          if (directCustErr && rpcError) {
+            throw directCustErr;
+          }
+        }
+
+        setCustomers((prev) => prev.filter((c) => c.id !== id));
+        return { deletedRentalIds: Array.from(rentalIdSet) };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível excluir o cliente e seu histórico.';
+        setError(msg);
+        throw err;
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [],
+  );
+
   const clearError = useCallback(() => setError(null), []);
 
   return {
@@ -423,6 +517,7 @@ export function useCustomers(): UseCustomersReturn {
     createCustomer,
     updateCustomer,
     deleteCustomer,
+    deleteCustomerCascade,
     clearError,
   };
 }

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   CalendarDays,
+  CheckCircle2,
   Edit3,
   ExternalLink,
   MapPin,
@@ -40,6 +41,7 @@ interface CustomersViewProps {
     values: CustomerFormValues,
   ) => Promise<Customer>;
   onDeleteCustomer: (id: string) => Promise<void>;
+  onDeleteCustomerCascade?: (customer: Customer) => Promise<void>;
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
 }
@@ -55,6 +57,7 @@ export function CustomersView({
   onCreateCustomer,
   onUpdateCustomer,
   onDeleteCustomer,
+  onDeleteCustomerCascade,
   externalCreateOpen = false,
   onCloseExternalCreate,
 }: CustomersViewProps) {
@@ -68,6 +71,8 @@ export function CustomersView({
   const [deleteGuardMessage, setDeleteGuardMessage] = useState<string | null>(
     null,
   );
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isDeletingCascade, setIsDeletingCascade] = useState(false);
 
   const isFormOpen = localFormOpen || externalCreateOpen;
 
@@ -130,17 +135,50 @@ export function CustomersView({
   };
 
   const handleFormSubmit = async (values: CustomerFormValues) => {
+    setSuccessMessage(null);
     if (editingCustomer) {
       const updated = await onUpdateCustomer(editingCustomer.id, values);
       setSelectedId(updated.id);
+      setSuccessMessage(`Cadastro de ${updated.full_name} atualizado com sucesso.`);
+      setTimeout(() => setSuccessMessage(null), 3500);
     } else {
       const created = await onCreateCustomer(values);
       setSelectedId(created.id);
+      setSuccessMessage(`Cliente ${created.full_name} cadastrado com sucesso.`);
+      setTimeout(() => setSuccessMessage(null), 3500);
+    }
+  };
+
+  const handleExecuteCascadeDelete = async (customer: Customer) => {
+    setIsDeletingCascade(true);
+    setDeleteGuardMessage(null);
+    setSuccessMessage(null);
+    try {
+      if (onDeleteCustomerCascade) {
+        await onDeleteCustomerCascade(customer);
+      } else {
+        await onDeleteCustomer(customer.id);
+      }
+      setConfirmDeleteId(null);
+      if (selectedId === customer.id) {
+        setSelectedId(null);
+      }
+      setSuccessMessage(
+        `Cadastro de ${customer.full_name}, contratos vinculados e lançamentos financeiros excluídos permanentemente.`,
+      );
+      setTimeout(() => setSuccessMessage(null), 5000);
+    } finally {
+      setIsDeletingCascade(false);
     }
   };
 
   const handleAttemptDelete = async (customer: Customer) => {
     const linkedRentals = rentalsByCustomer.get(customer.id) ?? [];
+    if (onDeleteCustomerCascade) {
+      await handleExecuteCascadeDelete(customer);
+      return;
+    }
+
     if (linkedRentals.length > 0) {
       setDeleteGuardMessage(
         `Não é possível excluir "${customer.full_name}" pois existem ${linkedRentals.length} locação(ões) vinculada(s) no histórico.`,
@@ -153,6 +191,11 @@ export function CustomersView({
     setConfirmDeleteId(null);
     setDeleteGuardMessage(null);
   };
+
+  const editingCustomerRentals = useMemo(() => {
+    if (!editingCustomer) return [];
+    return rentalsByCustomer.get(editingCustomer.id) ?? [];
+  }, [editingCustomer, rentalsByCustomer]);
 
   const selectedWhatsAppHref = selectedCustomer
     ? buildWhatsAppHref(selectedCustomer.phone)
@@ -192,6 +235,25 @@ export function CustomersView({
           </button>
         </div>
       </div>
+
+      {successMessage && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{successMessage}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSuccessMessage(null)}
+            className="underline hover:no-underline"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
 
       {(error || deleteGuardMessage) && (
         <div
@@ -257,6 +319,7 @@ export function CustomersView({
                           setSelectedId(customer.id);
                           setConfirmDeleteId(null);
                           setDeleteGuardMessage(null);
+                          openEditModal(customer);
                         }}
                         className={`h-12 cursor-pointer transition-colors ${
                           isSelected ? 'bg-[#2563eb]/5' : 'hover:bg-slate-50'
@@ -342,24 +405,27 @@ export function CustomersView({
               </div>
 
               {confirmDeleteId === selectedCustomer.id && (
-                <div className="mt-3 flex items-center justify-between rounded-lg border border-[#ef4444]/30 bg-[#ef4444]/5 px-3 py-2 text-xs">
-                  <span className="font-medium text-[#ef4444]">
-                    Excluir cadastro?
-                  </span>
-                  <div className="flex items-center gap-2">
+                <div className="mt-3 space-y-2.5 rounded-lg border border-red-300 bg-red-50/80 p-3 text-xs">
+                  <p className="font-semibold leading-relaxed text-red-900">
+                    Tem certeza? Isso excluirá permanentemente o cadastro de{' '}
+                    {selectedCustomer.full_name}, todos os contratos assinados por ele e removerá automaticamente os valores correspondentes do módulo financeiro.
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
+                      disabled={isDeletingCascade}
                       onClick={() => setConfirmDeleteId(null)}
-                      className="text-slate-600 hover:text-slate-900"
+                      className="rounded border border-slate-200 bg-white px-2.5 py-1 text-slate-600 hover:text-slate-900 disabled:opacity-60"
                     >
                       Cancelar
                     </button>
                     <button
                       type="button"
+                      disabled={isDeletingCascade}
                       onClick={() => void handleAttemptDelete(selectedCustomer)}
-                      className="rounded bg-[#ef4444] px-2.5 py-1 font-semibold text-white hover:bg-red-600"
+                      className="rounded bg-[#ef4444] px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-60"
                     >
-                      Confirmar
+                      {isDeletingCascade ? 'Excluindo...' : 'Confirmar Exclusão'}
                     </button>
                   </div>
                 </div>
@@ -496,9 +562,15 @@ export function CustomersView({
       <CustomerFormModal
         isOpen={isFormOpen}
         editingCustomer={editingCustomer}
+        customerRentals={editingCustomerRentals}
+        toys={toys}
         isSaving={isSaving}
+        isDeletingCascade={isDeletingCascade}
         onClose={closeFormModal}
         onSubmit={handleFormSubmit}
+        onDeleteCustomerCascade={
+          onDeleteCustomerCascade ? handleExecuteCascadeDelete : undefined
+        }
       />
     </div>
   );

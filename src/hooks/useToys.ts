@@ -14,6 +14,8 @@ import type {
 export const SAFE_TOYS_COLUMNS =
   'id, name, description, category, subcategory, price, daily_price, images, included_items, stock_quantity, display_order, status, created_at';
 
+export const EXTENDED_TOYS_COLUMNS = `${SAFE_TOYS_COLUMNS}, purchase_price, purchase_date`;
+
 export const TOYS_CACHE_KEY = 'locabrink_toys_cache';
 const TOYS_FETCH_TIMEOUT_MS = 10000;
 
@@ -34,6 +36,8 @@ interface RawToyRow {
   stock_quantity?: number | string | null;
   display_order?: number | string | null;
   default_duration_hours?: number | string | null;
+  purchase_price?: number | string | null;
+  purchase_date?: string | null;
   dimensions?: string | null;
   status?: string | null;
   created_at?: string | null;
@@ -184,6 +188,17 @@ function normalizeToyRow(row: RawToyRow): Toy {
   const safeDuration =
     rawDuration !== null && rawDuration >= 1 ? Math.round(rawDuration) : 4;
 
+  const rawPurchasePrice = toFiniteNumber(row.purchase_price);
+  const safePurchasePrice =
+    rawPurchasePrice !== null && rawPurchasePrice >= 0
+      ? Number(rawPurchasePrice.toFixed(2))
+      : 0;
+  const cleanPurchaseDate =
+    typeof row.purchase_date === 'string' &&
+    /^\d{4}-\d{2}-\d{2}/.test(row.purchase_date.trim())
+      ? row.purchase_date.trim().slice(0, 10)
+      : null;
+
   return {
     id:
       typeof row.id === 'string' && row.id.trim()
@@ -212,6 +227,8 @@ function normalizeToyRow(row: RawToyRow): Toy {
     price_weekday: resolvedWeekday,
     price_weekend: resolvedWeekend,
     default_duration_hours: safeDuration,
+    purchase_price: safePurchasePrice,
+    purchase_date: cleanPurchaseDate,
     dimensions: typeof row.dimensions === 'string' ? row.dimensions : null,
     stock_quantity: safeStock,
     display_order: safeOrder,
@@ -300,13 +317,28 @@ export async function fetchToys(): Promise<{
   let primaryEmpty = false;
 
   try {
-    const { data, error: fetchError } = await runWithTimeout(
+    let fetchRes = await runWithTimeout(
       supabase
         .from('toys')
-        .select(SAFE_TOYS_COLUMNS)
+        .select(EXTENDED_TOYS_COLUMNS)
         .returns<RawToyRow[]>(),
       'Tempo limite ao consultar brinquedos no servidor.',
     );
+
+    if (
+      fetchRes.error &&
+      /(purchase_price|purchase_date)/i.test(fetchRes.error.message || '')
+    ) {
+      fetchRes = await runWithTimeout(
+        supabase
+          .from('toys')
+          .select(SAFE_TOYS_COLUMNS)
+          .returns<RawToyRow[]>(),
+        'Tempo limite ao consultar brinquedos no servidor.',
+      );
+    }
+
+    const { data, error: fetchError } = fetchRes;
 
     if (fetchError) {
       throw fetchError;
@@ -529,9 +561,20 @@ export function useToys(): UseToysReturn {
           values.included_items,
         );
 
+        const rawPurchasePrice = toFiniteNumber(values.purchase_price);
+        const safePurchasePrice =
+          rawPurchasePrice !== null && rawPurchasePrice >= 0
+            ? Number(rawPurchasePrice.toFixed(2))
+            : 0;
+        const cleanPurchaseDate =
+          typeof values.purchase_date === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(values.purchase_date.trim())
+            ? values.purchase_date.trim()
+            : null;
+
         const supabase = await ensureSupabaseClient();
         if (supabase) {
-          const validPayload = {
+          const basePayload = {
             id: targetId,
             name: values.name.trim(),
             description: values.description.trim() || null,
@@ -546,20 +589,37 @@ export function useToys(): UseToysReturn {
             status: values.status,
           };
 
-          const { data, error: insertError } = await supabase
+          let insertRes = await supabase
             .from('toys')
-            .insert(validPayload)
-            .select(SAFE_TOYS_COLUMNS)
+            .insert({
+              ...basePayload,
+              purchase_price: safePurchasePrice,
+              purchase_date: cleanPurchaseDate,
+            })
+            .select(EXTENDED_TOYS_COLUMNS)
             .returns<RawToyRow[]>();
 
-          if (insertError) throw insertError;
-          const savedRow = data?.[0];
+          if (
+            insertRes.error &&
+            /(purchase_price|purchase_date)/i.test(insertRes.error.message || '')
+          ) {
+            insertRes = await supabase
+              .from('toys')
+              .insert(basePayload)
+              .select(SAFE_TOYS_COLUMNS)
+              .returns<RawToyRow[]>();
+          }
+
+          if (insertRes.error) throw insertRes.error;
+          const savedRow = insertRes.data?.[0];
           if (!savedRow) {
             throw new Error('Não foi possível confirmar o cadastro do brinquedo.');
           }
 
           const created = normalizeToyRow({
             ...savedRow,
+            purchase_price: savedRow.purchase_price ?? safePurchasePrice,
+            purchase_date: savedRow.purchase_date ?? cleanPurchaseDate,
             default_duration_hours: durationHours,
           });
           updateToysAndCache((prev) => sortToysList([created, ...prev]));
@@ -578,6 +638,8 @@ export function useToys(): UseToysReturn {
           price_weekday: Number(values.price_weekday) || 0,
           price_weekend: Number(values.price_weekend) || 0,
           default_duration_hours: durationHours,
+          purchase_price: safePurchasePrice,
+          purchase_date: cleanPurchaseDate,
           stock_quantity: stockQuantity,
           display_order: nextOrder,
           status: values.status,
@@ -642,9 +704,22 @@ export function useToys(): UseToysReturn {
           values.included_items,
         );
 
+        const rawPurchasePrice = toFiniteNumber(values.purchase_price);
+        const safePurchasePrice =
+          rawPurchasePrice !== null && rawPurchasePrice >= 0
+            ? Number(rawPurchasePrice.toFixed(2))
+            : Number(existingToy?.purchase_price ?? 0);
+        const cleanPurchaseDate =
+          values.purchase_date === null
+            ? null
+            : typeof values.purchase_date === 'string' &&
+                /^\d{4}-\d{2}-\d{2}$/.test(values.purchase_date.trim())
+              ? values.purchase_date.trim()
+              : (existingToy?.purchase_date ?? null);
+
         const supabase = await ensureSupabaseClient();
         if (supabase) {
-          const validPayload = {
+          const basePayload = {
             name: values.name.trim(),
             description: values.description.trim() || null,
             category: values.category.trim(),
@@ -658,12 +733,32 @@ export function useToys(): UseToysReturn {
             status: values.status,
           };
 
-          const firstRes = await supabase
+          const extendedPayload = {
+            ...basePayload,
+            purchase_price: safePurchasePrice,
+            purchase_date: cleanPurchaseDate,
+          };
+
+          let firstRes = await supabase
             .from('toys')
-            .update(validPayload)
+            .update(extendedPayload)
             .eq('id', id)
-            .select(SAFE_TOYS_COLUMNS)
+            .select(EXTENDED_TOYS_COLUMNS)
             .returns<RawToyRow[]>();
+
+          let usedFallbackColumns = false;
+          if (
+            firstRes.error &&
+            /(purchase_price|purchase_date)/i.test(firstRes.error.message || '')
+          ) {
+            usedFallbackColumns = true;
+            firstRes = await supabase
+              .from('toys')
+              .update(basePayload)
+              .eq('id', id)
+              .select(SAFE_TOYS_COLUMNS)
+              .returns<RawToyRow[]>();
+          }
 
           let data = firstRes.data;
           let updateError = firstRes.error;
@@ -675,11 +770,11 @@ export function useToys(): UseToysReturn {
               .upsert(
                 {
                   id,
-                  ...validPayload,
+                  ...(usedFallbackColumns ? basePayload : extendedPayload),
                 },
                 { onConflict: 'id' },
               )
-              .select(SAFE_TOYS_COLUMNS)
+              .select(usedFallbackColumns ? SAFE_TOYS_COLUMNS : EXTENDED_TOYS_COLUMNS)
               .returns<RawToyRow[]>();
             data = upsertRes.data;
             updateError = upsertRes.error;
@@ -693,6 +788,8 @@ export function useToys(): UseToysReturn {
 
           const updated = normalizeToyRow({
             ...savedRow,
+            purchase_price: savedRow.purchase_price ?? safePurchasePrice,
+            purchase_date: savedRow.purchase_date ?? cleanPurchaseDate,
             default_duration_hours: durationHours,
           });
           updateToysAndCache((prev) =>
@@ -718,6 +815,8 @@ export function useToys(): UseToysReturn {
                 price_weekday: Number(values.price_weekday) || 0,
                 price_weekend: Number(values.price_weekend) || 0,
                 default_duration_hours: durationHours,
+                purchase_price: safePurchasePrice,
+                purchase_date: cleanPurchaseDate,
                 stock_quantity: stockQuantity,
                 display_order: displayOrder,
                 status: values.status,

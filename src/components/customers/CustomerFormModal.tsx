@@ -1,29 +1,52 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, X } from 'lucide-react';
 import {
+  AlertTriangle,
+  CalendarDays,
+  Loader2,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  formatBRL,
+  formatRentalDatesLabel,
   formatStructuredCustomerAddress,
   isValidCpfCnpjLength,
   isValidWhatsAppPhone,
   maskCep,
   maskCpfCnpj,
   maskWhatsAppPhone,
+  PAYMENT_STATUS_META,
+  RENTAL_STATUS_META,
 } from '../../lib/formatters';
-import type { Customer, CustomerFormValues } from '../../types/database';
+import type {
+  Customer,
+  CustomerFormValues,
+  Rental,
+  Toy,
+} from '../../types/database';
 
 interface CustomerFormModalProps {
   isOpen: boolean;
   editingCustomer: Customer | null;
+  customerRentals?: Rental[];
+  toys?: Toy[];
   isSaving: boolean;
+  isDeletingCascade?: boolean;
   onClose: () => void;
   onSubmit: (values: CustomerFormValues) => Promise<void>;
+  onDeleteCustomerCascade?: (customer: Customer) => Promise<void>;
 }
 
 export function CustomerFormModal({
   isOpen,
   editingCustomer,
+  customerRentals = [],
+  toys = [],
   isSaving,
+  isDeletingCascade = false,
   onClose,
   onSubmit,
+  onDeleteCustomerCascade,
 }: CustomerFormModalProps) {
   const [fullName, setFullName] = useState('');
   const [cpfCnpj, setCpfCnpj] = useState('');
@@ -43,8 +66,29 @@ export function CustomerFormModal({
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [confirmCascadeDelete, setConfirmCascadeDelete] = useState(false);
+  const [cascadeDeleteError, setCascadeDeleteError] = useState<string | null>(
+    null,
+  );
   const [isFetchingCep, setIsFetchingCep] = useState(false);
   const lastLookedUpCepRef = useRef<string>('');
+
+  const toyMap = useMemo(() => new Map(toys.map((t) => [t.id, t])), [toys]);
+  const sortedCustomerRentals = useMemo(
+    () =>
+      [...customerRentals].sort(
+        (a, b) =>
+          new Date(b.start_date).getTime() - new Date(a.start_date).getTime(),
+      ),
+    [customerRentals],
+  );
+  const customerRentalsTotal = useMemo(
+    () =>
+      sortedCustomerRentals
+        .filter((r) => r.status !== 'cancelled')
+        .reduce((sum, r) => sum + r.total_price, 0),
+    [sortedCustomerRentals],
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -88,6 +132,8 @@ export function CustomerFormModal({
     }
     setErrors({});
     setSubmitError(null);
+    setConfirmCascadeDelete(false);
+    setCascadeDeleteError(null);
   }, [isOpen, editingCustomer]);
 
   const handleLookupCep = useCallback(async (rawCep: string) => {
@@ -208,10 +254,12 @@ export function CustomerFormModal({
               id="customer-form-title"
               className="font-display text-lg font-bold text-slate-900"
             >
-              {editingCustomer ? 'Editar Cliente' : 'Cadastrar Novo Cliente'}
+              {editingCustomer
+                ? 'Editar Cadastro do Cliente'
+                : 'Cadastrar Novo Cliente'}
             </h2>
             <p className="text-xs text-slate-500">
-              Dados fiscais, contato via WhatsApp e endereço estruturado para contratos.
+              Dados fiscais, contato via WhatsApp, endereço estruturado e histórico de contratos.
             </p>
           </div>
           <button
@@ -548,14 +596,14 @@ export function CustomerFormModal({
             <button
               type="button"
               onClick={onClose}
-              disabled={isSaving}
+              disabled={isSaving || isDeletingCascade}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              disabled={isSaving}
+              disabled={isSaving || isDeletingCascade}
               className="rounded-lg bg-[#2563eb] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
             >
               {isSaving
@@ -565,6 +613,166 @@ export function CustomerFormModal({
                   : 'Cadastrar Cliente'}
             </button>
           </div>
+
+          {editingCustomer && (
+            <div className="space-y-4 border-t border-slate-200 pt-5">
+              {/* Lista de Contratos/Reservas vinculados ao cliente */}
+              <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 font-display text-xs font-bold text-slate-900">
+                    <CalendarDays className="h-4 w-4 text-[#2563eb]" />
+                    <span>
+                      Contratos / Reservas Vinculados ({sortedCustomerRentals.length})
+                    </span>
+                  </h3>
+                  <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                    Total ativo: {formatBRL(customerRentalsTotal)}
+                  </span>
+                </div>
+
+                {sortedCustomerRentals.length === 0 ? (
+                  <p className="mt-2.5 text-xs text-slate-500">
+                    Nenhum contrato ou reserva vinculado a este cliente.
+                  </p>
+                ) : (
+                  <ul className="mt-3 max-h-48 space-y-2 overflow-y-auto pr-1">
+                    {sortedCustomerRentals.map((rental) => {
+                      const rentalMeta = RENTAL_STATUS_META[rental.status];
+                      const payMeta = PAYMENT_STATUS_META[rental.payment_status];
+                      const toyNames = rental.toy_ids
+                        .map((tid) => toyMap.get(tid)?.name ?? 'Brinquedo')
+                        .join(', ');
+
+                      return (
+                        <li
+                          key={rental.id}
+                          className="flex flex-col gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-slate-900">
+                                {rental.contract_number?.trim() ||
+                                  `#${rental.id.slice(0, 8)}`}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-mono text-slate-700 tabular-nums">
+                                {formatRentalDatesLabel(rental)}
+                              </span>
+                              <span className={`font-semibold ${rentalMeta.colorClass}`}>
+                                · {rentalMeta.label}
+                              </span>
+                              <span className={`font-medium ${payMeta.colorClass}`}>
+                                · {payMeta.label}
+                              </span>
+                            </div>
+                            {toyNames && (
+                              <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                                {toyNames}
+                              </p>
+                            )}
+                          </div>
+                          <span className="shrink-0 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                            {formatBRL(rental.total_price)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              {/* Zona de Perigo — Excluir Cliente e Histórico */}
+              {onDeleteCustomerCascade && (
+                <div className="rounded-xl border border-red-300 bg-red-50/70 p-4">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
+                    <div className="min-w-0 flex-1 space-y-2.5">
+                      <div>
+                        <h3 className="font-display text-xs font-bold text-red-800">
+                          Zona de Perigo — Excluir Cliente e Histórico
+                        </h3>
+                        <p className="mt-0.5 text-xs leading-relaxed text-red-700">
+                          A exclusão em cascata remove definitivamente o cadastro do cliente, todos os seus contratos/reservas e os lançamentos vinculados no fluxo financeiro.
+                        </p>
+                      </div>
+
+                      {cascadeDeleteError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-medium text-[#ef4444]"
+                        >
+                          {cascadeDeleteError}
+                        </div>
+                      )}
+
+                      {confirmCascadeDelete ? (
+                        <div
+                          role="alertdialog"
+                          aria-label="Confirmar exclusão em cascata do cliente"
+                          className="space-y-3 rounded-lg border border-red-400 bg-white p-3.5"
+                        >
+                          <p className="text-xs font-semibold leading-relaxed text-red-900">
+                            Tem certeza? Isso excluirá permanentemente o cadastro de{' '}
+                            {editingCustomer.full_name}, todos os contratos assinados por ele e removerá automaticamente os valores correspondentes do módulo financeiro.
+                          </p>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={isDeletingCascade}
+                              onClick={() => {
+                                setConfirmCascadeDelete(false);
+                                setCascadeDeleteError(null);
+                              }}
+                              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeletingCascade}
+                              onClick={async () => {
+                                setCascadeDeleteError(null);
+                                try {
+                                  await onDeleteCustomerCascade(editingCustomer);
+                                  onClose();
+                                } catch (err) {
+                                  setCascadeDeleteError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Erro ao executar exclusão em cascata.',
+                                  );
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#ef4444] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>
+                                {isDeletingCascade
+                                  ? 'Excluindo tudo...'
+                                  : 'Confirmar Exclusão Permanente'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isSaving || isDeletingCascade}
+                          onClick={() => setConfirmCascadeDelete(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-[#ef4444] px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>
+                            Excluir Cliente, Contratos e Lançamentos Financeiros
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </form>
       </div>
     </div>

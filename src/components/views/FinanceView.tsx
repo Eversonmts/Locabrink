@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   Copy,
@@ -8,14 +10,23 @@ import {
   Eye,
   EyeOff,
   Link2,
+  Pencil,
+  Plus,
   Receipt,
   Save,
   Search,
   ShieldCheck,
   Smartphone,
+  Trash2,
+  TrendingUp,
+  Wallet,
   Wifi,
+  Wrench,
 } from 'lucide-react';
 import {
+  FINANCIAL_NATURE_META,
+  FINANCIAL_PAYMENT_METHOD_LABELS,
+  FINANCIAL_STATUS_META,
   formatBRL,
   formatShortDate,
   PAYMENT_STATUS_META,
@@ -30,16 +41,26 @@ import {
 } from '../../lib/infinitepay';
 import type {
   Customer,
+  FinancialTransaction,
+  FinancialTransactionFormValues,
+  FinancialTransactionNature,
+  FinancialTransactionStatus,
+  FinancialTransactionType,
   PaymentGatewaysConfig,
   PaymentStatus,
   Rental,
   Toy,
 } from '../../types/database';
+import { TransactionFormModal } from '../finance/TransactionFormModal';
 
 interface FinanceViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
+  transactions: FinancialTransaction[];
+  isTransactionsLoading?: boolean;
+  isSavingTransaction?: boolean;
+  transactionsError?: string | null;
   gatewaysConfig: PaymentGatewaysConfig;
   defaultDepositPercentage?: number | null;
   isSavingGateways?: boolean;
@@ -48,6 +69,19 @@ interface FinanceViewProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onCreateTransaction: (
+    values: FinancialTransactionFormValues,
+  ) => Promise<FinancialTransaction>;
+  onUpdateTransaction: (
+    id: string,
+    values: FinancialTransactionFormValues,
+  ) => Promise<FinancialTransaction>;
+  onUpdateTransactionStatus: (
+    id: string,
+    status: FinancialTransactionStatus,
+    paidDate?: string | null,
+  ) => Promise<void>;
+  onDeleteTransaction: (id: string) => Promise<void>;
   onSaveGatewaysConfig: (config: PaymentGatewaysConfig) => Promise<void>;
   onGenerateInfinitePayLink?: (
     rentalId: string,
@@ -55,8 +89,20 @@ interface FinanceViewProps {
   ) => Promise<string>;
 }
 
-type FinanceTab = 'ledger' | 'integrations';
+type FinanceTab = 'ledger' | 'transactions' | 'roi' | 'integrations';
 type PaymentFilter = 'all' | PaymentStatus;
+type TxTypeFilter = 'all' | FinancialTransactionType;
+type TxStatusFilter = 'all' | FinancialTransactionStatus;
+type TxNatureFilter = 'all' | FinancialTransactionNature;
+type RoiFilter = 'all' | 'with_investment' | 'paid_back' | 'in_payback';
+
+function todayYmd(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
   if (!rawUrl) return false;
@@ -72,17 +118,43 @@ export function FinanceView({
   rentals,
   customers,
   toys,
+  transactions,
+  isTransactionsLoading = false,
+  isSavingTransaction = false,
+  transactionsError = null,
   gatewaysConfig,
   defaultDepositPercentage,
   isSavingGateways = false,
   onUpdatePaymentStatus,
   onApproveDepositReceipt,
+  onCreateTransaction,
+  onUpdateTransaction,
+  onUpdateTransactionStatus,
+  onDeleteTransaction,
   onSaveGatewaysConfig,
   onGenerateInfinitePayLink,
 }: FinanceViewProps) {
   const [activeTab, setActiveTab] = useState<FinanceTab>('ledger');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [search, setSearch] = useState('');
+
+  // Fluxo de Caixa (financial_transactions)
+  const [txTypeFilter, setTxTypeFilter] = useState<TxTypeFilter>('all');
+  const [txStatusFilter, setTxStatusFilter] = useState<TxStatusFilter>('all');
+  const [txNatureFilter, setTxNatureFilter] = useState<TxNatureFilter>('all');
+  const [txMonthFilter, setTxMonthFilter] = useState('');
+  const [txSearch, setTxSearch] = useState('');
+  const [txModalOpen, setTxModalOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<FinancialTransaction | null>(null);
+  const [txPrefill, setTxPrefill] =
+    useState<Partial<FinancialTransactionFormValues> | null>(null);
+  const [txFeedback, setTxFeedback] = useState<string | null>(null);
+  const [txLocalError, setTxLocalError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // ROI dos Brinquedos
+  const [roiSearch, setRoiSearch] = useState('');
+  const [roiFilter, setRoiFilter] = useState<RoiFilter>('all');
 
   // Estado local da aba Integradores de Pagamento (Standby por padrão)
   const [mpEnabled, setMpEnabled] = useState(
@@ -157,34 +229,428 @@ export function FinanceView({
 
   const summary = useMemo(() => {
     let totalBilled = 0;
-    let confirmedInflow = 0;
+    let rentalRealizedGross = 0;
     let pendingReceivables = 0;
+
+    const rentalPaidGrossById = new Map<string, number>();
+    let rentalPaidFees = 0;
+    let nonRentalPaidIncomeNet = 0;
+    let nonRentalPendingIncomeNet = 0;
+    let paidExpenses = 0;
+
+    transactions.forEach((tx) => {
+      if (tx.status === 'cancelled') return;
+      if (tx.type === 'expense') {
+        if (tx.status === 'paid') {
+          paidExpenses += tx.net_amount;
+        }
+        return;
+      }
+
+      if (tx.rental_id) {
+        if (tx.status === 'paid') {
+          rentalPaidGrossById.set(
+            tx.rental_id,
+            (rentalPaidGrossById.get(tx.rental_id) ?? 0) + tx.gross_amount,
+          );
+          rentalPaidFees += tx.fee_amount;
+        }
+      } else {
+        if (tx.status === 'paid') {
+          nonRentalPaidIncomeNet += tx.net_amount;
+        } else {
+          nonRentalPendingIncomeNet += tx.net_amount;
+        }
+      }
+    });
 
     rentals.forEach((r) => {
       if (r.status === 'cancelled' || r.payment_status === 'refunded') return;
       totalBilled += r.total_price;
+
+      let statusConfirmed = 0;
       if (r.payment_status === 'paid') {
-        confirmedInflow += r.total_price;
+        statusConfirmed = r.total_price;
       } else if (
         r.payment_status === 'deposit_paid' ||
         r.payment_status === 'partial'
       ) {
-        const { depositAmount, remainingBalance } = resolveRentalDepositBreakdown(
+        const { depositAmount } = resolveRentalDepositBreakdown(
           r,
           defaultDepositPercentage,
         );
-        confirmedInflow += depositAmount;
-        pendingReceivables += remainingBalance;
-      } else if (
-        r.payment_status === 'unpaid' ||
-        r.payment_status === 'receipt_submitted'
-      ) {
-        pendingReceivables += r.total_price;
+        statusConfirmed = depositAmount;
+      }
+
+      const txPaidGross = rentalPaidGrossById.get(r.id) ?? 0;
+      const confirmedForRental = Math.min(
+        r.total_price,
+        Math.max(statusConfirmed, txPaidGross),
+      );
+      const remainingForRental = Math.max(0, r.total_price - confirmedForRental);
+
+      rentalRealizedGross += confirmedForRental;
+      pendingReceivables += remainingForRental;
+    });
+
+    const realizedCash = Number(
+      (
+        rentalRealizedGross -
+        rentalPaidFees +
+        nonRentalPaidIncomeNet
+      ).toFixed(2),
+    );
+    const totalPendingReceivables = Number(
+      (pendingReceivables + nonRentalPendingIncomeNet).toFixed(2),
+    );
+    const netProfit = Number((realizedCash - paidExpenses).toFixed(2));
+
+    return {
+      totalBilled: Number(totalBilled.toFixed(2)),
+      realizedCash,
+      pendingReceivables: totalPendingReceivables,
+      paidExpenses: Number(paidExpenses.toFixed(2)),
+      netProfit,
+    };
+  }, [rentals, transactions, defaultDepositPercentage]);
+
+  const rentalMap = useMemo(
+    () => new Map(rentals.map((r) => [r.id, r])),
+    [rentals],
+  );
+
+  const rentalTxTotals = useMemo(() => {
+    const map = new Map<string, { count: number; paidNet: number }>();
+    transactions.forEach((tx) => {
+      if (!tx.rental_id || tx.status === 'cancelled') return;
+      const cur = map.get(tx.rental_id) ?? { count: 0, paidNet: 0 };
+      cur.count += 1;
+      if (tx.type === 'income' && tx.status === 'paid') {
+        cur.paidNet += tx.net_amount;
+      }
+      map.set(tx.rental_id, cur);
+    });
+    return map;
+  }, [transactions]);
+
+  const txSummary = useMemo(() => {
+    let paidIncomeGross = 0;
+    let paidIncomeFees = 0;
+    let paidIncomeNet = 0;
+    let paidExpenseNet = 0;
+    let pendingIncomeNet = 0;
+    let pendingExpenseNet = 0;
+    let pendingCount = 0;
+    let overdueCount = 0;
+
+    transactions.forEach((tx) => {
+      if (tx.status === 'cancelled') return;
+      if (tx.status === 'paid') {
+        if (tx.type === 'income') {
+          paidIncomeGross += tx.gross_amount;
+          paidIncomeFees += tx.fee_amount;
+          paidIncomeNet += tx.net_amount;
+        } else {
+          paidExpenseNet += tx.net_amount;
+        }
+      } else {
+        pendingCount += 1;
+        if (tx.status === 'overdue') overdueCount += 1;
+        if (tx.type === 'income') {
+          pendingIncomeNet += tx.net_amount;
+        } else {
+          pendingExpenseNet += tx.net_amount;
+        }
       }
     });
 
-    return { totalBilled, confirmedInflow, pendingReceivables };
-  }, [rentals, defaultDepositPercentage]);
+    return {
+      paidIncomeGross,
+      paidIncomeFees,
+      paidIncomeNet,
+      paidExpenseNet,
+      netCashBalance: paidIncomeNet - paidExpenseNet,
+      pendingIncomeNet,
+      pendingExpenseNet,
+      pendingCount,
+      overdueCount,
+    };
+  }, [transactions]);
+
+  const filteredTransactions = useMemo(() => {
+    const q = txSearch.trim().toLowerCase();
+    return transactions.filter((tx) => {
+      if (txTypeFilter !== 'all' && tx.type !== txTypeFilter) return false;
+      if (txStatusFilter !== 'all' && tx.status !== txStatusFilter) return false;
+      if (txNatureFilter !== 'all' && tx.nature !== txNatureFilter) return false;
+      if (txMonthFilter && !tx.due_date.startsWith(txMonthFilter)) return false;
+      if (!q) return true;
+
+      const linkedToyName = tx.toy_id
+        ? toyMap.get(tx.toy_id)?.name.toLowerCase() ?? ''
+        : '';
+      const linkedRental = tx.rental_id ? rentalMap.get(tx.rental_id) : undefined;
+      const linkedCustomerName = linkedRental
+        ? customerMap.get(linkedRental.customer_id)?.full_name.toLowerCase() ?? ''
+        : '';
+
+      return (
+        tx.description.toLowerCase().includes(q) ||
+        tx.category.toLowerCase().includes(q) ||
+        (tx.responsible_person ?? '').toLowerCase().includes(q) ||
+        linkedToyName.includes(q) ||
+        linkedCustomerName.includes(q) ||
+        (tx.rental_id ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [
+    transactions,
+    txTypeFilter,
+    txStatusFilter,
+    txNatureFilter,
+    txMonthFilter,
+    txSearch,
+    toyMap,
+    rentalMap,
+    customerMap,
+  ]);
+
+  const roiRows = useMemo(() => {
+    const rentalRevenueByToy = new Map<string, { revenue: number; count: number }>();
+
+    rentals.forEach((rental) => {
+      if (
+        rental.status === 'cancelled' ||
+        rental.payment_status === 'refunded' ||
+        rental.toy_ids.length === 0
+      ) {
+        return;
+      }
+
+      const weights = rental.toy_ids.map((tid) => {
+        const qty = Number(rental.items_quantities?.[tid] ?? 1);
+        return Number.isFinite(qty) && qty > 0 ? qty : 1;
+      });
+      const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+      if (totalWeight <= 0) return;
+
+      rental.toy_ids.forEach((tid, index) => {
+        const share = (rental.total_price * weights[index]) / totalWeight;
+        const current = rentalRevenueByToy.get(tid) ?? { revenue: 0, count: 0 };
+        current.revenue += share;
+        current.count += 1;
+        rentalRevenueByToy.set(tid, current);
+      });
+    });
+
+    const txByToy = new Map<
+      string,
+      { extraIncome: number; maintenanceExpense: number }
+    >();
+
+    transactions.forEach((tx) => {
+      if (!tx.toy_id || tx.status === 'cancelled') return;
+      const cur = txByToy.get(tx.toy_id) ?? {
+        extraIncome: 0,
+        maintenanceExpense: 0,
+      };
+      if (tx.type === 'income' && !tx.rental_id) {
+        cur.extraIncome += tx.net_amount;
+      } else if (tx.type === 'expense') {
+        cur.maintenanceExpense += tx.net_amount;
+      }
+      txByToy.set(tx.toy_id, cur);
+    });
+
+    return toys.map((toy) => {
+      const investment = Math.max(0, Number(toy.purchase_price ?? 0) || 0);
+      const rentalStats = rentalRevenueByToy.get(toy.id) ?? {
+        revenue: 0,
+        count: 0,
+      };
+      const txStats = txByToy.get(toy.id) ?? {
+        extraIncome: 0,
+        maintenanceExpense: 0,
+      };
+      const totalRevenue = Number(
+        (rentalStats.revenue + txStats.extraIncome).toFixed(2),
+      );
+      const maintenanceCost = Number(txStats.maintenanceExpense.toFixed(2));
+      const netReturn = Number((totalRevenue - maintenanceCost).toFixed(2));
+      const balanceVsInvestment = Number((netReturn - investment).toFixed(2));
+      const paybackPercent =
+        investment > 0 ? Math.round((netReturn / investment) * 100) : null;
+
+      return {
+        toy,
+        investment,
+        rentalCount: rentalStats.count,
+        totalRevenue,
+        maintenanceCost,
+        netReturn,
+        balanceVsInvestment,
+        paybackPercent,
+        isPaidBack: investment > 0 && netReturn >= investment,
+      };
+    });
+  }, [toys, rentals, transactions]);
+
+  const roiTotals = useMemo(() => {
+    let totalInvestment = 0;
+    let toysWithInvestment = 0;
+    let totalRevenue = 0;
+    let totalMaintenance = 0;
+    let totalNetReturn = 0;
+    let paidBackCount = 0;
+
+    roiRows.forEach((row) => {
+      if (row.investment > 0) {
+        totalInvestment += row.investment;
+        toysWithInvestment += 1;
+      }
+      if (row.isPaidBack) paidBackCount += 1;
+      totalRevenue += row.totalRevenue;
+      totalMaintenance += row.maintenanceCost;
+      totalNetReturn += row.netReturn;
+    });
+
+    const fleetPaybackPercent =
+      totalInvestment > 0
+        ? Math.round((totalNetReturn / totalInvestment) * 100)
+        : null;
+
+    return {
+      totalInvestment,
+      toysWithInvestment,
+      totalRevenue,
+      totalMaintenance,
+      totalNetReturn,
+      paidBackCount,
+      fleetPaybackPercent,
+    };
+  }, [roiRows]);
+
+  const filteredRoiRows = useMemo(() => {
+    const q = roiSearch.trim().toLowerCase();
+    return roiRows
+      .filter((row) => {
+        if (roiFilter === 'with_investment' && row.investment <= 0) return false;
+        if (roiFilter === 'paid_back' && !row.isPaidBack) return false;
+        if (
+          roiFilter === 'in_payback' &&
+          (row.investment <= 0 || row.isPaidBack)
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          row.toy.name.toLowerCase().includes(q) ||
+          row.toy.category.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.netReturn - a.netReturn);
+  }, [roiRows, roiFilter, roiSearch]);
+
+  const openNewTransactionModal = (
+    prefill?: Partial<FinancialTransactionFormValues>,
+  ) => {
+    setEditingTx(null);
+    setTxPrefill(prefill ?? null);
+    setTxModalOpen(true);
+  };
+
+  const openEditTransactionModal = (tx: FinancialTransaction) => {
+    setEditingTx(tx);
+    setTxPrefill(null);
+    setTxModalOpen(true);
+  };
+
+  const handleLaunchRentalToCashFlow = (rental: Rental) => {
+    const customer = customerMap.get(rental.customer_id);
+    const { depositAmount, remainingBalance } = resolveRentalDepositBreakdown(
+      rental,
+      defaultDepositPercentage,
+    );
+    const singleToyId = rental.toy_ids.length === 1 ? rental.toy_ids[0] : null;
+    const dueMatch = /^\d{4}-\d{2}-\d{2}/.exec(rental.start_date);
+    const dueDate = dueMatch ? dueMatch[0] : todayYmd();
+
+    const isDepositStep =
+      rental.payment_status === 'unpaid' ||
+      rental.payment_status === 'receipt_submitted';
+    const isBalanceStep =
+      rental.payment_status === 'deposit_paid' ||
+      rental.payment_status === 'partial';
+
+    const amount = isDepositStep
+      ? depositAmount
+      : isBalanceStep && remainingBalance > 0
+        ? remainingBalance
+        : rental.total_price;
+
+    openNewTransactionModal({
+      type: 'income',
+      nature: isDepositStep ? 'rental_deposit' : 'rental_balance',
+      category: isDepositStep ? 'Sinal / Reserva' : 'Locação de Brinquedos',
+      description: `${isDepositStep ? 'Sinal' : isBalanceStep ? 'Saldo' : 'Locação'} #${rental.id.slice(0, 8)} · ${customer?.full_name ?? 'Cliente'}`,
+      gross_amount: amount,
+      fee_amount: 0,
+      net_amount: amount,
+      payment_method: 'pix',
+      status:
+        rental.payment_status === 'receipt_submitted' ? 'pending' : 'paid',
+      due_date: dueDate,
+      paid_date:
+        rental.payment_status === 'receipt_submitted' ? null : todayYmd(),
+      rental_id: rental.id,
+      toy_id: singleToyId,
+    });
+  };
+
+  const handleSubmitTransaction = async (
+    values: FinancialTransactionFormValues,
+  ) => {
+    setTxLocalError(null);
+    setTxFeedback(null);
+    if (editingTx) {
+      await onUpdateTransaction(editingTx.id, values);
+      setTxFeedback('Movimentação financeira atualizada.');
+    } else {
+      await onCreateTransaction(values);
+      setTxFeedback('Movimentação registrada no fluxo de caixa.');
+    }
+    setActiveTab('transactions');
+    setTimeout(() => setTxFeedback(null), 3500);
+  };
+
+  const handleQuickMarkPaid = async (tx: FinancialTransaction) => {
+    setTxLocalError(null);
+    setTxFeedback(null);
+    try {
+      await onUpdateTransactionStatus(tx.id, 'paid', todayYmd());
+      setTxFeedback(`Baixa confirmada para "${tx.description}".`);
+      setTimeout(() => setTxFeedback(null), 3000);
+    } catch (err) {
+      setTxLocalError(
+        err instanceof Error ? err.message : 'Erro ao confirmar baixa.',
+      );
+    }
+  };
+
+  const handleConfirmDeleteTx = async (id: string) => {
+    setTxLocalError(null);
+    setTxFeedback(null);
+    try {
+      await onDeleteTransaction(id);
+      setConfirmDeleteId(null);
+      setTxFeedback('Movimentação removida do fluxo de caixa.');
+      setTimeout(() => setTxFeedback(null), 3000);
+    } catch (err) {
+      setTxLocalError(
+        err instanceof Error ? err.message : 'Erro ao excluir movimentação.',
+      );
+    }
+  };
 
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -326,36 +792,73 @@ export function FinanceView({
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Seções financeiras"
-          className="inline-flex items-center gap-1 self-start rounded-lg border border-slate-200 bg-white p-1"
-        >
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            role="tablist"
+            aria-label="Seções financeiras"
+            className="inline-flex flex-wrap items-center gap-1 self-start rounded-lg border border-slate-200 bg-white p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'ledger'}
+              onClick={() => setActiveTab('ledger')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'ledger'
+                  ? 'bg-[#2563eb] text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              Resumo & Locações
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'transactions'}
+              onClick={() => setActiveTab('transactions')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'transactions'
+                  ? 'bg-[#2563eb] text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              Fluxo de Caixa
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'roi'}
+              onClick={() => setActiveTab('roi')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'roi'
+                  ? 'bg-[#2563eb] text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              ROI dos Brinquedos
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'integrations'}
+              onClick={() => setActiveTab('integrations')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'integrations'
+                  ? 'bg-[#2563eb] text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              Integradores de Pagamento
+            </button>
+          </div>
+
           <button
             type="button"
-            role="tab"
-            aria-selected={activeTab === 'ledger'}
-            onClick={() => setActiveTab('ledger')}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              activeTab === 'ledger'
-                ? 'bg-[#2563eb] text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
+            onClick={() => openNewTransactionModal()}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2563eb] px-3.5 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
           >
-            Resumo & Lançamentos
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'integrations'}
-            onClick={() => setActiveTab('integrations')}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              activeTab === 'integrations'
-                ? 'bg-[#2563eb] text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            Integradores de Pagamento
+            <Plus className="h-4 w-4" />
+            <span>Nova Movimentação</span>
           </button>
         </div>
       </div>
@@ -365,13 +868,13 @@ export function FinanceView({
           {/* Resumo Financeiro */}
           <section
             aria-label="Resumo financeiro"
-            className="grid grid-cols-1 gap-4 sm:grid-cols-3"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
           >
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium text-slate-500">
                 Total Faturado
               </p>
-              <p className="mt-2 font-display text-3xl font-bold text-slate-900 tabular-nums">
+              <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums sm:text-3xl">
                 {formatBRL(summary.totalBilled)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
@@ -381,25 +884,41 @@ export function FinanceView({
 
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium text-slate-500">
-                Recebimentos Pendentes
+                Caixa Realizado
               </p>
-              <p className="mt-2 font-display text-3xl font-bold text-amber-700 tabular-nums">
-                {formatBRL(summary.pendingReceivables)}
+              <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums sm:text-3xl">
+                {formatBRL(summary.realizedCash)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
-                Locações em aberto ou com sinal parcial
+                Sinais, quitações e entradas líquidas pagas
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium text-slate-500">
-                Entradas Confirmadas
+                A Receber Futuro
               </p>
-              <p className="mt-2 font-display text-3xl font-bold text-emerald-700 tabular-nums">
-                {formatBRL(summary.confirmedInflow)}
+              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums sm:text-3xl">
+                {formatBRL(summary.pendingReceivables)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
-                Locações integralmente liquidadas
+                Saldos pendentes de locações e títulos em aberto
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs font-medium text-slate-500">
+                Lucro Líquido
+              </p>
+              <p
+                className={`mt-2 font-display text-2xl font-bold tabular-nums sm:text-3xl ${
+                  summary.netProfit >= 0 ? 'text-[#2563eb]' : 'text-[#ef4444]'
+                }`}
+              >
+                {formatBRL(summary.netProfit)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Caixa realizado menos {formatBRL(summary.paidExpenses)} em saídas pagas
               </p>
             </div>
           </section>
@@ -505,6 +1024,17 @@ export function FinanceView({
                             </div>
                             <div className="font-mono text-[11px] text-slate-400">
                               #{rental.id.slice(0, 8)}
+                              {(() => {
+                                const linked = rentalTxTotals.get(rental.id);
+                                if (!linked) return null;
+                                return (
+                                  <span className="ml-2 text-emerald-700">
+                                    · {linked.count}{' '}
+                                    {linked.count === 1 ? 'lanç.' : 'lançs.'} (
+                                    {formatBRL(linked.paidNet)})
+                                  </span>
+                                );
+                              })()}
                             </div>
                           </td>
                           <td className="max-w-xs truncate px-4 py-3 text-xs text-slate-600">
@@ -532,6 +1062,19 @@ export function FinanceView({
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
+                              {rental.status !== 'cancelled' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleLaunchRentalToCashFlow(rental)
+                                  }
+                                  title="Registrar entrada desta locação no Fluxo de Caixa"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  <Wallet className="h-3.5 w-3.5 text-[#2563eb]" />
+                                  <span>Lançar Caixa</span>
+                                </button>
+                              )}
                               {isSafeHttpOrHttpsUrl(rental.payment_receipt_url) && (
                                 <a
                                   href={rental.payment_receipt_url}
@@ -659,6 +1202,637 @@ export function FinanceView({
                                 </button>
                               )}
                             </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      ) : activeTab === 'transactions' ? (
+        <>
+          {/* KPIs do Fluxo de Caixa */}
+          <section
+            aria-label="Indicadores do fluxo de caixa"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Entradas Líquidas (Pagas)
+                </p>
+                <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums">
+                {formatBRL(txSummary.paidIncomeNet)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Bruto {formatBRL(txSummary.paidIncomeGross)} · Taxas{' '}
+                {formatBRL(txSummary.paidIncomeFees)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Saídas Pagas
+                </p>
+                <ArrowUpRight className="h-4 w-4 text-[#ef4444]" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-[#ef4444] tabular-nums">
+                {formatBRL(txSummary.paidExpenseNet)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Despesas, manutenção, equipe e retiradas
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Saldo Líquido em Caixa (Lucro Líquido)
+                </p>
+                <Wallet className="h-4 w-4 text-[#2563eb]" />
+              </div>
+              <p
+                className={`mt-2 font-display text-2xl font-bold tabular-nums ${
+                  txSummary.netCashBalance >= 0
+                    ? 'text-slate-900'
+                    : 'text-[#ef4444]'
+                }`}
+              >
+                {formatBRL(txSummary.netCashBalance)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Entradas pagas menos saídas pagas
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs font-medium text-slate-500">
+                A Receber / A Pagar (Aberto)
+              </p>
+              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums">
+                {formatBRL(txSummary.pendingIncomeNet)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                {txSummary.pendingCount} pendente(s) · {txSummary.overdueCount}{' '}
+                em atraso · Saídas {formatBRL(txSummary.pendingExpenseNet)}
+              </p>
+            </div>
+          </section>
+
+          {(transactionsError || txLocalError) && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 px-4 py-3 text-xs font-medium text-[#ef4444]"
+            >
+              {txLocalError || transactionsError}
+            </div>
+          )}
+
+          {txFeedback && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+              {txFeedback}
+            </div>
+          )}
+
+          {/* Filtros do Fluxo de Caixa */}
+          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-[#f8fafc] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'Todos' },
+                    { id: 'income', label: 'Entradas' },
+                    { id: 'expense', label: 'Saídas' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTxTypeFilter(item.id)}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      txTypeFilter === item.id
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                aria-label="Filtrar por status da movimentação"
+                value={txStatusFilter}
+                onChange={(e) =>
+                  setTxStatusFilter(e.target.value as TxStatusFilter)
+                }
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:border-[#2563eb] focus:outline-none"
+              >
+                <option value="all">Todos os status</option>
+                <option value="paid">Pago</option>
+                <option value="pending">Pendente</option>
+                <option value="overdue">Atrasado</option>
+                <option value="cancelled">Cancelado</option>
+              </select>
+
+              <select
+                aria-label="Filtrar por natureza"
+                value={txNatureFilter}
+                onChange={(e) =>
+                  setTxNatureFilter(e.target.value as TxNatureFilter)
+                }
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:border-[#2563eb] focus:outline-none"
+              >
+                <option value="all">Todas as naturezas</option>
+                {(
+                  Object.entries(FINANCIAL_NATURE_META) as Array<
+                    [FinancialTransactionNature, { label: string }]
+                  >
+                ).map(([key, meta]) => (
+                  <option key={key} value={key}>
+                    {meta.label}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="month"
+                aria-label="Filtrar por mês"
+                value={txMonthFilter}
+                onChange={(e) => setTxMonthFilter(e.target.value)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-700 focus:border-[#2563eb] focus:outline-none"
+              />
+            </div>
+
+            <div className="relative w-full lg:w-72">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={txSearch}
+                onChange={(e) => setTxSearch(e.target.value)}
+                placeholder="Buscar descrição, responsável ou brinquedo..."
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563eb] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Lançamentos do Fluxo de Caixa ({filteredTransactions.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Controle central de receitas, taxas de maquininha, manutenção de ativos e despesas.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openNewTransactionModal()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#2563eb]" />
+                <span>Registrar Movimentação</span>
+              </button>
+            </div>
+
+            {isTransactionsLoading && transactions.length === 0 ? (
+              <div className="px-6 py-10 text-center text-sm text-slate-500">
+                Carregando movimentações financeiras...
+              </div>
+            ) : filteredTransactions.length === 0 ? (
+              <div className="px-6 py-10 text-center">
+                <p className="text-sm text-slate-500">
+                  Nenhuma movimentação encontrada para os filtros atuais.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openNewTransactionModal()}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Registrar primeira movimentação</span>
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
+                      <th className="px-5 py-3">Vencimento / Pagto</th>
+                      <th className="px-4 py-3">Descrição & Categoria</th>
+                      <th className="px-4 py-3">Vínculo / Responsável</th>
+                      <th className="px-4 py-3">Forma</th>
+                      <th className="px-4 py-3 text-right">Valor Líquido</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredTransactions.map((tx) => {
+                      const statusMeta = FINANCIAL_STATUS_META[tx.status];
+                      const natureMeta = FINANCIAL_NATURE_META[tx.nature];
+                      const linkedToy = tx.toy_id
+                        ? toyMap.get(tx.toy_id)
+                        : undefined;
+                      const linkedRental = tx.rental_id
+                        ? rentalMap.get(tx.rental_id)
+                        : undefined;
+                      const linkedCustomer = linkedRental
+                        ? customerMap.get(linkedRental.customer_id)
+                        : undefined;
+
+                      return (
+                        <tr key={tx.id} className="hover:bg-slate-50">
+                          <td className="px-5 py-3 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                            <div>{formatShortDate(tx.due_date)}</div>
+                            {tx.paid_date && (
+                              <div className="text-[11px] text-emerald-700">
+                                Pago {formatShortDate(tx.paid_date)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-slate-900">
+                              {tx.description}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              {tx.category}
+                              {natureMeta ? ` · ${natureMeta.label}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            {linkedRental && (
+                              <div className="font-medium text-slate-800">
+                                Locação #{linkedRental.id.slice(0, 8)}
+                                {linkedCustomer
+                                  ? ` · ${linkedCustomer.full_name}`
+                                  : ''}
+                              </div>
+                            )}
+                            {linkedToy && (
+                              <div className="text-slate-600">
+                                Brinquedo: {linkedToy.name}
+                              </div>
+                            )}
+                            {tx.responsible_person && (
+                              <div className="text-slate-500">
+                                Resp.: {tx.responsible_person}
+                              </div>
+                            )}
+                            {!linkedRental &&
+                              !linkedToy &&
+                              !tx.responsible_person && (
+                                <span className="text-slate-400">—</span>
+                              )}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
+                            {FINANCIAL_PAYMENT_METHOD_LABELS[tx.payment_method] ??
+                              tx.payment_method}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                            <div
+                              className={`font-semibold ${
+                                tx.type === 'income'
+                                  ? 'text-emerald-700'
+                                  : 'text-[#ef4444]'
+                              }`}
+                            >
+                              {tx.type === 'income' ? '+' : '-'}
+                              {formatBRL(tx.net_amount)}
+                            </div>
+                            {tx.fee_amount > 0 && (
+                              <div className="text-[11px] text-slate-400">
+                                Bruto {formatBRL(tx.gross_amount)} · Taxa{' '}
+                                {formatBRL(tx.fee_amount)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`text-xs font-medium ${statusMeta.colorClass}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {(tx.status === 'pending' ||
+                                tx.status === 'overdue') && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleQuickMarkPaid(tx)}
+                                  title="Dar baixa como pago hoje"
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  <span>Dar Baixa</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditTransactionModal(tx)}
+                                title="Editar movimentação"
+                                className="inline-flex items-center rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              {confirmDeleteId === tx.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleConfirmDeleteTx(tx.id)
+                                    }
+                                    className="rounded-md bg-[#ef4444] px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-600"
+                                  >
+                                    Confirmar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded-md border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                                  >
+                                    Não
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(tx.id)}
+                                  title="Excluir movimentação"
+                                  className="inline-flex items-center rounded-md border border-slate-200 p-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-[#ef4444]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      ) : activeTab === 'roi' ? (
+        <>
+          {/* KPIs de ROI da Frota */}
+          <section
+            aria-label="Resumo de ROI da frota"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Investimento na Frota
+                </p>
+                <TrendingUp className="h-4 w-4 text-[#2563eb]" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums">
+                {formatBRL(roiTotals.totalInvestment)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                {roiTotals.toysWithInvestment} de {toys.length} brinquedos com
+                custo cadastrado
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs font-medium text-slate-500">
+                Receita Atribuída
+              </p>
+              <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums">
+                {formatBRL(roiTotals.totalRevenue)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Locações ativas/concluídas + receitas avulsas
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Manutenção & Custos
+                </p>
+                <Wrench className="h-4 w-4 text-amber-600" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums">
+                {formatBRL(roiTotals.totalMaintenance)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Despesas do caixa vinculadas aos brinquedos
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs font-medium text-slate-500">
+                Payback Geral da Frota
+              </p>
+              <p className="mt-2 font-display text-2xl font-bold text-[#2563eb] tabular-nums">
+                {roiTotals.fleetPaybackPercent !== null
+                  ? `${roiTotals.fleetPaybackPercent}%`
+                  : '—'}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Retorno líquido {formatBRL(roiTotals.totalNetReturn)} ·{' '}
+                {roiTotals.paidBackCount} quitado(s)
+              </p>
+            </div>
+          </section>
+
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-white p-1">
+              {(
+                [
+                  { id: 'all', label: 'Todos os Brinquedos' },
+                  { id: 'with_investment', label: 'Com Investimento' },
+                  { id: 'paid_back', label: 'Quitados (>= 100%)' },
+                  { id: 'in_payback', label: 'Em Payback' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRoiFilter(tab.id)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    roiFilter === tab.id
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={roiSearch}
+                onChange={(e) => setRoiSearch(e.target.value)}
+                placeholder="Buscar brinquedo ou categoria..."
+                className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563eb] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="border-b border-slate-200 px-5 py-4">
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Retorno sobre Investimento (ROI) por Brinquedo
+              </h2>
+              <p className="text-xs text-slate-500">
+                Cadastre o valor de compra no Inventário e vincule manutenções no Fluxo de Caixa para acompanhar o payback de cada item.
+              </p>
+            </div>
+
+            {filteredRoiRows.length === 0 ? (
+              <div className="px-6 py-10 text-center text-sm text-slate-500">
+                Nenhum brinquedo encontrado para os filtros selecionados.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
+                      <th className="px-5 py-3">Brinquedo / Aquisição</th>
+                      <th className="px-4 py-3 text-right">Investimento</th>
+                      <th className="px-4 py-3 text-right">Receita</th>
+                      <th className="px-4 py-3 text-right">Manutenção</th>
+                      <th className="px-4 py-3 text-right">Retorno Líquido</th>
+                      <th className="px-4 py-3">Payback</th>
+                      <th className="px-5 py-3 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredRoiRows.map((row) => {
+                      const barWidth =
+                        row.paybackPercent !== null
+                          ? Math.max(0, Math.min(100, row.paybackPercent))
+                          : 0;
+
+                      return (
+                        <tr key={row.toy.id} className="hover:bg-slate-50">
+                          <td className="px-5 py-3">
+                            <div className="font-medium text-slate-900">
+                              {row.toy.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {row.toy.category}
+                              {row.toy.purchase_date
+                                ? ` · Compra ${formatShortDate(row.toy.purchase_date)}`
+                                : ''}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                            {row.investment > 0
+                              ? formatBRL(row.investment)
+                              : 'Não informado'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-emerald-700">
+                              {formatBRL(row.totalRevenue)}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {row.rentalCount}{' '}
+                              {row.rentalCount === 1 ? 'locação' : 'locações'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs text-[#ef4444] tabular-nums whitespace-nowrap">
+                            {row.maintenanceCost > 0
+                              ? `-${formatBRL(row.maintenanceCost)}`
+                              : formatBRL(0)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
+                            <span
+                              className={
+                                row.netReturn >= 0
+                                  ? 'text-slate-900'
+                                  : 'text-[#ef4444]'
+                              }
+                            >
+                              {formatBRL(row.netReturn)}
+                            </span>
+                            {row.investment > 0 && (
+                              <div
+                                className={`text-[11px] font-normal ${
+                                  row.balanceVsInvestment >= 0
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {row.balanceVsInvestment >= 0
+                                  ? `Lucro +${formatBRL(row.balanceVsInvestment)}`
+                                  : `Falta ${formatBRL(Math.abs(row.balanceVsInvestment))}`}
+                              </div>
+                            )}
+                          </td>
+                          <td className="min-w-[140px] px-4 py-3">
+                            {row.paybackPercent === null ? (
+                              <span className="text-xs text-slate-400">
+                                Sem custo base
+                              </span>
+                            ) : (
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px] font-medium">
+                                  <span
+                                    className={
+                                      row.isPaidBack
+                                        ? 'text-emerald-700'
+                                        : 'text-slate-700'
+                                    }
+                                  >
+                                    {row.isPaidBack
+                                      ? 'Quitado / Lucro'
+                                      : 'Em Payback'}
+                                  </span>
+                                  <span className="font-mono tabular-nums text-slate-600">
+                                    {row.paybackPercent}%
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      row.isPaidBack
+                                        ? 'bg-emerald-600'
+                                        : 'bg-[#2563eb]'
+                                    }`}
+                                    style={{ width: `${barWidth}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openNewTransactionModal({
+                                  type: 'expense',
+                                  nature: 'asset_maintenance',
+                                  category: 'Manutenção de Brinquedo',
+                                  description: `Manutenção · ${row.toy.name}`,
+                                  toy_id: row.toy.id,
+                                  status: 'paid',
+                                  due_date: todayYmd(),
+                                  paid_date: todayYmd(),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Wrench className="h-3.5 w-3.5 text-amber-600" />
+                              <span>Lançar Manutenção</span>
+                            </button>
                           </td>
                         </tr>
                       );
@@ -985,6 +2159,22 @@ export function FinanceView({
           </div>
         </form>
       )}
+
+      <TransactionFormModal
+        isOpen={txModalOpen}
+        editingTransaction={editingTx}
+        prefill={txPrefill}
+        rentals={rentals}
+        customers={customers}
+        toys={toys}
+        isSaving={isSavingTransaction}
+        onClose={() => {
+          setTxModalOpen(false);
+          setEditingTx(null);
+          setTxPrefill(null);
+        }}
+        onSubmit={handleSubmitTransaction}
+      />
     </div>
   );
 }

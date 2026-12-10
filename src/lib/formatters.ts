@@ -1,4 +1,11 @@
-import type { PaymentStatus, RentalStatus, ToyStatus } from '../types/database';
+import type {
+  FinancialPaymentMethod,
+  FinancialTransactionNature,
+  FinancialTransactionStatus,
+  PaymentStatus,
+  RentalStatus,
+  ToyStatus,
+} from '../types/database';
 
 const brlFormatter = new Intl.NumberFormat('pt-BR', {
   style: 'currency',
@@ -105,6 +112,42 @@ export const PAYMENT_STATUS_META: Record<
   },
   unpaid: { label: 'Em aberto', colorClass: 'text-[#ef4444]' },
   refunded: { label: 'Estornado', colorClass: 'text-slate-500' },
+};
+
+export const FINANCIAL_NATURE_META: Record<
+  FinancialTransactionNature,
+  { label: string; defaultType: 'income' | 'expense' }
+> = {
+  rental_deposit: { label: 'Sinal de Locação', defaultType: 'income' },
+  rental_balance: { label: 'Saldo / Quitação Locação', defaultType: 'income' },
+  extra_fee: { label: 'Taxa Extra / Hora Adicional', defaultType: 'income' },
+  operational: { label: 'Operacional Geral', defaultType: 'income' },
+  variable_cost: { label: 'Custo Variável (Frete / Monitor)', defaultType: 'expense' },
+  fixed_expense: { label: 'Despesa Fixa (Aluguel / Luz / Sistema)', defaultType: 'expense' },
+  asset_maintenance: { label: 'Manutenção / Reparo de Brinquedo', defaultType: 'expense' },
+  owner_draw: { label: 'Retirada / Pró-labore', defaultType: 'expense' },
+};
+
+export const FINANCIAL_PAYMENT_METHOD_LABELS: Record<
+  FinancialPaymentMethod,
+  string
+> = {
+  pix: 'Pix',
+  credit_card: 'Cartão de Crédito',
+  debit_card: 'Cartão de Débito',
+  cash: 'Dinheiro',
+  boleto: 'Boleto',
+  transfer: 'Transferência / TED',
+};
+
+export const FINANCIAL_STATUS_META: Record<
+  FinancialTransactionStatus,
+  { label: string; colorClass: string }
+> = {
+  paid: { label: 'Pago', colorClass: 'text-emerald-700' },
+  pending: { label: 'Pendente', colorClass: 'text-amber-700' },
+  overdue: { label: 'Atrasado', colorClass: 'text-[#ef4444]' },
+  cancelled: { label: 'Cancelado', colorClass: 'text-slate-400' },
 };
 
 export function normalizeDepositPercentage(

@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import {
   formatBRL,
@@ -26,7 +27,6 @@ import {
   resolveRentalDepositBreakdown,
 } from '../../lib/formatters';
 import {
-  addDaysToYmd,
   addHoursToDateAndTime,
   calculateContractAdjustedTotal,
   calculateMultiDateRentalPricing,
@@ -62,6 +62,7 @@ interface AdminRentalEditViewProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onDeleteRental?: (rentalId: string) => Promise<void>;
   onBackToRentals: () => void;
   onOpenContracts: () => void;
 }
@@ -84,6 +85,7 @@ export function AdminRentalEditView({
   settings,
   onUpdateRental,
   onApproveDepositReceipt,
+  onDeleteRental,
   onBackToRentals,
   onOpenContracts,
 }: AdminRentalEditViewProps) {
@@ -130,6 +132,9 @@ export function AdminRentalEditView({
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isValidatingReceipt, setIsValidatingReceipt] = useState(false);
   const [receiptFeedback, setReceiptFeedback] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!rental) return;
@@ -164,6 +169,8 @@ export function AdminRentalEditView({
     setSaveError(null);
     setSavedSuccess(false);
     setReceiptFeedback(null);
+    setConfirmDelete(false);
+    setDeleteError(null);
   }, [rental?.id, defaultDurationHours, settings?.default_deposit_percentage]);
 
   const handleStartDateChange = (nextDate: string) => {
@@ -343,17 +350,7 @@ export function AdminRentalEditView({
         items_quantities: rental.items_quantities ?? null,
         start_date: startIso,
         end_date: endIso,
-        event_dates: Array.isArray(rental.event_dates) && rental.event_dates.length > 0
-          ? (() => {
-              const previousStartDate = extractLocalDateInput(rental.start_date);
-              const dayOffset = Math.round(
-                (Date.parse(`${startDate}T00:00:00Z`) -
-                  Date.parse(`${previousStartDate}T00:00:00Z`)) /
-                  86400000,
-              );
-              return rental.event_dates.map((date) => addDaysToYmd(date, dayOffset));
-            })()
-          : rental.event_dates ?? null,
+        event_dates: rental.event_dates ?? null,
         event_address: rental.event_address ?? null,
         delivery_notes: rental.delivery_notes ?? null,
         contract_number: rental.contract_number ?? null,
@@ -405,6 +402,24 @@ export function AdminRentalEditView({
       );
     } finally {
       setIsValidatingReceipt(false);
+    }
+  };
+
+  const handleConfirmDeleteRental = async () => {
+    if (!onDeleteRental || !rental) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteRental(rental.id);
+      onOpenContracts();
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir este contrato.',
+      );
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -1073,6 +1088,75 @@ export function AdminRentalEditView({
               O novo valor total e os horários atualizados serão aplicados imediatamente ao PDF do contrato e ao portal do cliente para assinatura e pagamento via Pix.
             </p>
           </div>
+
+          {onDeleteRental && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 p-5">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-sm font-bold text-red-900">
+                    Zona de Perigo — Excluir Contrato / Reserva
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-red-800">
+                    Remove permanentemente este contrato e exclui os lançamentos financeiros vinculados a ele no módulo financeiro.
+                  </p>
+                </div>
+              </div>
+
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmDelete(true);
+                  }}
+                  className="mt-4 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 text-xs font-semibold text-[#ef4444] transition-colors hover:bg-red-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Excluir Contrato / Reserva</span>
+                </button>
+              ) : (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirmar exclusão do contrato"
+                  className="mt-4 space-y-2.5 rounded-lg border border-red-300 bg-white p-3"
+                >
+                  <p className="text-xs font-medium text-red-900">
+                    Tem certeza? Todos os valores deste contrato serão removidos do Caixa Realizado, A Receber Futuro e Lucro Líquido.
+                  </p>
+                  {deleteError && (
+                    <p className="text-xs font-medium text-[#ef4444]">
+                      {deleteError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => void handleConfirmDeleteRental()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ef4444] px-3 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>
+                        {isDeleting ? 'Excluindo...' : 'Confirmar Exclusão'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        setDeleteError(null);
+                      }}
+                      className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </aside>
       </form>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   Check,
@@ -20,6 +21,7 @@ import {
   Printer,
   Receipt,
   ShieldCheck,
+  Trash2,
   Truck,
   X,
 } from 'lucide-react';
@@ -82,6 +84,7 @@ interface ContractDossierModalProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onDeleteRental?: (rentalId: string) => Promise<void>;
 }
 
 const STATUS_SELECT_OPTIONS: { value: RentalStatus; label: string }[] = [
@@ -142,6 +145,7 @@ export function ContractDossierModal({
   onSaveDeliveryChecklist,
   onUpdateRental,
   onApproveDepositReceipt,
+  onDeleteRental,
 }: ContractDossierModalProps) {
   const [customClause, setCustomClause] = useState<string>(
     settings.pre_rental_contract_template || settings.default_contract_clause,
@@ -174,6 +178,11 @@ export function ContractDossierModal({
 
   const [activeChecklistMode, setActiveChecklistMode] =
     useState<DeliveryType | null>(null);
+  const [confirmDeleteRental, setConfirmDeleteRental] = useState(false);
+  const [isDeletingRental, setIsDeletingRental] = useState(false);
+  const [deleteRentalError, setDeleteRentalError] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     setCustomClause(
@@ -195,6 +204,8 @@ export function ContractDossierModal({
     setDepositError(null);
     setReceiptActionError(null);
     setReceiptActionSuccess(null);
+    setConfirmDeleteRental(false);
+    setDeleteRentalError(null);
   }, [
     rental.id,
     rental.deposit_percentage,
@@ -387,6 +398,24 @@ export function ContractDossierModal({
       );
     } finally {
       setIsValidatingReceipt(false);
+    }
+  };
+
+  const handleConfirmDeleteRental = async () => {
+    if (!onDeleteRental) return;
+    setIsDeletingRental(true);
+    setDeleteRentalError(null);
+    try {
+      await onDeleteRental(rental.id);
+      onClose();
+    } catch (err) {
+      setDeleteRentalError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir o contrato/reserva.',
+      );
+    } finally {
+      setIsDeletingRental(false);
     }
   };
 
@@ -591,8 +620,82 @@ export function ContractDossierModal({
                   <span>Ajustar Valores / Horários</span>
                 </button>
               )}
+
+              {onDeleteRental && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteRentalError(null);
+                    setConfirmDeleteRental((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-[#ef4444] transition-colors hover:bg-red-100 whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Excluir Contrato / Reserva</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {confirmDeleteRental && onDeleteRental && (
+            <div
+              role="alertdialog"
+              aria-labelledby="dossier-delete-title"
+              className="mt-4 rounded-xl border border-[#ef4444]/40 bg-red-50/90 p-4"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p
+                    id="dossier-delete-title"
+                    className="text-xs font-bold text-red-900"
+                  >
+                    Excluir Contrato / Reserva {contractRefLabel}
+                  </p>
+                  <p className="text-xs leading-relaxed text-red-800">
+                    Tem certeza? Isso excluirá permanentemente o contrato de{' '}
+                    <strong>{fallbackCustomer.full_name}</strong>, removerá todas
+                    as movimentações financeiras vinculadas a ele e recalculará
+                    imediatamente o Caixa Realizado, A Receber Futuro e Lucro
+                    Líquido.
+                  </p>
+
+                  {deleteRentalError && (
+                    <p className="text-xs font-semibold text-[#ef4444]">
+                      {deleteRentalError}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isDeletingRental}
+                      onClick={() => void handleConfirmDeleteRental()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ef4444] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-red-600 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>
+                        {isDeletingRental
+                          ? 'Excluindo contrato...'
+                          : 'Confirmar Exclusão do Contrato'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeletingRental}
+                      onClick={() => {
+                        setConfirmDeleteRental(false);
+                        setDeleteRentalError(null);
+                      }}
+                      className="inline-flex h-8 items-center rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Seção A2 — Sinal de Entrada (%) & Conferência de Comprovante */}

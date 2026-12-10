@@ -22,6 +22,7 @@ import { CartProvider } from './context/CartContext';
 import { lookupCustomerByCpfSupabase, useCustomers } from './hooks/useCustomers';
 import { useDeliveries } from './hooks/useDeliveries';
 import { useFinancialData } from './hooks/useFinancial';
+import { useFinancialTransactions } from './hooks/useFinancialTransactions';
 import { useNotifications } from './hooks/useNotifications';
 import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
@@ -34,6 +35,7 @@ import {
 } from './lib/supabase';
 import type {
   AdminSection,
+  Customer,
   CustomerFormValues,
   Rental,
   TeamProfile,
@@ -204,6 +206,7 @@ export default function App() {
     createCustomer,
     updateCustomer,
     deleteCustomer,
+    deleteCustomerCascade,
     clearError: clearCustomersError,
   } = useCustomers();
 
@@ -216,6 +219,8 @@ export default function App() {
     updateRental,
     updateRentalStatus,
     updatePaymentStatus,
+    deleteRental,
+    removeRentalsLocally,
     markContractSigned,
     submitPaymentReceipt,
     approveDepositReceipt,
@@ -224,6 +229,19 @@ export default function App() {
     generateInfinitePayLink,
     verifyInfinitePayReturn,
   } = useFinancialData();
+
+  const {
+    transactions,
+    isLoading: isTransactionsLoading,
+    isSaving: isTransactionsSaving,
+    error: transactionsError,
+    refreshTransactions,
+    createTransaction,
+    updateTransaction,
+    updateTransactionStatus,
+    deleteTransaction,
+    deleteTransactionsByRentalIds,
+  } = useFinancialTransactions();
 
   const {
     deliveries,
@@ -642,6 +660,44 @@ export default function App() {
     return result;
   };
 
+  const handleDeleteCustomerCascade = async (customer: Customer) => {
+    const linkedRentalIds = rentals
+      .filter((r) => r.customer_id === customer.id)
+      .map((r) => r.id);
+
+    const { deletedRentalIds } = await deleteCustomerCascade(
+      customer.id,
+      linkedRentalIds,
+    );
+
+    if (deletedRentalIds.length > 0) {
+      await deleteTransactionsByRentalIds(deletedRentalIds);
+      removeRentalsLocally(deletedRentalIds);
+    }
+
+    await Promise.all([
+      refreshCustomers(),
+      refreshFinancial(),
+      refreshTransactions(),
+      refreshDeliveries(),
+      refreshNotifications(),
+    ]);
+  };
+
+  const handleDeleteRental = async (rentalId: string) => {
+    // 1. Remove linhas vinculadas em financial_transactions primeiro
+    await deleteTransactionsByRentalIds([rentalId]);
+    // 2. Exclui o contrato/reserva em rentals
+    await deleteRental(rentalId);
+    // 3. Recarrega módulos vinculados para recálculo imediato dos KPIs
+    await Promise.all([
+      refreshFinancial(),
+      refreshTransactions(),
+      refreshDeliveries(),
+      refreshNotifications(),
+    ]);
+  };
+
   /* --------------------------------------------------------------------------
    * ROTAS PÚBLICAS ISOLADAS (Zero componentes/rotas /admin/* expostos aqui)
    * -------------------------------------------------------------------------- */
@@ -889,6 +945,7 @@ export default function App() {
             onCreateCustomer={createCustomer}
             onUpdateCustomer={updateCustomer}
             onDeleteCustomer={deleteCustomer}
+            onDeleteCustomerCascade={handleDeleteCustomerCascade}
             externalCreateOpen={customerCreateOpen}
             onCloseExternalCreate={() => setCustomerCreateOpen(false)}
           />
@@ -903,6 +960,7 @@ export default function App() {
             settings={settings}
             onUpdateRental={updateRental}
             onApproveDepositReceipt={approveDepositReceipt}
+            onDeleteRental={handleDeleteRental}
             onBackToRentals={() => handleSelectSection('reservas')}
             onOpenContracts={() => handleSelectSection('contratos')}
           />
@@ -942,6 +1000,7 @@ export default function App() {
             onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={updateRental}
             onApproveDepositReceipt={approveDepositReceipt}
+            onDeleteRental={handleDeleteRental}
           />
         )}
 
@@ -964,6 +1023,10 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            transactions={transactions}
+            isTransactionsLoading={isTransactionsLoading}
+            isSavingTransaction={isTransactionsSaving}
+            transactionsError={transactionsError}
             gatewaysConfig={settings.payment_gateways_config}
             defaultDepositPercentage={settings.default_deposit_percentage}
             isSavingGateways={isSavingGateways}
@@ -971,6 +1034,10 @@ export default function App() {
               void updatePaymentStatus(id, status);
             }}
             onApproveDepositReceipt={approveDepositReceipt}
+            onCreateTransaction={createTransaction}
+            onUpdateTransaction={updateTransaction}
+            onUpdateTransactionStatus={updateTransactionStatus}
+            onDeleteTransaction={deleteTransaction}
             onSaveGatewaysConfig={savePaymentGateways}
             onGenerateInfinitePayLink={handleGenerateInfinitePayLink}
           />
@@ -992,6 +1059,7 @@ export default function App() {
                 refreshToyCategories(),
                 refreshCustomers(),
                 refreshFinancial(),
+                refreshTransactions(),
                 refreshDeliveries(),
                 refreshNotifications(),
               ]);

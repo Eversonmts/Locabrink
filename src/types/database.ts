@@ -35,6 +35,8 @@ export interface ToyFormValues {
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
+  purchase_price?: number | null;
+  purchase_date?: string | null;
   status: ToyStatus;
   photos: string[];
 }
@@ -70,6 +72,8 @@ export interface Toy {
   price_weekday: number;
   price_weekend: number;
   default_duration_hours: number;
+  purchase_price?: number | null;
+  purchase_date?: string | null;
   dimensions?: string | null;
   status: ToyStatus;
   images?: string[];
@@ -287,28 +291,6 @@ export interface DeliveryCheckedItem {
   toyName?: string;
 }
 
-export interface DeliveryDatabaseRecord {
-  id: string;
-  rental_id: string | null;
-  driver_id: string | null;
-  type: DeliveryType;
-  scheduled_date: string;
-  scheduled_time: string | null;
-  status: string | null;
-  checklist: DeliveryCheckedItem[] | null;
-  proof_photo_url: string | null;
-  client_signature_url: string | null;
-  driver_notes: string | null;
-  operator_id: string | null;
-  operator_name: string | null;
-  operator_signature_url: string | null;
-  signed_at: string | null;
-  completed_at: string | null;
-  created_at: string | null;
-  updated_at: string | null;
-  tenant_id: string;
-}
-
 export interface DeliveryRecord {
   id: string;
   rental_id: string;
@@ -323,6 +305,71 @@ export interface DeliveryRecord {
   proof_photo_url: string | null;
   created_at: string;
   updated_at?: string;
+}
+
+export type FinancialTransactionType = 'income' | 'expense';
+
+export type FinancialTransactionNature =
+  | 'operational'
+  | 'rental_deposit'
+  | 'rental_balance'
+  | 'extra_fee'
+  | 'variable_cost'
+  | 'fixed_expense'
+  | 'asset_maintenance'
+  | 'owner_draw';
+
+export type FinancialPaymentMethod =
+  | 'pix'
+  | 'credit_card'
+  | 'debit_card'
+  | 'cash'
+  | 'boleto'
+  | 'transfer';
+
+export type FinancialTransactionStatus =
+  | 'pending'
+  | 'paid'
+  | 'overdue'
+  | 'cancelled';
+
+export interface FinancialTransaction {
+  id: string;
+  type: FinancialTransactionType;
+  nature: FinancialTransactionNature;
+  category: string;
+  description: string;
+  gross_amount: number;
+  fee_amount: number;
+  net_amount: number;
+  payment_method: FinancialPaymentMethod;
+  status: FinancialTransactionStatus;
+  due_date: string;
+  paid_date: string | null;
+  rental_id: string | null;
+  toy_id: string | null;
+  responsible_person: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface FinancialTransactionFormValues {
+  type: FinancialTransactionType;
+  nature: FinancialTransactionNature;
+  category: string;
+  description: string;
+  gross_amount: number;
+  fee_amount: number;
+  net_amount: number;
+  payment_method: FinancialPaymentMethod;
+  status: FinancialTransactionStatus;
+  due_date: string;
+  paid_date?: string | null;
+  rental_id?: string | null;
+  toy_id?: string | null;
+  responsible_person?: string | null;
+  notes?: string | null;
 }
 
 export type AdminSection =
@@ -407,12 +454,12 @@ export interface Database {
         Relationships: [];
       };
       deliveries: {
-        Row: DeliveryDatabaseRecord;
-        Insert: Omit<DeliveryDatabaseRecord, 'id' | 'created_at'> & {
+        Row: DeliveryRecord;
+        Insert: Omit<DeliveryRecord, 'id' | 'created_at'> & {
           id?: string;
-          created_at?: string | null;
+          created_at?: string;
         };
-        Update: Partial<Omit<DeliveryDatabaseRecord, 'id'>>;
+        Update: Partial<Omit<DeliveryRecord, 'id'>>;
         Relationships: [
           {
             foreignKeyName: 'deliveries_rental_id_fkey';
@@ -423,9 +470,38 @@ export interface Database {
           },
         ];
       };
+      financial_transactions: {
+        Row: FinancialTransaction;
+        Insert: Omit<FinancialTransaction, 'id' | 'created_at'> & {
+          id?: string;
+          created_at?: string;
+        };
+        Update: Partial<Omit<FinancialTransaction, 'id'>>;
+        Relationships: [
+          {
+            foreignKeyName: 'financial_transactions_rental_id_fkey';
+            columns: ['rental_id'];
+            isOneToOne: false;
+            referencedRelation: 'rentals';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'financial_transactions_toy_id_fkey';
+            columns: ['toy_id'];
+            isOneToOne: false;
+            referencedRelation: 'toys';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      delete_customer_cascade: {
+        Args: { target_customer_id: string };
+        Returns: undefined;
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };

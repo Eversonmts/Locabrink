@@ -202,6 +202,22 @@ export function ToyDetailModal({
                   </div>
                 )}
 
+                {(Number(toy.purchase_price ?? 0) > 0 || toy.purchase_date) && (
+                  <div className="rounded-lg border border-slate-200 bg-[#f8fafc] px-3.5 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-700">
+                        Investimento (ROI Interno)
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        {formatBRL(Number(toy.purchase_price ?? 0))}
+                        {toy.purchase_date
+                          ? ` · adquirido em ${formatShortDate(toy.purchase_date)}`
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <div className="flex flex-wrap items-center gap-2">
                     <Calendar className="h-3.5 w-3.5" />

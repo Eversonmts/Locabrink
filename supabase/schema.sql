@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS public.toys (
   included_items jsonb NOT NULL DEFAULT '[]'::jsonb,
   display_order integer NOT NULL DEFAULT 0,
   stock_quantity integer NOT NULL DEFAULT 1 CHECK (stock_quantity >= 0),
+  purchase_price numeric(10, 2) DEFAULT 0,
+  purchase_date date,
   photos text[] NOT NULL DEFAULT '{}'::text[],
   created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -33,6 +35,8 @@ ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS subcategory text;
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS included_items jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS display_order integer NOT NULL DEFAULT 0;
 ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS stock_quantity integer NOT NULL DEFAULT 1;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS purchase_price numeric(10, 2) DEFAULT 0;
+ALTER TABLE public.toys ADD COLUMN IF NOT EXISTS purchase_date date;
 
 COMMENT ON TABLE public.toys IS 'Catálogo e disponibilidade de brinquedos infláveis e itens de festa.';
 CREATE INDEX IF NOT EXISTS idx_toys_status ON public.toys (status);
@@ -747,7 +751,80 @@ CREATE POLICY "Public update access for payment-receipts"
   TO public
   USING (bucket_id = 'payment-receipts');
 
+-- ----------------------------------------------------------------------------
+-- 18. TABELA FINANCEIRA CENTRAL (FINANCIAL_TRANSACTIONS)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.financial_transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  type VARCHAR(20) NOT NULL CHECK (type IN ('income', 'expense')),
+  nature VARCHAR(40) NOT NULL DEFAULT 'operational', -- 'rental_deposit', 'rental_balance', 'extra_fee', 'variable_cost', 'fixed_expense', 'asset_maintenance', 'owner_draw'
+  category VARCHAR(100) NOT NULL,
+  description VARCHAR(255) NOT NULL,
+  gross_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  fee_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  net_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  payment_method VARCHAR(50) DEFAULT 'pix', -- 'pix', 'credit_card', 'debit_card', 'cash', 'boleto', 'transfer'
+  status VARCHAR(30) NOT NULL DEFAULT 'paid', -- 'pending', 'paid', 'overdue', 'cancelled'
+  due_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  paid_date DATE,
+  rental_id UUID REFERENCES public.rentals(id) ON DELETE SET NULL,
+  toy_id UUID REFERENCES public.toys(id) ON DELETE SET NULL,
+  responsible_person VARCHAR(120), -- Ex: nome do motorista que recebeu em dinheiro ou monitor pago
+  notes TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
 
+CREATE INDEX IF NOT EXISTS idx_fin_due_date ON public.financial_transactions(due_date);
+CREATE INDEX IF NOT EXISTS idx_fin_type_status ON public.financial_transactions(type, status);
+CREATE INDEX IF NOT EXISTS idx_fin_rental_id ON public.financial_transactions(rental_id);
+CREATE INDEX IF NOT EXISTS idx_fin_toy_id ON public.financial_transactions(toy_id);
 
+ALTER TABLE public.financial_transactions ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Acesso_Direto_financial_transactions" ON public.financial_transactions;
 
+CREATE POLICY "Acesso_Direto_financial_transactions"
+ON public.financial_transactions
+FOR ALL
+USING (true)
+WITH CHECK (true);
+
+GRANT ALL ON TABLE public.financial_transactions TO anon, authenticated, service_role;
+
+-- ----------------------------------------------------------------------------
+-- 19. FUNÇÃO RPC: EXCLUSÃO COMPLETA EM CASCATA DE CLIENTE
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.delete_customer_cascade(target_customer_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM public.financial_transactions
+  WHERE rental_id IN (
+    SELECT id FROM public.rentals WHERE customer_id = target_customer_id
+  );
+
+  DELETE FROM public.deliveries
+  WHERE rental_id IN (
+    SELECT id FROM public.rentals WHERE customer_id = target_customer_id
+  );
+
+  DELETE FROM public.notifications
+  WHERE rental_id IN (
+    SELECT id FROM public.rentals WHERE customer_id = target_customer_id
+  );
+
+  DELETE FROM public.rentals
+  WHERE customer_id = target_customer_id;
+
+  DELETE FROM public.customers
+  WHERE id = target_customer_id;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.delete_customer_cascade(uuid) TO anon, authenticated, service_role;
+
+NOTIFY pgrst, 'reload schema';

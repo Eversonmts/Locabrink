@@ -14,6 +14,7 @@ const DIAGNOSTIC_TABLES = [
   'customers',
   'rentals',
   'deliveries',
+  'financial_transactions',
   'settings',
   'notifications',
   'profiles',

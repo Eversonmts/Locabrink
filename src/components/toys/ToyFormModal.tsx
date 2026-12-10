@@ -100,6 +100,8 @@ export function ToyFormModal({
   const [priceWeekday, setPriceWeekday] = useState('280');
   const [priceWeekend, setPriceWeekend] = useState('390');
   const [defaultDurationHours, setDefaultDurationHours] = useState('4');
+  const [purchasePrice, setPurchasePrice] = useState('0');
+  const [purchaseDate, setPurchaseDate] = useState('');
   const [photoSlots, setPhotoSlots] = useState<PhotoSlot[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -145,6 +147,13 @@ export function ToyFormModal({
       setPriceWeekday(String(editingToy.price_weekday));
       setPriceWeekend(String(editingToy.price_weekend));
       setDefaultDurationHours(String(editingToy.default_duration_hours ?? 4));
+      setPurchasePrice(
+        editingToy.purchase_price !== null &&
+          editingToy.purchase_price !== undefined
+          ? String(editingToy.purchase_price)
+          : '0',
+      );
+      setPurchaseDate(editingToy.purchase_date ?? '');
       setPhotoSlots(
         editingToy.photos
           .map((url) => url.trim())
@@ -172,6 +181,8 @@ export function ToyFormModal({
       setPriceWeekday('280');
       setPriceWeekend('390');
       setDefaultDurationHours('4');
+      setPurchasePrice('0');
+      setPurchaseDate('');
       setPhotoSlots([]);
     }
     setErrors({});
@@ -455,6 +466,11 @@ export function ToyFormModal({
       nextErrors.stockQuantity =
         'Informe uma quantidade inteira em estoque de pelo menos 1 unidade.';
     }
+    const purchaseVal = Number(purchasePrice || 0);
+    if (Number.isNaN(purchaseVal) || purchaseVal < 0) {
+      nextErrors.purchasePrice =
+        'O valor de aquisição não pode ser negativo.';
+    }
     if (description.trim().length > 600) {
       nextErrors.description = 'A descrição deve ter no máximo 600 caracteres.';
     }
@@ -497,6 +513,8 @@ export function ToyFormModal({
             1,
             Math.round(Number(defaultDurationHours) || 4),
           ),
+          purchase_price: Math.max(0, Number(purchasePrice) || 0),
+          purchase_date: purchaseDate.trim() || null,
           stock_quantity: Math.max(1, Math.round(Number(stockQuantity) || 1)),
           display_order: editingToy?.display_order,
           status,
@@ -1128,6 +1146,67 @@ export function ToyFormModal({
                     Padrão: 4 horas de evento
                   </p>
                 )}
+              </div>
+            </div>
+          </div>
+
+          {/* Investimento / ROI do Ativo (Uso Interno) */}
+          <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-xs font-semibold text-slate-800">
+                Investimento &amp; ROI do Brinquedo (Controle Interno)
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                Não exibido no catálogo público
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="toy-purchase-price"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Valor de Compra / Investimento (R$)
+                </label>
+                <input
+                  id="toy-purchase-price"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={purchasePrice}
+                  onChange={(e) => setPurchasePrice(e.target.value)}
+                  placeholder="0.00"
+                  className={`mt-1.5 h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm text-slate-900 tabular-nums focus:outline-none ${
+                    errors.purchasePrice
+                      ? 'border-[#ef4444] focus:border-[#ef4444]'
+                      : 'border-slate-200 focus:border-[#2563eb]'
+                  }`}
+                />
+                {errors.purchasePrice ? (
+                  <p className="mt-1 text-xs text-[#ef4444]">
+                    {errors.purchasePrice}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Usado para calcular payback e retorno no painel financeiro.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="toy-purchase-date"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Data de Aquisição
+                </label>
+                <input
+                  id="toy-purchase-date"
+                  type="date"
+                  value={purchaseDate}
+                  onChange={(e) => setPurchaseDate(e.target.value)}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                />
               </div>
             </div>
           </div>

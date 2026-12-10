@@ -51,6 +51,7 @@ interface ContractsViewProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onDeleteRental?: (rentalId: string) => Promise<void>;
 }
 
 type ContractStatusTab = 'all' | 'pending' | 'active' | 'completed';
@@ -87,12 +88,24 @@ export function ContractsView({
   onSaveDeliveryChecklist,
   onUpdateRental,
   onApproveDepositReceipt,
+  onDeleteRental,
 }: ContractsViewProps) {
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<ContractStatusTab>('all');
   const [openDossierRentalId, setOpenDossierRentalId] = useState<string | null>(
     null,
   );
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  const handleDeleteRentalFromDossier = async (rentalId: string) => {
+    if (!onDeleteRental) return;
+    await onDeleteRental(rentalId);
+    setOpenDossierRentalId(null);
+    setSuccessNotice(
+      'Contrato / reserva excluído e lançamentos financeiros correspondentes removidos com sucesso.',
+    );
+    setTimeout(() => setSuccessNotice(null), 5000);
+  };
 
   const customerMap = useMemo(
     () => new Map(customers.map((c) => [c.id, c])),
@@ -165,6 +178,16 @@ export function ContractsView({
           Pesquise, filtre por etapa da locação e abra o dossiê completo de cada contrato.
         </p>
       </div>
+
+      {successNotice && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          <span>{successNotice}</span>
+        </div>
+      )}
 
       {/* Barra de Pesquisa e Abas de Filtro por Status */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
@@ -365,6 +388,9 @@ export function ContractsView({
           onSaveDeliveryChecklist={onSaveDeliveryChecklist}
           onUpdateRental={onUpdateRental}
           onApproveDepositReceipt={onApproveDepositReceipt}
+          onDeleteRental={
+            onDeleteRental ? handleDeleteRentalFromDossier : undefined
+          }
         />
       )}
     </div>

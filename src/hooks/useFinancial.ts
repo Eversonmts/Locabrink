@@ -603,6 +603,41 @@ export function useFinancialData() {
     [],
   );
 
+  const removeRentalsLocally = useCallback((rentalIds: string[]) => {
+    const idSet = new Set(rentalIds.map((id) => id.trim()).filter(Boolean));
+    if (idSet.size === 0) return;
+    setRentals((prev) => prev.filter((r) => !idSet.has(r.id)));
+  }, []);
+
+  const deleteRental = useCallback(async (rentalId: string) => {
+    setError(null);
+    const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
+    if (supabase) {
+      const { error: finErr } = await supabase
+        .from('financial_transactions')
+        .delete()
+        .eq('rental_id', rentalId);
+      if (finErr) {
+        setError(finErr.message);
+        throw finErr;
+      }
+
+      await supabase.from('deliveries').delete().eq('rental_id', rentalId);
+      await supabase.from('notifications').delete().eq('rental_id', rentalId);
+
+      const { error: rentalErr } = await supabase
+        .from('rentals')
+        .delete()
+        .eq('id', rentalId);
+      if (rentalErr) {
+        setError(rentalErr.message);
+        throw rentalErr;
+      }
+    }
+
+    setRentals((prev) => prev.filter((r) => r.id !== rentalId));
+  }, []);
+
   const markContractSigned = useCallback(
     async (rentalId: string, signatureDataUrl?: string) => {
       const sigUrl = signatureDataUrl
@@ -990,6 +1025,8 @@ export function useFinancialData() {
     updateRental,
     updateRentalStatus,
     updatePaymentStatus,
+    deleteRental,
+    removeRentalsLocally,
     markContractSigned,
     submitPaymentReceipt,
     approveDepositReceipt,
