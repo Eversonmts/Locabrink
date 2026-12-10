@@ -24,6 +24,8 @@ const DIAGNOSTIC_BUCKETS = [
   'signatures',
   'brand-assets',
   'delivery-proofs',
+  'payment-receipts',
+  'site-assets',
 ] as const;
 
 function getServerSupabaseEnv() {

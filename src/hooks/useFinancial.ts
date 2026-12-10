@@ -159,6 +159,23 @@ function normalizeSettingsRecord(
       raw?.default_deposit_percentage,
       30,
     ),
+    site_title:
+      raw?.site_title?.trim() || base.site_title || 'LocaBrink | Locação de Brinquedos',
+    favicon_url: raw?.favicon_url?.trim() || null,
+    seo_description:
+      raw === undefined || raw === null
+        ? base.seo_description ?? null
+        : raw.seo_description !== undefined
+          ? raw.seo_description?.trim() || null
+          : base.seo_description ?? null,
+    seo_keywords:
+      raw === undefined || raw === null
+        ? base.seo_keywords ?? null
+        : raw.seo_keywords !== undefined
+          ? raw.seo_keywords?.trim() || null
+          : base.seo_keywords ?? null,
+    city_region: raw?.city_region?.trim() || null,
+    og_image_url: raw?.og_image_url?.trim() || null,
     active_payment_methods: activeMethods,
     infinitepay_handle: resolvedInfiniteHandle || null,
     infinitepay_api_key: resolvedInfiniteApiKey || null,
@@ -810,6 +827,12 @@ export function useFinancialData() {
             normalizedUpdated.default_deposit_percentage,
             30,
           ),
+          site_title: normalizedUpdated.site_title ?? null,
+          favicon_url: normalizedUpdated.favicon_url ?? null,
+          seo_description: normalizedUpdated.seo_description ?? null,
+          seo_keywords: normalizedUpdated.seo_keywords ?? null,
+          city_region: normalizedUpdated.city_region ?? null,
+          og_image_url: normalizedUpdated.og_image_url ?? null,
           active_payment_methods: normalizedUpdated.active_payment_methods ?? {
             pix_manual: false,
             infinitepay_checkout: false,
@@ -821,7 +844,48 @@ export function useFinancialData() {
           updated_at: new Date().toISOString(),
         };
 
-        const supabase = getSupabaseClient();
+        const hasSeoChanges = Boolean(
+          updated.site_title?.trim() ||
+            updated.favicon_url?.trim() ||
+            updated.seo_description?.trim() ||
+            updated.seo_keywords?.trim() ||
+            updated.city_region?.trim() ||
+            updated.og_image_url?.trim(),
+        );
+
+        const stripMissingOptionalColumns = (
+          payload: Record<string, unknown>,
+          errMsg: string,
+        ) => {
+          const next = { ...payload };
+          const seoCols = [
+            'site_title',
+            'favicon_url',
+            'seo_description',
+            'seo_keywords',
+            'city_region',
+            'og_image_url',
+          ];
+          const hitSeoCol = seoCols.some((col) =>
+            new RegExp(col, 'i').test(errMsg),
+          );
+          if (/default_deposit_percentage/i.test(errMsg)) {
+            delete next.default_deposit_percentage;
+          }
+          if (hitSeoCol) {
+            if (hasSeoChanges) {
+              throw new Error(
+                'As colunas de SEO (site_title, favicon_url, seo_description, seo_keywords, city_region, og_image_url) ainda não existem no Supabase. Execute a seção 20 na aba "Script SQL Supabase".',
+              );
+            }
+            for (const col of seoCols) {
+              delete next[col];
+            }
+          }
+          return next;
+        };
+
+        const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
         if (supabase) {
           const { data: existingRows, error: listErr } = await supabase
             .from('settings')
@@ -839,10 +903,14 @@ export function useFinancialData() {
               .eq('id', targetRowId);
             if (
               updateError &&
-              /default_deposit_percentage/i.test(updateError.message || '')
+              /(default_deposit_percentage|site_title|favicon_url|seo_description|seo_keywords|city_region|og_image_url)/i.test(
+                updateError.message || '',
+              )
             ) {
-              const fallbackPayload = { ...dbPayload };
-              delete fallbackPayload.default_deposit_percentage;
+              const fallbackPayload = stripMissingOptionalColumns(
+                dbPayload,
+                updateError.message || '',
+              );
               const retry = await supabase
                 .from('settings')
                 .update(fallbackPayload)
@@ -859,10 +927,14 @@ export function useFinancialData() {
               .returns<Array<{ id: string }>>();
             if (
               insertError &&
-              /default_deposit_percentage/i.test(insertError.message || '')
+              /(default_deposit_percentage|site_title|favicon_url|seo_description|seo_keywords|city_region|og_image_url)/i.test(
+                insertError.message || '',
+              )
             ) {
-              const fallbackPayload = { ...dbPayload };
-              delete fallbackPayload.default_deposit_percentage;
+              const fallbackPayload = stripMissingOptionalColumns(
+                dbPayload,
+                insertError.message || '',
+              );
               const retry = await supabase
                 .from('settings')
                 .insert({ id: normalizedUpdated.id, ...fallbackPayload })

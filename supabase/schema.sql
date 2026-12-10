@@ -827,4 +827,59 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.delete_customer_cascade(uuid) TO anon, authenticated, service_role;
 
+-- ----------------------------------------------------------------------------
+-- 20. SEO, APARÊNCIA NO NAVEGADOR E BUCKET site-assets (FAVICON & OG IMAGE)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS site_title text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS favicon_url text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS seo_description text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS seo_keywords text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS city_region text;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS og_image_url text;
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'site-assets',
+  'site-assets',
+  true,
+  5242880,
+  ARRAY[
+    'image/png',
+    'image/x-icon',
+    'image/vnd.microsoft.icon',
+    'image/svg+xml',
+    'image/jpeg',
+    'image/webp'
+  ]
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for site-assets" ON storage.objects;
+CREATE POLICY "Public read access for site-assets"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'site-assets');
+
+DROP POLICY IF EXISTS "Public upload access for site-assets" ON storage.objects;
+CREATE POLICY "Public upload access for site-assets"
+  ON storage.objects
+  FOR INSERT
+  TO public
+  WITH CHECK (bucket_id = 'site-assets');
+
+DROP POLICY IF EXISTS "Public update access for site-assets" ON storage.objects;
+CREATE POLICY "Public update access for site-assets"
+  ON storage.objects
+  FOR UPDATE
+  TO public
+  USING (bucket_id = 'site-assets');
+
+DROP POLICY IF EXISTS "Public delete access for site-assets" ON storage.objects;
+CREATE POLICY "Public delete access for site-assets"
+  ON storage.objects
+  FOR DELETE
+  TO public
+  USING (bucket_id = 'site-assets');
+
 NOTIFY pgrst, 'reload schema';

@@ -1,15 +1,19 @@
 import { useRef, useState } from 'react';
 import { ImagePlus, Loader2, Trash2, Upload } from 'lucide-react';
-import { uploadBrandAssetToStorage } from '../../lib/supabase';
+import {
+  uploadBrandAssetToStorage,
+  uploadSiteAssetToStorage,
+} from '../../lib/supabase';
 
 interface BrandAssetUploaderProps {
   id: string;
   label: string;
   helperText: string;
-  assetType: 'logo' | 'signature' | 'ceo_photo';
+  assetType: 'logo' | 'signature' | 'ceo_photo' | 'favicon' | 'og_image';
+  bucket?: 'brand-assets' | 'site-assets';
   value: string | null;
   accept?: string;
-  previewAspect?: 'logo' | 'signature' | 'avatar';
+  previewAspect?: 'logo' | 'signature' | 'avatar' | 'favicon' | 'og';
   onChange: (nextUrl: string | null) => void;
 }
 
@@ -20,6 +24,7 @@ export function BrandAssetUploader({
   label,
   helperText,
   assetType,
+  bucket,
   value,
   accept = 'image/png,image/jpeg,image/webp,image/svg+xml',
   previewAspect = 'logo',
@@ -30,10 +35,21 @@ export function BrandAssetUploader({
   const [isDragging, setIsDragging] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const resolvedBucket =
+    bucket ??
+    (assetType === 'favicon' || assetType === 'og_image'
+      ? 'site-assets'
+      : 'brand-assets');
+
   const processFile = async (file: File) => {
     setUploadError(null);
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Envie um arquivo de imagem válido (PNG, JPG, WebP ou SVG).');
+    const hasImageExt = /\.(png|jpg|jpeg|webp|svg|ico)$/i.test(file.name);
+    if (!file.type.startsWith('image/') && !hasImageExt) {
+      setUploadError(
+        assetType === 'favicon'
+          ? 'Envie um arquivo válido para favicon (PNG, ICO ou SVG).'
+          : 'Envie um arquivo de imagem válido (PNG, JPG, WebP ou SVG).',
+      );
       return;
     }
     if (file.size > MAX_FILE_SIZE_BYTES) {
@@ -43,7 +59,10 @@ export function BrandAssetUploader({
 
     setIsUploading(true);
     try {
-      const publicUrl = await uploadBrandAssetToStorage(file, assetType);
+      const publicUrl =
+        assetType === 'favicon' || assetType === 'og_image'
+          ? await uploadSiteAssetToStorage(file, assetType)
+          : await uploadBrandAssetToStorage(file, assetType);
       onChange(publicUrl);
     } catch (err) {
       setUploadError(
@@ -72,6 +91,13 @@ export function BrandAssetUploader({
       void processFile(file);
     }
   };
+
+  const formatHint =
+    assetType === 'favicon'
+      ? 'PNG, ICO ou SVG (quadrada) até 5 MB'
+      : assetType === 'og_image'
+        ? 'PNG, JPG ou WebP (1200×630) até 5 MB'
+        : 'PNG, JPG, WebP ou SVG até 5 MB';
 
   return (
     <div className="space-y-2">
@@ -121,8 +147,8 @@ export function BrandAssetUploader({
               className={`flex w-full items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-3 ${
                 previewAspect === 'signature'
                   ? 'h-24'
-                  : previewAspect === 'avatar'
-                    ? 'h-28'
+                  : previewAspect === 'favicon'
+                    ? 'h-20'
                     : 'h-28'
               }`}
             >
@@ -132,11 +158,24 @@ export function BrandAssetUploader({
                 referrerPolicy="no-referrer"
                 className={
                   previewAspect === 'avatar'
-                    ? 'h-20 w-20 rounded-full object-cover border border-slate-200'
-                    : 'max-h-full max-w-full object-contain'
+                    ? 'h-20 w-20 rounded-full border border-slate-200 object-cover'
+                    : previewAspect === 'favicon'
+                      ? 'h-12 w-12 rounded-md object-contain'
+                      : previewAspect === 'og'
+                        ? 'h-full w-full max-w-[240px] rounded-md object-cover'
+                        : 'max-h-full max-w-full object-contain'
                 }
               />
             </div>
+
+            {value.startsWith('http') && (
+              <p
+                title={value}
+                className="w-full truncate rounded-md bg-white px-2.5 py-1 text-center font-mono text-[10px] text-slate-500 ring-1 ring-slate-200"
+              >
+                {value}
+              </p>
+            )}
 
             <button
               type="button"
@@ -172,7 +211,7 @@ export function BrandAssetUploader({
                 : 'Clique ou arraste uma imagem aqui'}
             </span>
             <span className="mt-0.5 text-[11px] text-slate-500">
-              PNG, JPG, WebP ou SVG até 5 MB · bucket brand-assets
+              {formatHint} · bucket {resolvedBucket}
             </span>
           </button>
         )}

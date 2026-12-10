@@ -65,6 +65,14 @@ export const DEFAULT_EMPTY_SETTINGS: Settings = {
   pix_beneficiary: null,
   pix_copy_paste: null,
   default_deposit_percentage: 30,
+  site_title: 'LocaBrink | Locação de Brinquedos',
+  favicon_url: null,
+  seo_description:
+    'Locação de brinquedos infláveis, cama elástica e piscina de bolinhas com reserva online, entrega e montagem.',
+  seo_keywords:
+    'locação de brinquedos infláveis, aluguel de cama elástica, piscina de bolinhas, festa infantil',
+  city_region: null,
+  og_image_url: null,
   active_payment_methods: {
     pix_manual: false,
     infinitepay_checkout: false,

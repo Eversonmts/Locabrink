@@ -9,14 +9,17 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Globe,
   Instagram,
   ListChecks,
+  MapPin,
   MessageCircle,
   Palette,
   PlugZap,
   Plus,
   RotateCcw,
   Save,
+  Search,
   Trash2,
 } from 'lucide-react';
 import schemaSql from '../../../supabase/schema.sql?raw';
@@ -233,6 +236,13 @@ export function SettingsView({
       await onSaveSettings({
         ...formState,
         primary_color: normalizedPrimary,
+        site_title:
+          formState.site_title?.trim() || 'LocaBrink | Locação de Brinquedos',
+        favicon_url: formState.favicon_url?.trim() || null,
+        seo_description: formState.seo_description?.trim() || null,
+        seo_keywords: formState.seo_keywords?.trim() || null,
+        city_region: formState.city_region?.trim() || null,
+        og_image_url: formState.og_image_url?.trim() || null,
         pix_key: cleanedPixKey || null,
         infinitepay_handle: cleanedHandle || null,
         infinitepay_api_key: cleanedApiKey || null,
@@ -644,7 +654,238 @@ export function SettingsView({
             </div>
           </section>
 
-          {/* 2. Modelos de Contratos e Checklists */}
+          {/* 2. SEO & Aparência no Navegador */}
+          <section className="space-y-5 border-t border-slate-200 pt-6">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2563eb]/10 text-[#2563eb]">
+                <Globe className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  SEO & Aparência no Navegador
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Defina o título exibido na aba do navegador e barra de tarefas, o ícone (favicon), a descrição no Google e a imagem de compartilhamento no WhatsApp e redes sociais.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="space-y-4 lg:col-span-7">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="settings-site-title"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Título da Aba / Barra de Tarefas (site_title)
+                    </label>
+                    <span
+                      className={`font-mono text-[11px] font-semibold ${
+                        (formState.site_title ?? '').length > 60
+                          ? 'text-amber-600'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {(formState.site_title ?? '').length}/60 caracteres
+                    </span>
+                  </div>
+                  <input
+                    id="settings-site-title"
+                    type="text"
+                    value={formState.site_title ?? ''}
+                    onChange={(e) =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        site_title: e.target.value,
+                      }))
+                    }
+                    placeholder="Ex: LocaBrink | Locação de Brinquedos"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Recomendado até 60 caracteres para exibição limpa na aba do navegador, favoritos e buscas do Google.
+                  </p>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="settings-seo-description"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Descrição para o Google (seo_description)
+                    </label>
+                    <span
+                      className={`font-mono text-[11px] font-semibold ${
+                        (formState.seo_description ?? '').length > 160
+                          ? 'text-amber-600'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {(formState.seo_description ?? '').length}/160 caracteres
+                    </span>
+                  </div>
+                  <textarea
+                    id="settings-seo-description"
+                    rows={3}
+                    value={formState.seo_description ?? ''}
+                    onChange={(e) =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        seo_description: e.target.value,
+                      }))
+                    }
+                    placeholder="Ex: Locação de brinquedos infláveis, cama elástica e piscina de bolinhas com entrega, montagem e reserva online."
+                    className="mt-1.5 w-full rounded-lg border border-slate-200 p-3 text-sm leading-relaxed text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="settings-seo-keywords"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                    >
+                      <Search className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Palavras-Chave / Tags de Busca</span>
+                    </label>
+                    <input
+                      id="settings-seo-keywords"
+                      type="text"
+                      value={formState.seo_keywords ?? ''}
+                      onChange={(e) =>
+                        setFormState((prev) => ({
+                          ...prev,
+                          seo_keywords: e.target.value,
+                        }))
+                      }
+                      placeholder="locação de brinquedos infláveis, cama elástica Pinhais, aluguel de brinquedos Curitiba"
+                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="settings-city-region"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Região de Atendimento SEO</span>
+                    </label>
+                    <input
+                      id="settings-city-region"
+                      type="text"
+                      value={formState.city_region ?? ''}
+                      onChange={(e) =>
+                        setFormState((prev) => ({
+                          ...prev,
+                          city_region: e.target.value,
+                        }))
+                      }
+                      placeholder="Ex: Pinhais, Curitiba e Região Metropolitana"
+                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Preview em tempo real: Aba do Navegador & Resultado do Google */}
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Pré-visualização em Tempo Real
+                  </div>
+
+                  <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+                    <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-200/80 px-3 pt-2">
+                      <div className="flex max-w-[280px] items-center gap-2 rounded-t-lg border border-b-0 border-slate-200 bg-white px-3 py-1.5 shadow-2xs">
+                        {formState.favicon_url ? (
+                          <img
+                            src={formState.favicon_url}
+                            alt="Preview favicon"
+                            className="h-4 w-4 shrink-0 rounded-xs object-contain"
+                          />
+                        ) : (
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" />
+                        )}
+                        <span className="truncate text-xs font-medium text-slate-800">
+                          {formState.site_title?.trim() ||
+                            'LocaBrink | Locação de Brinquedos'}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        + Nova guia
+                      </span>
+                    </div>
+                    <div className="bg-white px-3 py-1.5 font-mono text-[11px] text-slate-500">
+                      https://
+                      {formState.domain?.trim() ||
+                        (typeof window !== 'undefined'
+                          ? window.location.host
+                          : 'locabrink.com.br')}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+                    <div className="text-[11px] text-slate-500">
+                      Prévia na busca do Google
+                    </div>
+                    <p className="mt-1 truncate text-xs text-emerald-700">
+                      https://
+                      {formState.domain?.trim() ||
+                        (typeof window !== 'undefined'
+                          ? window.location.host
+                          : 'locabrink.com.br')}
+                    </p>
+                    <p className="mt-0.5 truncate text-sm font-semibold text-[#1a0dab]">
+                      {formState.site_title?.trim() ||
+                        'LocaBrink | Locação de Brinquedos'}
+                    </p>
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600">
+                      {formState.seo_description?.trim() ||
+                        'Locação de brinquedos infláveis, cama elástica e piscina de bolinhas com entrega, montagem e reserva online.'}
+                    </p>
+                    {formState.city_region?.trim() && (
+                      <p className="mt-1.5 text-[11px] font-medium text-slate-500">
+                        Atendimento: {formState.city_region.trim()}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-5 lg:col-span-5">
+                <BrandAssetUploader
+                  id="site-favicon-upload"
+                  label="Favicon do Site (favicon_url)"
+                  helperText="Ícone quadrado (PNG, ICO ou SVG) exibido na aba do navegador e barra de tarefas. Salvo no bucket site-assets."
+                  assetType="favicon"
+                  bucket="site-assets"
+                  accept="image/png,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico,.png,.svg"
+                  value={formState.favicon_url ?? null}
+                  previewAspect="favicon"
+                  onChange={(favicon_url) =>
+                    setFormState((prev) => ({ ...prev, favicon_url }))
+                  }
+                />
+
+                <BrandAssetUploader
+                  id="site-og-image-upload"
+                  label="Imagem de Compartilhamento WhatsApp / Redes (og_image_url)"
+                  helperText="Opcional. Aparece como miniatura ao enviar o link do site no WhatsApp, Instagram ou Facebook (recomendado 1200×630 px)."
+                  assetType="og_image"
+                  bucket="site-assets"
+                  accept="image/png,image/jpeg,image/webp"
+                  value={formState.og_image_url ?? null}
+                  previewAspect="og"
+                  onChange={(og_image_url) =>
+                    setFormState((prev) => ({ ...prev, og_image_url }))
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* 3. Modelos de Contratos e Checklists */}
           <section className="space-y-5 border-t border-slate-200 pt-6">
             <div className="flex items-start gap-2.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2563eb]/10 text-[#2563eb]">
@@ -1206,7 +1447,7 @@ export function SettingsView({
                 supabase/schema.sql
               </h2>
               <p className="text-xs text-slate-500">
-                Cole este script no SQL Editor do Supabase para atualizar tabelas, colunas, buckets (brand-assets, delivery-proofs) e RLS.
+                Cole este script no SQL Editor do Supabase para atualizar tabelas, colunas de SEO, buckets (brand-assets, site-assets, delivery-proofs) e RLS.
               </p>
             </div>
 

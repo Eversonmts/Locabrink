@@ -6,6 +6,7 @@ export const SIGNATURES_BUCKET = 'signatures';
 export const BRAND_ASSETS_BUCKET = 'brand-assets';
 export const DELIVERY_PROOFS_BUCKET = 'delivery-proofs';
 export const PAYMENT_RECEIPTS_BUCKET = 'payment-receipts';
+export const SITE_ASSETS_BUCKET = 'site-assets';
 
 export interface SupabaseConfig {
   url: string | null;
@@ -122,6 +123,7 @@ const DIAGNOSTIC_BUCKETS = [
   'brand-assets',
   'delivery-proofs',
   'payment-receipts',
+  'site-assets',
 ] as const;
 
 export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
@@ -949,6 +951,63 @@ export async function uploadBrandAssetToStorage(
     .from(BRAND_ASSETS_BUCKET)
     .getPublicUrl(filePath);
   return data.publicUrl;
+}
+
+export async function uploadSiteAssetToStorage(
+  file: File,
+  assetType: 'favicon' | 'og_image',
+): Promise<string> {
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    return readFileAsDataUrl(file);
+  }
+
+  const rawExt = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
+  const safeExt =
+    rawExt === 'jpeg'
+      ? 'jpg'
+      : ['png', 'ico', 'svg', 'jpg', 'webp'].includes(rawExt)
+        ? rawExt
+        : assetType === 'favicon'
+          ? 'png'
+          : 'jpg';
+
+  const mimeMap: Record<string, string> = {
+    png: 'image/png',
+    ico: 'image/x-icon',
+    svg: 'image/svg+xml',
+    jpg: 'image/jpeg',
+    webp: 'image/webp',
+  };
+  const contentType = file.type || mimeMap[safeExt] || 'image/png';
+  const filePath = `${assetType}/${assetType}-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}.${safeExt}`;
+
+  const { error: uploadError } = await client.storage
+    .from(SITE_ASSETS_BUCKET)
+    .upload(filePath, file, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType,
+    });
+
+  if (uploadError) {
+    throw new Error(
+      `Erro ao enviar arquivo para o bucket site-assets: ${uploadError.message}. Execute a seção 20 do Script SQL Supabase para criar o bucket.`,
+    );
+  }
+
+  const { data } = client.storage
+    .from(SITE_ASSETS_BUCKET)
+    .getPublicUrl(filePath);
+  const publicUrl = data?.publicUrl?.trim() ?? '';
+  if (!publicUrl || !publicUrl.startsWith('http')) {
+    throw new Error(
+      'Não foi possível gerar a URL pública do arquivo no bucket site-assets.',
+    );
+  }
+  return publicUrl;
 }
 
 export async function uploadDeliverySignatureToStorage(

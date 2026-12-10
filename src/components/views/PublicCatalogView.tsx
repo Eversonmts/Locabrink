@@ -628,9 +628,14 @@ export function PublicCatalogView({
           </div>
 
           {/* Barra Compacta Mobile: Resumo da Data + Toggle Expansível + Busca em Tempo Real */}
-          <div className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
-            {/* Linha Compacta Mobile: Data em 1 linha + Botão "Alterar data" */}
-            <div className="flex items-center justify-between gap-2 md:hidden">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
+            {/* Linha Compacta Mobile: Toda a linha clicável para abrir/fechar seleção de data */}
+            <button
+              type="button"
+              aria-expanded={mobileFiltersOpen}
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-1 py-0.5 text-left md:hidden"
+            >
               <div className="flex min-w-0 items-center gap-2 text-xs">
                 <Calendar
                   className="h-4 w-4 shrink-0"
@@ -647,15 +652,12 @@ export function PublicCatalogView({
                 </span>
               </div>
 
-              <button
-                type="button"
-                aria-expanded={mobileFiltersOpen}
-                onClick={() => setMobileFiltersOpen((v) => !v)}
+              <span
                 style={{
                   color: 'var(--brand-primary)',
                   backgroundColor: 'var(--brand-primary-soft)',
                 }}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-semibold"
               >
                 <span>{mobileFiltersOpen ? 'Fechar' : 'Alterar data'}</span>
                 {mobileFiltersOpen ? (
@@ -663,8 +665,8 @@ export function PublicCatalogView({
                 ) : (
                   <ChevronDown className="h-3.5 w-3.5" />
                 )}
-              </button>
-            </div>
+              </span>
+            </button>
 
             {/* Painel de Datas do Evento & Local (Sempre visível em md+, expansível no celular) */}
             <div
@@ -692,7 +694,7 @@ export function PublicCatalogView({
                   value={eventLocation}
                   onChange={(e) => setEventLocation(e.target.value)}
                   placeholder="Ex: Pinhais / Curitiba"
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
+                  className="mt-1 h-11 w-full rounded-2xl border border-slate-200 px-3.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
                 />
               </div>
 
@@ -711,7 +713,7 @@ export function PublicCatalogView({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Ex: Castelo, Tobogã..."
-                    className="h-10 w-full rounded-lg border border-slate-200 px-2.5 pr-7 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none"
+                    className="h-11 w-full rounded-2xl border border-slate-200 px-3.5 pr-7 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none"
                   />
                 </div>
               </div>

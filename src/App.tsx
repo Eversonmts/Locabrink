@@ -28,6 +28,7 @@ import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
 import { formatShortDate, normalizeDepositPercentage } from './lib/formatters';
 import { areDatesSequential, sortUniqueDates } from './lib/rentalScheduling';
+import { applyDynamicSeoMetadata } from './lib/seo';
 import {
   ensureSupabaseClient,
   verifyTeamSession,
@@ -407,6 +408,23 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    const activeToy =
+      publicRoute.kind === 'toy'
+        ? toys.find(
+            (t) =>
+              t.slug === publicRoute.slug ||
+              t.id === publicRoute.slug,
+          ) ?? null
+        : null;
+
+    applyDynamicSeoMetadata({
+      settings,
+      toys,
+      activeToy,
+    });
+  }, [settings, toys, publicRoute, activeSection, editingRentalRouteId]);
 
   const handleSelectSection = (section: AdminSection) => {
     setPublicRoute({ kind: 'none' });

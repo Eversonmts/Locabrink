@@ -226,6 +226,12 @@ export interface Settings {
   default_deposit_percentage?: number | null;
   enable_whatsapp_float?: boolean;
   use_mock_data?: boolean;
+  site_title?: string | null;
+  favicon_url?: string | null;
+  seo_description?: string | null;
+  seo_keywords?: string | null;
+  city_region?: string | null;
+  og_image_url?: string | null;
   infinitepay_handle?: string | null;
   infinitepay_api_key?: string | null;
   enable_infinitepay?: boolean;
