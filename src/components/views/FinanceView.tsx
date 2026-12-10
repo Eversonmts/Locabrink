@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Check,
@@ -151,6 +152,17 @@ export function FinanceView({
   const [txFeedback, setTxFeedback] = useState<string | null>(null);
   const [txLocalError, setTxLocalError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingTxId, setDeletingTxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const timer = window.setTimeout(() => {
+      setConfirmDeleteId((current) =>
+        current === confirmDeleteId ? null : current,
+      );
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteId]);
 
   // ROI dos Brinquedos
   const [roiSearch, setRoiSearch] = useState('');
@@ -227,39 +239,58 @@ export function FinanceView({
   );
   const toyMap = useMemo(() => new Map(toys.map((t) => [t.id, t])), [toys]);
 
+  const rentalMap = useMemo(
+    () => new Map(rentals.map((r) => [r.id, r])),
+    [rentals],
+  );
+
   const summary = useMemo(() => {
     let totalBilled = 0;
     let rentalRealizedGross = 0;
     let pendingReceivables = 0;
 
     const rentalPaidGrossById = new Map<string, number>();
-    let rentalPaidFees = 0;
-    let nonRentalPaidIncomeNet = 0;
-    let nonRentalPendingIncomeNet = 0;
-    let paidExpenses = 0;
+    let paidIncomeFees = 0;
+    let unlinkedPaidIncomeNet = 0;
+    let unlinkedPendingIncomeNet = 0;
+    let operationalCosts = 0;
+    let pendingOperationalCosts = 0;
+    let ownerDraws = 0;
 
     transactions.forEach((tx) => {
       if (tx.status === 'cancelled') return;
+
       if (tx.type === 'expense') {
         if (tx.status === 'paid') {
-          paidExpenses += tx.net_amount;
+          if (tx.nature === 'owner_draw') {
+            ownerDraws += tx.net_amount;
+          } else {
+            operationalCosts += tx.net_amount;
+          }
+        } else if (tx.nature !== 'owner_draw') {
+          pendingOperationalCosts += tx.net_amount;
         }
         return;
       }
 
-      if (tx.rental_id) {
+      if (tx.status === 'paid') {
+        paidIncomeFees += tx.fee_amount;
+      }
+
+      const hasExistingRental = Boolean(tx.rental_id && rentalMap.has(tx.rental_id));
+      if (hasExistingRental && tx.rental_id) {
         if (tx.status === 'paid') {
           rentalPaidGrossById.set(
             tx.rental_id,
             (rentalPaidGrossById.get(tx.rental_id) ?? 0) + tx.gross_amount,
           );
-          rentalPaidFees += tx.fee_amount;
         }
       } else {
+        // Inclui lançamentos avulsos e lançamentos órfãos cujo contrato foi excluído
         if (tx.status === 'paid') {
-          nonRentalPaidIncomeNet += tx.net_amount;
+          unlinkedPaidIncomeNet += tx.net_amount;
         } else {
-          nonRentalPendingIncomeNet += tx.net_amount;
+          unlinkedPendingIncomeNet += tx.net_amount;
         }
       }
     });
@@ -293,31 +324,46 @@ export function FinanceView({
       pendingReceivables += remainingForRental;
     });
 
+    const linkedRentalPaidFees = transactions.reduce((acc, tx) => {
+      if (
+        tx.status === 'paid' &&
+        tx.type === 'income' &&
+        tx.rental_id &&
+        rentalMap.has(tx.rental_id)
+      ) {
+        return acc + tx.fee_amount;
+      }
+      return acc;
+    }, 0);
+
     const realizedCash = Number(
       (
         rentalRealizedGross -
-        rentalPaidFees +
-        nonRentalPaidIncomeNet
+        linkedRentalPaidFees +
+        unlinkedPaidIncomeNet
       ).toFixed(2),
     );
     const totalPendingReceivables = Number(
-      (pendingReceivables + nonRentalPendingIncomeNet).toFixed(2),
+      (pendingReceivables + unlinkedPendingIncomeNet).toFixed(2),
     );
-    const netProfit = Number((realizedCash - paidExpenses).toFixed(2));
+    const roundedOperationalCosts = Number(operationalCosts.toFixed(2));
+    const roundedOwnerDraws = Number(ownerDraws.toFixed(2));
+    const netProfit = Number((realizedCash - roundedOperationalCosts).toFixed(2));
+    const cashAfterDraws = Number((netProfit - roundedOwnerDraws).toFixed(2));
 
     return {
       totalBilled: Number(totalBilled.toFixed(2)),
       realizedCash,
       pendingReceivables: totalPendingReceivables,
-      paidExpenses: Number(paidExpenses.toFixed(2)),
+      operationalCosts: roundedOperationalCosts,
+      pendingOperationalCosts: Number(pendingOperationalCosts.toFixed(2)),
+      ownerDraws: roundedOwnerDraws,
+      paidExpenses: Number((roundedOperationalCosts + roundedOwnerDraws).toFixed(2)),
+      paidFees: Number(paidIncomeFees.toFixed(2)),
       netProfit,
+      cashAfterDraws,
     };
-  }, [rentals, transactions, defaultDepositPercentage]);
-
-  const rentalMap = useMemo(
-    () => new Map(rentals.map((r) => [r.id, r])),
-    [rentals],
-  );
+  }, [rentals, rentalMap, transactions, defaultDepositPercentage]);
 
   const rentalTxTotals = useMemo(() => {
     const map = new Map<string, { count: number; paidNet: number }>();
@@ -394,13 +440,16 @@ export function FinanceView({
         ? customerMap.get(linkedRental.customer_id)?.full_name.toLowerCase() ?? ''
         : '';
 
+      const isOrphanRentalTx = Boolean(tx.rental_id && !linkedRental);
       return (
         tx.description.toLowerCase().includes(q) ||
         tx.category.toLowerCase().includes(q) ||
         (tx.responsible_person ?? '').toLowerCase().includes(q) ||
         linkedToyName.includes(q) ||
         linkedCustomerName.includes(q) ||
-        (tx.rental_id ?? '').toLowerCase().includes(q)
+        (tx.rental_id ?? '').toLowerCase().includes(q) ||
+        (isOrphanRentalTx &&
+          ('contrato excluído (órfão)'.includes(q) || 'orfao'.includes(q)))
       );
     });
   }, [
@@ -640,15 +689,27 @@ export function FinanceView({
   const handleConfirmDeleteTx = async (id: string) => {
     setTxLocalError(null);
     setTxFeedback(null);
+    setDeletingTxId(id);
     try {
       await onDeleteTransaction(id);
       setConfirmDeleteId(null);
-      setTxFeedback('Movimentação removida do fluxo de caixa.');
-      setTimeout(() => setTxFeedback(null), 3000);
-    } catch (err) {
-      setTxLocalError(
-        err instanceof Error ? err.message : 'Erro ao excluir movimentação.',
+      setTxFeedback(
+        'Lançamento financeiro excluído e indicadores atualizados com sucesso.',
       );
+      setTimeout(() => setTxFeedback(null), 4000);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' &&
+              err !== null &&
+              'message' in err &&
+              typeof (err as { message?: unknown }).message === 'string'
+            ? (err as { message: string }).message
+            : 'Erro ao excluir movimentação.';
+      setTxLocalError(message);
+    } finally {
+      setDeletingTxId(null);
     }
   };
 
@@ -868,29 +929,21 @@ export function FinanceView({
           {/* Resumo Financeiro */}
           <section
             aria-label="Resumo financeiro"
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
           >
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">
-                Total Faturado
-              </p>
-              <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums sm:text-3xl">
-                {formatBRL(summary.totalBilled)}
-              </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                Soma das locações ativas e concluídas
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">
-                Caixa Realizado
-              </p>
-              <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums sm:text-3xl">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Caixa Realizado
+                </p>
+                <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums">
                 {formatBRL(summary.realizedCash)}
               </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                Sinais, quitações e entradas líquidas pagas
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Faturado {formatBRL(summary.totalBilled)} · Taxas{' '}
+                {formatBRL(summary.paidFees)}
               </p>
             </div>
 
@@ -898,7 +951,7 @@ export function FinanceView({
               <p className="text-xs font-medium text-slate-500">
                 A Receber Futuro
               </p>
-              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums sm:text-3xl">
+              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums">
                 {formatBRL(summary.pendingReceivables)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
@@ -907,18 +960,49 @@ export function FinanceView({
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">
-                Lucro Líquido
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Custos Operacionais
+                </p>
+                <ArrowUpRight className="h-4 w-4 text-[#ef4444]" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-[#ef4444] tabular-nums">
+                {formatBRL(summary.operationalCosts)}
               </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Fixos, variáveis e manutenção
+                {summary.pendingOperationalCosts > 0
+                  ? ` · ${formatBRL(summary.pendingOperationalCosts)} pendente`
+                  : ''}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Lucro Líquido
+                </p>
+                <Wallet className="h-4 w-4 text-[#2563eb]" />
+              </div>
               <p
-                className={`mt-2 font-display text-2xl font-bold tabular-nums sm:text-3xl ${
+                className={`mt-2 font-display text-2xl font-bold tabular-nums ${
                   summary.netProfit >= 0 ? 'text-[#2563eb]' : 'text-[#ef4444]'
                 }`}
               >
                 {formatBRL(summary.netProfit)}
               </p>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Caixa realizado menos custos operacionais
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs font-medium text-slate-500">Retiradas</p>
+              <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums">
+                {formatBRL(summary.ownerDraws)}
+              </p>
               <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-                Caixa realizado menos {formatBRL(summary.paidExpenses)} em saídas pagas
+                Pró-labore / sócios · Livre {formatBRL(summary.cashAfterDraws)}
               </p>
             </div>
           </section>
@@ -1217,70 +1301,81 @@ export function FinanceView({
           {/* KPIs do Fluxo de Caixa */}
           <section
             aria-label="Indicadores do fluxo de caixa"
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
           >
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-slate-500">
-                  Entradas Líquidas (Pagas)
+                  Caixa Realizado
                 </p>
                 <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
               </div>
               <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums">
-                {formatBRL(txSummary.paidIncomeNet)}
+                {formatBRL(summary.realizedCash)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-                Bruto {formatBRL(txSummary.paidIncomeGross)} · Taxas{' '}
+                Extrato líquido {formatBRL(txSummary.paidIncomeNet)} · Taxas{' '}
                 {formatBRL(txSummary.paidIncomeFees)}
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-medium text-slate-500">
-                  Saídas Pagas
-                </p>
-                <ArrowUpRight className="h-4 w-4 text-[#ef4444]" />
-              </div>
-              <p className="mt-2 font-display text-2xl font-bold text-[#ef4444] tabular-nums">
-                {formatBRL(txSummary.paidExpenseNet)}
+              <p className="text-xs font-medium text-slate-500">
+                A Receber Futuro
               </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                Despesas, manutenção, equipe e retiradas
+              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums">
+                {formatBRL(summary.pendingReceivables)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                {txSummary.pendingCount} pendente(s) · {txSummary.overdueCount}{' '}
+                em atraso
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-slate-500">
-                  Saldo Líquido em Caixa (Lucro Líquido)
+                  Custos Operacionais
+                </p>
+                <ArrowUpRight className="h-4 w-4 text-[#ef4444]" />
+              </div>
+              <p className="mt-2 font-display text-2xl font-bold text-[#ef4444] tabular-nums">
+                {formatBRL(summary.operationalCosts)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Fixos, variáveis e manutenção
+                {txSummary.pendingExpenseNet > 0
+                  ? ` · A pagar ${formatBRL(txSummary.pendingExpenseNet)}`
+                  : ''}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Lucro Líquido
                 </p>
                 <Wallet className="h-4 w-4 text-[#2563eb]" />
               </div>
               <p
                 className={`mt-2 font-display text-2xl font-bold tabular-nums ${
-                  txSummary.netCashBalance >= 0
-                    ? 'text-slate-900'
-                    : 'text-[#ef4444]'
+                  summary.netProfit >= 0 ? 'text-[#2563eb]' : 'text-[#ef4444]'
                 }`}
               >
-                {formatBRL(txSummary.netCashBalance)}
+                {formatBRL(summary.netProfit)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
-                Entradas pagas menos saídas pagas
+                Caixa realizado menos custos operacionais
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">
-                A Receber / A Pagar (Aberto)
-              </p>
-              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums">
-                {formatBRL(txSummary.pendingIncomeNet)}
+              <p className="text-xs font-medium text-slate-500">Retiradas</p>
+              <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums">
+                {formatBRL(summary.ownerDraws)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-                {txSummary.pendingCount} pendente(s) · {txSummary.overdueCount}{' '}
-                em atraso · Saídas {formatBRL(txSummary.pendingExpenseNet)}
+                Pró-labore / sócios · Livre {formatBRL(summary.cashAfterDraws)}
               </p>
             </div>
           </section>
@@ -1288,15 +1383,20 @@ export function FinanceView({
           {(transactionsError || txLocalError) && (
             <div
               role="alert"
-              className="rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 px-4 py-3 text-xs font-medium text-[#ef4444]"
+              className="flex items-center gap-2 rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 px-4 py-3 text-xs font-medium text-[#ef4444]"
             >
-              {txLocalError || transactionsError}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{txLocalError || transactionsError}</span>
             </div>
           )}
 
           {txFeedback && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-              {txFeedback}
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{txFeedback}</span>
             </div>
           )}
 
@@ -1447,6 +1547,11 @@ export function FinanceView({
                       const linkedCustomer = linkedRental
                         ? customerMap.get(linkedRental.customer_id)
                         : undefined;
+                      const isOrphanRentalTx = Boolean(
+                        tx.rental_id && !linkedRental,
+                      );
+                      const isConfirmingDelete = confirmDeleteId === tx.id;
+                      const isDeletingThis = deletingTxId === tx.id;
 
                       return (
                         <tr key={tx.id} className="hover:bg-slate-50">
@@ -1459,8 +1564,15 @@ export function FinanceView({
                             )}
                           </td>
                           <td className="px-4 py-3">
-                            <div className="font-medium text-slate-900">
-                              {tx.description}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-slate-900">
+                                {tx.description}
+                              </span>
+                              {isOrphanRentalTx && (
+                                <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
+                                  Contrato Excluído (Órfão)
+                                </span>
+                              )}
                             </div>
                             <div className="mt-0.5 text-[11px] text-slate-500">
                               {tx.category}
@@ -1476,6 +1588,11 @@ export function FinanceView({
                                   : ''}
                               </div>
                             )}
+                            {isOrphanRentalTx && tx.rental_id && (
+                              <div className="font-medium text-amber-800">
+                                Locação #{tx.rental_id.slice(0, 8)} (contrato removido)
+                              </div>
+                            )}
                             {linkedToy && (
                               <div className="text-slate-600">
                                 Brinquedo: {linkedToy.name}
@@ -1487,6 +1604,7 @@ export function FinanceView({
                               </div>
                             )}
                             {!linkedRental &&
+                              !isOrphanRentalTx &&
                               !linkedToy &&
                               !tx.responsible_person && (
                                 <span className="text-slate-400">—</span>
@@ -1543,35 +1661,42 @@ export function FinanceView({
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
-                              {confirmDeleteId === tx.id ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleConfirmDeleteTx(tx.id)
-                                    }
-                                    className="rounded-md bg-[#ef4444] px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-600"
-                                  >
-                                    Confirmar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="rounded-md border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
-                                  >
-                                    Não
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(tx.id)}
-                                  title="Excluir movimentação"
-                                  className="inline-flex items-center rounded-md border border-slate-200 p-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-[#ef4444]"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                disabled={isDeletingThis}
+                                onClick={() => {
+                                  if (isConfirmingDelete) {
+                                    void handleConfirmDeleteTx(tx.id);
+                                  } else {
+                                    setTxLocalError(null);
+                                    setConfirmDeleteId(tx.id);
+                                  }
+                                }}
+                                title={
+                                  isConfirmingDelete
+                                    ? 'Clique novamente para excluir permanentemente'
+                                    : 'Excluir movimentação financeira'
+                                }
+                                aria-label={
+                                  isConfirmingDelete
+                                    ? `Confirmar exclusão de ${tx.description}`
+                                    : `Excluir ${tx.description}`
+                                }
+                                className={
+                                  isConfirmingDelete
+                                    ? 'inline-flex items-center gap-1 rounded-md bg-[#ef4444] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-red-600 disabled:opacity-60'
+                                    : 'inline-flex items-center rounded-md border border-slate-200 p-1.5 text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#ef4444] disabled:opacity-60'
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {isConfirmingDelete && (
+                                  <span>
+                                    {isDeletingThis
+                                      ? 'Excluindo...'
+                                      : 'Confirmar Exclusão?'}
+                                  </span>
+                                )}
+                              </button>
                             </div>
                           </td>
                         </tr>

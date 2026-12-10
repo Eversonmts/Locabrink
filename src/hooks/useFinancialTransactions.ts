@@ -194,7 +194,7 @@ export function useFinancialTransactions() {
           updated_at: new Date().toISOString(),
         });
 
-        const supabase = getSupabaseClient();
+        const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
         if (supabase) {
           const { data, error: insertError } = await supabase
             .from('financial_transactions')
@@ -219,7 +219,7 @@ export function useFinancialTransactions() {
             .select()
             .returns<FinancialTransaction[]>();
 
-          if (insertError) throw insertError;
+          if (insertError) throw new Error(insertError.message);
           const saved = data?.[0] ? normalizeTransactionRow(data[0]) : normalized;
           updateList((prev) => [saved, ...prev]);
           return saved;
@@ -255,7 +255,7 @@ export function useFinancialTransactions() {
           updated_at: new Date().toISOString(),
         });
 
-        const supabase = getSupabaseClient();
+        const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
         if (supabase) {
           const { data, error: updateError } = await supabase
             .from('financial_transactions')
@@ -281,7 +281,7 @@ export function useFinancialTransactions() {
             .select()
             .returns<FinancialTransaction[]>();
 
-          if (updateError) throw updateError;
+          if (updateError) throw new Error(updateError.message);
           const saved = data?.[0] ? normalizeTransactionRow(data[0]) : normalized;
           updateList((prev) => prev.map((tx) => (tx.id === id ? saved : tx)));
           return saved;
@@ -317,7 +317,7 @@ export function useFinancialTransactions() {
       const resolvedPaidDate =
         status === 'paid' ? normalizeYmd(paidDate, todayYmd()) : null;
 
-      const supabase = getSupabaseClient();
+      const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
       if (supabase) {
         const { error: updateError } = await supabase
           .from('financial_transactions')
@@ -330,7 +330,7 @@ export function useFinancialTransactions() {
 
         if (updateError) {
           setError(updateError.message);
-          throw updateError;
+          throw new Error(updateError.message);
         }
       }
 
@@ -353,7 +353,7 @@ export function useFinancialTransactions() {
   const deleteTransaction = useCallback(
     async (id: string) => {
       setError(null);
-      const supabase = getSupabaseClient();
+      const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
       if (supabase) {
         const { error: deleteError } = await supabase
           .from('financial_transactions')
@@ -361,7 +361,7 @@ export function useFinancialTransactions() {
           .eq('id', id);
         if (deleteError) {
           setError(deleteError.message);
-          throw deleteError;
+          throw new Error(deleteError.message);
         }
       }
       updateList((prev) => prev.filter((tx) => tx.id !== id));
