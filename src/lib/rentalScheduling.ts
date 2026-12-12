@@ -459,7 +459,11 @@ export function combineDateAndTimeToIso(dateStr: string, timeStr: string): strin
 }
 
 export function extractLocalDateInput(iso: string): string {
-  const d = new Date(iso);
+  const trimmed = String(iso ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const d = new Date(trimmed);
   if (Number.isNaN(d.getTime())) return getDefaultEventDateStr();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -588,14 +592,32 @@ export function getRentalOccupiedYmdDates(rental: Rental): string[] {
   return dates;
 }
 
+function parseRentalBoundaryMs(raw: string, bound: 'start' | 'end'): number {
+  const trimmed = String(raw ?? '').trim();
+  const dateOnlyParts = parseLocalDateParts(trimmed);
+  if (dateOnlyParts) {
+    return new Date(
+      dateOnlyParts.year,
+      dateOnlyParts.month - 1,
+      dateOnlyParts.day,
+      bound === 'start' ? 0 : 23,
+      bound === 'start' ? 0 : 59,
+      bound === 'start' ? 0 : 59,
+      bound === 'start' ? 0 : 999,
+    ).getTime();
+  }
+  return new Date(trimmed).getTime();
+}
+
 export function doesRentalOccupyYmd(rental: Rental, ymd: string): boolean {
+  const cleanYmd = String(ymd ?? '').trim().slice(0, 10);
   if (Array.isArray(rental.event_dates) && rental.event_dates.length > 0) {
     const cleaned = sortUniqueDates(rental.event_dates);
     if (cleaned.length > 0) {
-      return cleaned.includes(ymd);
+      return cleaned.includes(cleanYmd);
     }
   }
-  const parts = parseLocalDateParts(ymd);
+  const parts = parseLocalDateParts(cleanYmd);
   if (!parts) return false;
   const dayStart = new Date(
     parts.year,
@@ -615,8 +637,8 @@ export function doesRentalOccupyYmd(rental: Rental, ymd: string): boolean {
     59,
     999,
   ).getTime();
-  const rStart = new Date(rental.start_date).getTime();
-  const rEnd = new Date(rental.end_date).getTime();
+  const rStart = parseRentalBoundaryMs(rental.start_date, 'start');
+  const rEnd = parseRentalBoundaryMs(rental.end_date, 'end');
   return rStart <= dayEnd && rEnd >= dayStart;
 }
 
@@ -644,12 +666,14 @@ function getManualBlockOnDate(
   if (!unavailableDates || unavailableDates.length === 0) {
     return { blockedQuantity: 0 };
   }
+  const cleanToyId = String(toyId ?? '').trim();
+  const cleanYmd = String(ymd ?? '').trim().slice(0, 10);
   let blockedQuantity = 0;
   let reason: string | undefined;
   for (const row of unavailableDates) {
-    if (row.toy_id !== toyId) continue;
+    if (String(row.toy_id ?? '').trim() !== cleanToyId) continue;
     const rowYmd = String(row.blocked_date ?? '').trim().slice(0, 10);
-    if (rowYmd !== ymd) continue;
+    if (rowYmd !== cleanYmd) continue;
     const q = Math.max(1, Math.round(Number(row.blocked_quantity ?? 1) || 1));
     blockedQuantity += q;
     if (!reason && row.reason?.trim()) {
@@ -727,10 +751,14 @@ export function getToyStockAvailability(params: {
   const reqStart = new Date(startIso).getTime();
   const reqEnd = new Date(endIso).getTime();
 
+  const cleanToyId = String(toy.id ?? '').trim();
   const relevantRentals = rentals.filter((r) => {
     if (excludeRentalId && r.id === excludeRentalId) return false;
     if (!ACTIVE_RESERVATION_STATUSES.has(r.status)) return false;
-    return r.toy_ids.includes(toy.id);
+    return (
+      Array.isArray(r.toy_ids) &&
+      r.toy_ids.some((id) => String(id ?? '').trim() === cleanToyId)
+    );
   });
 
   if (hasMultiDates) {
@@ -1000,6 +1028,91 @@ export function getToyStockAvailability(params: {
     manualBlockedDates,
     manualBlockReason: firstManualReason,
     periodLabel,
+  };
+}
+
+export type CatalogToyAvailabilityStatus =
+  | 'available'
+  | 'rented'
+  | 'maintenance';
+
+export interface CatalogToyAvailabilityResult {
+  status: CatalogToyAvailabilityStatus;
+  label: 'Disponível' | 'Alocado' | 'Em Manutenção';
+  available: boolean;
+  availableQuantity: number;
+  stockInfo: ToyStockAvailability;
+}
+
+/**
+ * Função unificada de disponibilidade por data usada tanto nos cards do Catálogo Público
+ * quanto no Portal do Parceiro, garantindo comparação pura YYYY-MM-DD sem deslocamento UTC.
+ */
+export function getCatalogToyAvailabilityForDates(params: {
+  toy: Toy;
+  eventDates: string[];
+  rentals: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
+  excludeRentalId?: string | null;
+}): CatalogToyAvailabilityResult {
+  const sortedDates = sortUniqueDates(params.eventDates);
+  const firstDate = sortedDates[0] ?? getDefaultEventDateStr();
+  const lastDate = sortedDates[sortedDates.length - 1] ?? firstDate;
+  const startIso = combineDateAndTimeToIso(firstDate, '09:00');
+  const endIso = combineDateAndTimeToIso(lastDate, '19:00');
+
+  const stockInfo = getToyStockAvailability({
+    toy: params.toy,
+    eventDates: sortedDates,
+    startIso,
+    endIso,
+    rentals: params.rentals,
+    unavailableDates: params.unavailableDates,
+    excludeRentalId: params.excludeRentalId,
+  });
+
+  if (stockInfo.available && stockInfo.availableQuantity > 0) {
+    return {
+      status: 'available',
+      label: 'Disponível',
+      available: true,
+      availableQuantity: stockInfo.availableQuantity,
+      stockInfo,
+    };
+  }
+
+  const cleanToyId = String(params.toy.id ?? '').trim();
+  const dateSet = new Set(sortedDates);
+  const matchingDateBlocks = (params.unavailableDates ?? []).filter(
+    (row) =>
+      String(row.toy_id ?? '').trim() === cleanToyId &&
+      dateSet.has(String(row.blocked_date ?? '').trim().slice(0, 10)),
+  );
+
+  const isMaintenance =
+    params.toy.status === 'maintenance' ||
+    stockInfo.reason === 'maintenance' ||
+    /manuten[cç][aã]o|manuten/i.test(stockInfo.manualBlockReason ?? '') ||
+    matchingDateBlocks.some((b) =>
+      /manuten[cç][aã]o|manuten/i.test(b.reason ?? ''),
+    );
+
+  if (isMaintenance) {
+    return {
+      status: 'maintenance',
+      label: 'Em Manutenção',
+      available: false,
+      availableQuantity: 0,
+      stockInfo,
+    };
+  }
+
+  return {
+    status: 'rented',
+    label: 'Alocado',
+    available: false,
+    availableQuantity: 0,
+    stockInfo,
   };
 }
 

@@ -27,7 +27,7 @@ import {
   calculateMultiDateRentalPricing,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
-  getToyStockAvailability,
+  getCatalogToyAvailabilityForDates,
   sortUniqueDates,
 } from '../../lib/rentalScheduling';
 import {
@@ -295,32 +295,33 @@ export function PublicCatalogView({
     }
 
     activeCatalogToys.forEach((toy) => {
-      const stockInfo = getToyStockAvailability({
+      const catalogAvail = getCatalogToyAvailabilityForDates({
         toy,
         eventDates: sortedDates,
-        startIso,
-        endIso,
         rentals,
         unavailableDates,
       });
+      const stockInfo = catalogAvail.stockInfo;
       const remoteReason = remoteUnavailableMap[toy.id];
-      if (stockInfo.available && !remoteReason) {
+      if (catalogAvail.available && !remoteReason) {
         map.set(toy.id, {
           available: true,
-          availableQuantity: stockInfo.availableQuantity,
+          availableQuantity: catalogAvail.availableQuantity,
         });
       } else {
         const reason =
           remoteReason ??
-          (toy.status === 'maintenance'
-            ? 'Em manutenção preventiva'
+          (catalogAvail.status === 'maintenance'
+            ? stockInfo.manualBlockReason
+              ? `Em manutenção · ${stockInfo.manualBlockReason}`
+              : 'Em manutenção preventiva'
             : stockInfo.reason === 'manual_block'
               ? stockInfo.manualBlockReason
-                ? `Indisponível nesta data · ${stockInfo.manualBlockReason}`
-                : 'Indisponível nesta data'
+                ? `Alocado · ${stockInfo.manualBlockReason}`
+                : 'Alocado nesta data'
               : stockInfo.periodLabel
                 ? `Sem unidades livres em ${stockInfo.periodLabel}`
-                : `Indisponível em ${formatShortDate(startIso)}`);
+                : `Alocado em ${formatShortDate(startIso)}`);
         map.set(toy.id, {
           available: false,
           availableQuantity: 0,

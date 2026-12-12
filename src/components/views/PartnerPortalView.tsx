@@ -15,6 +15,7 @@ import {
   ShoppingBag,
   Sparkles,
   User,
+  Wrench,
 } from 'lucide-react';
 import type { DesiredToyUnavailableBlock } from '../../hooks/useToyUnavailableDates';
 import {
@@ -29,9 +30,8 @@ import {
   resolveEffectivePartnerSharePercentage,
 } from '../../lib/partnerPayouts';
 import {
-  combineDateAndTimeToIso,
+  getCatalogToyAvailabilityForDates,
   getTodayLocalDateStr,
-  getToyStockAvailability,
   isValidYmdDate,
   isWeekendYmd,
 } from '../../lib/rentalScheduling';
@@ -252,80 +252,58 @@ export function PartnerPortalView({
     };
   }, [myRentals, partner, isSeller, toyMap]);
 
+  const normalizedEventDate = String(eventDate ?? '').trim().slice(0, 10);
+
   const selectedToyAvailability = useMemo(() => {
-    if (!selectedToy || !eventDate || !isValidYmdDate(eventDate)) return null;
-    const startIso = combineDateAndTimeToIso(eventDate, startTime || '13:00');
-    const endIso = combineDateAndTimeToIso(eventDate, endTime || '19:00');
-    return getToyStockAvailability({
+    if (!selectedToy || !normalizedEventDate || !isValidYmdDate(normalizedEventDate)) {
+      return null;
+    }
+    return getCatalogToyAvailabilityForDates({
       toy: selectedToy,
-      eventDates: [eventDate],
-      startIso,
-      endIso,
+      eventDates: [normalizedEventDate],
       rentals,
       unavailableDates,
     });
-  }, [selectedToy, eventDate, startTime, endTime, rentals, unavailableDates]);
+  }, [selectedToy, normalizedEventDate, rentals, unavailableDates]);
 
   const availabilityStatusBadge = useMemo(() => {
-    if (!selectedToy || !selectedToyAvailability || !isValidYmdDate(eventDate)) {
-      return null;
-    }
+    if (!selectedToyAvailability) return null;
 
-    if (selectedToyAvailability.availableQuantity > 0) {
+    if (selectedToyAvailability.status === 'available') {
       return {
-        kind: 'available' as const,
-        label: '✓ Disponível para locação nesta data',
-        className:
-          'border-emerald-200 bg-emerald-50 text-emerald-800',
+        status: 'available' as const,
+        label: 'Disponível',
+        className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+        Icon: CheckCircle2,
+        iconClassName: 'text-emerald-600',
       };
     }
 
-    const matchingDateBlocks = unavailableDates.filter(
-      (row) =>
-        row.toy_id === selectedToy.id &&
-        String(row.blocked_date ?? '').trim().slice(0, 10) === eventDate,
-    );
-    const hasMaintenanceReason =
-      selectedToyAvailability.reason === 'maintenance' ||
-      /manuten[cç][aã]o|manuten/i.test(
-        selectedToyAvailability.manualBlockReason ?? '',
-      ) ||
-      matchingDateBlocks.some((b) =>
-        /manuten[cç][aã]o|manuten/i.test(b.reason ?? ''),
-      );
-
-    if (hasMaintenanceReason) {
+    if (selectedToyAvailability.status === 'maintenance') {
       return {
-        kind: 'maintenance' as const,
-        label: '🔧 Brinquedo em manutenção nesta data',
+        status: 'maintenance' as const,
+        label: 'Em Manutenção',
         className: 'border-orange-200 bg-orange-50 text-orange-800',
-      };
-    }
-
-    if (
-      selectedToyAvailability.reason === 'conflict' &&
-      selectedToyAvailability.reservedOnPeakDate > 0
-    ) {
-      return {
-        kind: 'rented' as const,
-        label: '⚠ Brinquedo já locado nesta data',
-        className: 'border-amber-200 bg-amber-50 text-amber-800',
+        Icon: Wrench,
+        iconClassName: 'text-orange-600',
       };
     }
 
     return {
-      kind: 'blocked' as const,
-      label: '✕ Indisponível para locação nesta data',
-      className: 'border-red-200 bg-red-50 text-[#b91c1c]',
+      status: 'rented' as const,
+      label: 'Alocado',
+      className: 'border-blue-200 bg-blue-50 text-[#1d4ed8]',
+      Icon: AlertCircle,
+      iconClassName: 'text-[#2563eb]',
     };
-  }, [selectedToy, selectedToyAvailability, eventDate, unavailableDates]);
+  }, [selectedToyAvailability]);
 
   const handleSelectToyForCounter = (toyId: string) => {
     setSelectedToyId(toyId);
     setRentalError(null);
     const matched = ownedToys.find((t) => t.id === toyId);
-    if (matched && eventDate) {
-      const suggested = isWeekendYmd(eventDate)
+    if (matched && normalizedEventDate && isValidYmdDate(normalizedEventDate)) {
+      const suggested = isWeekendYmd(normalizedEventDate)
         ? matched.price_weekend
         : matched.price_weekday;
       setTotalPrice(String(suggested));
@@ -333,10 +311,11 @@ export function PartnerPortalView({
   };
 
   const handleDateChangeForCounter = (nextDate: string) => {
-    setEventDate(nextDate);
+    const cleanDate = String(nextDate ?? '').trim().slice(0, 10);
+    setEventDate(cleanDate);
     setRentalError(null);
-    if (selectedToy && nextDate) {
-      const suggested = isWeekendYmd(nextDate)
+    if (selectedToy && cleanDate && isValidYmdDate(cleanDate)) {
+      const suggested = isWeekendYmd(cleanDate)
         ? selectedToy.price_weekend
         : selectedToy.price_weekday;
       setTotalPrice(String(suggested));
@@ -352,17 +331,13 @@ export function PartnerPortalView({
       setRentalError('Selecione um brinquedo para lançar a locação.');
       return;
     }
-    if (!eventDate || !isValidYmdDate(eventDate)) {
+    if (!normalizedEventDate || !isValidYmdDate(normalizedEventDate)) {
       setRentalError('Informe a data do evento.');
       return;
     }
-    if (
-      selectedToyAvailability &&
-      selectedToyAvailability.availableQuantity <= 0
-    ) {
+    if (selectedToyAvailability && !selectedToyAvailability.available) {
       setRentalError(
-        availabilityStatusBadge?.label ??
-          'Brinquedo indisponível para locação nesta data.',
+        `Status do brinquedo na data: ${selectedToyAvailability.label}. Selecione outra data disponível.`,
       );
       return;
     }
@@ -384,7 +359,7 @@ export function PartnerPortalView({
     try {
       await onCreatePartnerRental({
         toyId: effectiveToyId,
-        eventDate,
+        eventDate: normalizedEventDate,
         startTime: startTime || '13:00',
         endTime: endTime || '19:00',
         customerName: customerName.trim(),
@@ -765,8 +740,11 @@ export function PartnerPortalView({
                       <div
                         role="status"
                         aria-live="polite"
-                        className={`mt-2 inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold ${availabilityStatusBadge.className}`}
+                        className={`mt-2 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${availabilityStatusBadge.className}`}
                       >
+                        <availabilityStatusBadge.Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${availabilityStatusBadge.iconClassName}`}
+                        />
                         <span>{availabilityStatusBadge.label}</span>
                       </div>
                     )}
@@ -919,7 +897,7 @@ export function PartnerPortalView({
                     disabled={
                       isSubmittingRental ||
                       (selectedToyAvailability !== null &&
-                        selectedToyAvailability.availableQuantity <= 0)
+                        !selectedToyAvailability.available)
                     }
                     className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563eb] px-6 text-base font-bold text-white shadow-sm transition-colors hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-55"
                   >
