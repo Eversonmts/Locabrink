@@ -32,6 +32,7 @@ import {
   combineDateAndTimeToIso,
   getTodayLocalDateStr,
   getToyStockAvailability,
+  isValidYmdDate,
   isWeekendYmd,
 } from '../../lib/rentalScheduling';
 import type {
@@ -252,17 +253,72 @@ export function PartnerPortalView({
   }, [myRentals, partner, isSeller, toyMap]);
 
   const selectedToyAvailability = useMemo(() => {
-    if (!selectedToy || !eventDate) return null;
+    if (!selectedToy || !eventDate || !isValidYmdDate(eventDate)) return null;
     const startIso = combineDateAndTimeToIso(eventDate, startTime || '13:00');
     const endIso = combineDateAndTimeToIso(eventDate, endTime || '19:00');
     return getToyStockAvailability({
       toy: selectedToy,
+      eventDates: [eventDate],
       startIso,
       endIso,
       rentals,
       unavailableDates,
     });
   }, [selectedToy, eventDate, startTime, endTime, rentals, unavailableDates]);
+
+  const availabilityStatusBadge = useMemo(() => {
+    if (!selectedToy || !selectedToyAvailability || !isValidYmdDate(eventDate)) {
+      return null;
+    }
+
+    if (selectedToyAvailability.availableQuantity > 0) {
+      return {
+        kind: 'available' as const,
+        label: '✓ Disponível para locação nesta data',
+        className:
+          'border-emerald-200 bg-emerald-50 text-emerald-800',
+      };
+    }
+
+    const matchingDateBlocks = unavailableDates.filter(
+      (row) =>
+        row.toy_id === selectedToy.id &&
+        String(row.blocked_date ?? '').trim().slice(0, 10) === eventDate,
+    );
+    const hasMaintenanceReason =
+      selectedToyAvailability.reason === 'maintenance' ||
+      /manuten[cç][aã]o|manuten/i.test(
+        selectedToyAvailability.manualBlockReason ?? '',
+      ) ||
+      matchingDateBlocks.some((b) =>
+        /manuten[cç][aã]o|manuten/i.test(b.reason ?? ''),
+      );
+
+    if (hasMaintenanceReason) {
+      return {
+        kind: 'maintenance' as const,
+        label: '🔧 Brinquedo em manutenção nesta data',
+        className: 'border-orange-200 bg-orange-50 text-orange-800',
+      };
+    }
+
+    if (
+      selectedToyAvailability.reason === 'conflict' &&
+      selectedToyAvailability.reservedOnPeakDate > 0
+    ) {
+      return {
+        kind: 'rented' as const,
+        label: '⚠ Brinquedo já locado nesta data',
+        className: 'border-amber-200 bg-amber-50 text-amber-800',
+      };
+    }
+
+    return {
+      kind: 'blocked' as const,
+      label: '✕ Indisponível para locação nesta data',
+      className: 'border-red-200 bg-red-50 text-[#b91c1c]',
+    };
+  }, [selectedToy, selectedToyAvailability, eventDate, unavailableDates]);
 
   const handleSelectToyForCounter = (toyId: string) => {
     setSelectedToyId(toyId);
@@ -296,8 +352,18 @@ export function PartnerPortalView({
       setRentalError('Selecione um brinquedo para lançar a locação.');
       return;
     }
-    if (!eventDate) {
+    if (!eventDate || !isValidYmdDate(eventDate)) {
       setRentalError('Informe a data do evento.');
+      return;
+    }
+    if (
+      selectedToyAvailability &&
+      selectedToyAvailability.availableQuantity <= 0
+    ) {
+      setRentalError(
+        availabilityStatusBadge?.label ??
+          'Brinquedo indisponível para locação nesta data.',
+      );
       return;
     }
     if (customerName.trim().length < 2) {
@@ -683,20 +749,26 @@ export function PartnerPortalView({
                       required
                       value={eventDate}
                       onChange={(e) => handleDateChangeForCounter(e.target.value)}
-                      className="mt-1.5 h-12 w-full rounded-xl border border-slate-200 px-3.5 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                      onClick={(e) => {
+                        const el = e.currentTarget;
+                        if (typeof el.showPicker === 'function') {
+                          try {
+                            el.showPicker();
+                          } catch {
+                            // fallback padrão do input date
+                          }
+                        }
+                      }}
+                      className="mt-1.5 h-12 w-full cursor-pointer rounded-xl border border-slate-200 px-3.5 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
                     />
-                    {selectedToyAvailability && (
-                      <p
-                        className={`mt-1 text-xs font-semibold ${
-                          selectedToyAvailability.availableQuantity > 0
-                            ? 'text-emerald-700'
-                            : 'text-[#ef4444]'
-                        }`}
+                    {availabilityStatusBadge && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={`mt-2 inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold ${availabilityStatusBadge.className}`}
                       >
-                        {selectedToyAvailability.availableQuantity > 0
-                          ? `Disponível nesta data (${selectedToyAvailability.availableQuantity} un. livre)`
-                          : 'Atenção: brinquedo já ocupado ou bloqueado nesta data!'}
-                      </p>
+                        <span>{availabilityStatusBadge.label}</span>
+                      </div>
                     )}
                   </div>
 

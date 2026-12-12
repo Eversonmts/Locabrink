@@ -938,6 +938,7 @@ export default function App() {
       requestedQuantities: { [input.toyId]: 1 },
       startIso,
       endIso,
+      eventDates: [input.eventDate],
       toys,
       rentals,
       unavailableDates,
