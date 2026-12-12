@@ -609,14 +609,43 @@ function parseRentalBoundaryMs(raw: string, bound: 'start' | 'end'): number {
   return new Date(trimmed).getTime();
 }
 
+function extractNormalizedYmdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((d) => (typeof d === 'string' ? d.trim().slice(0, 10) : ''))
+    .filter((d) => isValidYmdDate(d));
+}
+
 export function doesRentalOccupyYmd(rental: Rental, ymd: string): boolean {
   const cleanYmd = String(ymd ?? '').trim().slice(0, 10);
-  if (Array.isArray(rental.event_dates) && rental.event_dates.length > 0) {
-    const cleaned = sortUniqueDates(rental.event_dates);
-    if (cleaned.length > 0) {
-      return cleaned.includes(cleanYmd);
-    }
+  if (!isValidYmdDate(cleanYmd)) return false;
+
+  const extra = rental as unknown as {
+    selected_dates?: unknown;
+    event_date?: unknown;
+    rental_date?: unknown;
+  };
+
+  const explicitEventDates = extractNormalizedYmdList(rental.event_dates);
+  if (explicitEventDates.length > 0) {
+    return explicitEventDates.includes(cleanYmd);
   }
+
+  const explicitSelectedDates = extractNormalizedYmdList(extra.selected_dates);
+  if (explicitSelectedDates.length > 0) {
+    return explicitSelectedDates.includes(cleanYmd);
+  }
+
+  const singleDateRaw =
+    typeof extra.event_date === 'string' && extra.event_date.trim()
+      ? extra.event_date.trim().slice(0, 10)
+      : typeof extra.rental_date === 'string' && extra.rental_date.trim()
+        ? extra.rental_date.trim().slice(0, 10)
+        : '';
+  if (isValidYmdDate(singleDateRaw)) {
+    return singleDateRaw === cleanYmd;
+  }
+
   const parts = parseLocalDateParts(cleanYmd);
   if (!parts) return false;
   const dayStart = new Date(
@@ -649,11 +678,81 @@ const ACTIVE_RESERVATION_STATUSES = new Set([
   'in_progress',
 ]);
 
+function isActiveRentalStatus(status: unknown): boolean {
+  const clean = String(status ?? '').trim().toLowerCase();
+  if (!clean || clean === 'cancelled' || clean === 'rejected' || clean === 'completed') {
+    return false;
+  }
+  return ACTIVE_RESERVATION_STATUSES.has(clean);
+}
+
+function collectRentalItemEntries(
+  rental: Rental,
+): Array<{ toyId: string; quantity?: number }> {
+  const entries: Array<{ toyId: string; quantity?: number }> = [];
+  if (Array.isArray(rental.toy_ids)) {
+    for (const id of rental.toy_ids) {
+      const clean = String(id ?? '').trim();
+      if (clean) entries.push({ toyId: clean });
+    }
+  }
+  const extra = rental as unknown as {
+    toy_id?: unknown;
+    items?: unknown;
+    toys?: unknown;
+  };
+  if (typeof extra.toy_id === 'string' && extra.toy_id.trim()) {
+    entries.push({ toyId: extra.toy_id.trim() });
+  }
+  for (const arrCandidate of [extra.items, extra.toys]) {
+    if (!Array.isArray(arrCandidate)) continue;
+    for (const entry of arrCandidate) {
+      if (typeof entry === 'string' && entry.trim()) {
+        entries.push({ toyId: entry.trim() });
+      } else if (entry && typeof entry === 'object') {
+        const obj = entry as {
+          toy_id?: unknown;
+          id?: unknown;
+          quantity?: unknown;
+          qty?: unknown;
+        };
+        const tid =
+          typeof obj.toy_id === 'string'
+            ? obj.toy_id.trim()
+            : typeof obj.id === 'string'
+              ? obj.id.trim()
+              : '';
+        if (tid) {
+          const q = Number(obj.quantity ?? obj.qty);
+          entries.push({
+            toyId: tid,
+            quantity: Number.isFinite(q) && q >= 1 ? Math.round(q) : undefined,
+          });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function rentalMatchesToyId(rental: Rental, toyId: string): boolean {
+  const cleanToyId = String(toyId ?? '').trim();
+  if (!cleanToyId) return false;
+  return collectRentalItemEntries(rental).some((e) => e.toyId === cleanToyId);
+}
+
 function getRentalQuantityForToy(rental: Rental, toyId: string): number {
-  const raw = rental.items_quantities?.[toyId];
+  const cleanToyId = String(toyId ?? '').trim();
+  const raw = rental.items_quantities?.[cleanToyId];
   const parsed = Number(raw);
   if (Number.isFinite(parsed) && parsed >= 1) {
     return Math.round(parsed);
+  }
+  const matchedEntry = collectRentalItemEntries(rental).find(
+    (e) => e.toyId === cleanToyId && e.quantity !== undefined,
+  );
+  if (matchedEntry?.quantity) {
+    return matchedEntry.quantity;
   }
   return 1;
 }
@@ -705,46 +804,11 @@ export function getToyStockAvailability(params: {
     unavailableDates,
     excludeRentalId,
   } = params;
-  const totalStock = Math.max(0, Math.round(Number(toy.stock_quantity ?? 1)));
-
-  if (toy.status === 'maintenance') {
-    return {
-      toyId: toy.id,
-      totalStock,
-      reservedOnPeakDate: totalStock,
-      blockedOnPeakDate: 0,
-      availableQuantity: 0,
-      available: false,
-      reason: 'maintenance',
-      message: `${toy.name} está em manutenção preventiva e indisponível para locação.`,
-    };
-  }
-
-  if (toy.status === 'inactive') {
-    return {
-      toyId: toy.id,
-      totalStock,
-      reservedOnPeakDate: totalStock,
-      blockedOnPeakDate: 0,
-      availableQuantity: 0,
-      available: false,
-      reason: 'inactive',
-      message: `${toy.name} está marcado como inativo no inventário.`,
-    };
-  }
-
-  if (totalStock <= 0) {
-    return {
-      toyId: toy.id,
-      totalStock: 0,
-      reservedOnPeakDate: 0,
-      blockedOnPeakDate: 0,
-      availableQuantity: 0,
-      available: false,
-      reason: 'conflict',
-      message: `${toy.name} está sem unidades em estoque no momento.`,
-    };
-  }
+  const parsedStock = Number(toy.stock_quantity);
+  const totalStock =
+    Number.isFinite(parsedStock) && parsedStock >= 1
+      ? Math.round(parsedStock)
+      : 1;
 
   const requestedDates = eventDates ? sortUniqueDates(eventDates) : [];
   const hasMultiDates = requestedDates.length > 0;
@@ -754,12 +818,44 @@ export function getToyStockAvailability(params: {
   const cleanToyId = String(toy.id ?? '').trim();
   const relevantRentals = rentals.filter((r) => {
     if (excludeRentalId && r.id === excludeRentalId) return false;
-    if (!ACTIVE_RESERVATION_STATUSES.has(r.status)) return false;
-    return (
-      Array.isArray(r.toy_ids) &&
-      r.toy_ids.some((id) => String(id ?? '').trim() === cleanToyId)
-    );
+    if (!isActiveRentalStatus(r.status)) return false;
+    return rentalMatchesToyId(r, cleanToyId);
   });
+
+  if (toy.status === 'maintenance' || toy.status === 'inactive') {
+    let realReserved = 0;
+    let realBlocked = 0;
+    for (const dateStr of requestedDates) {
+      let dayRes = 0;
+      for (const r of relevantRentals) {
+        if (doesRentalOccupyYmd(r, dateStr)) {
+          dayRes += getRentalQuantityForToy(r, cleanToyId);
+        }
+      }
+      const dayBlk = getManualBlockOnDate(
+        cleanToyId,
+        dateStr,
+        unavailableDates,
+      ).blockedQuantity;
+      if (dayRes + dayBlk > realReserved + realBlocked) {
+        realReserved = dayRes;
+        realBlocked = dayBlk;
+      }
+    }
+    return {
+      toyId: toy.id,
+      totalStock,
+      reservedOnPeakDate: realReserved,
+      blockedOnPeakDate: realBlocked,
+      availableQuantity: 0,
+      available: false,
+      reason: toy.status === 'maintenance' ? 'maintenance' : 'inactive',
+      message:
+        toy.status === 'maintenance'
+          ? `${toy.name} está em manutenção preventiva e indisponível para locação.`
+          : `${toy.name} está marcado como inativo no inventário.`,
+    };
+  }
 
   if (hasMultiDates) {
     let peakOccupied = 0;
@@ -1040,6 +1136,9 @@ export interface CatalogToyAvailabilityResult {
   status: CatalogToyAvailabilityStatus;
   label: 'Disponível' | 'Alocado' | 'Em Manutenção';
   available: boolean;
+  totalStock: number;
+  reservedUnits: number;
+  manualBlockedUnits: number;
   availableQuantity: number;
   stockInfo: ToyStockAvailability;
 }
@@ -1071,15 +1170,9 @@ export function getCatalogToyAvailabilityForDates(params: {
     excludeRentalId: params.excludeRentalId,
   });
 
-  if (stockInfo.available && stockInfo.availableQuantity > 0) {
-    return {
-      status: 'available',
-      label: 'Disponível',
-      available: true,
-      availableQuantity: stockInfo.availableQuantity,
-      stockInfo,
-    };
-  }
+  const totalStock = stockInfo.totalStock;
+  const reservedUnits = stockInfo.reservedOnPeakDate;
+  const manualBlockedUnits = stockInfo.blockedOnPeakDate;
 
   const cleanToyId = String(params.toy.id ?? '').trim();
   const dateSet = new Set(sortedDates);
@@ -1102,7 +1195,27 @@ export function getCatalogToyAvailabilityForDates(params: {
       status: 'maintenance',
       label: 'Em Manutenção',
       available: false,
+      totalStock,
+      reservedUnits,
+      manualBlockedUnits,
       availableQuantity: 0,
+      stockInfo,
+    };
+  }
+
+  const computedAvailable = Math.max(
+    0,
+    totalStock - reservedUnits - manualBlockedUnits,
+  );
+  if (stockInfo.available && computedAvailable > 0) {
+    return {
+      status: 'available',
+      label: 'Disponível',
+      available: true,
+      totalStock,
+      reservedUnits,
+      manualBlockedUnits,
+      availableQuantity: computedAvailable,
       stockInfo,
     };
   }
@@ -1111,6 +1224,9 @@ export function getCatalogToyAvailabilityForDates(params: {
     status: 'rented',
     label: 'Alocado',
     available: false,
+    totalStock,
+    reservedUnits,
+    manualBlockedUnits,
     availableQuantity: 0,
     stockInfo,
   };

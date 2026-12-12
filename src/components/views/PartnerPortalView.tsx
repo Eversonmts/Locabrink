@@ -108,8 +108,17 @@ export function PartnerPortalView({
     [toys, partner.id, isSeller],
   );
 
+  const counterToys = useMemo(() => {
+    const active = ownedToys.filter((t) => t.status !== 'inactive');
+    return [...active].sort((a, b) => {
+      if (a.status === 'available' && b.status !== 'available') return -1;
+      if (a.status !== 'available' && b.status === 'available') return 1;
+      return (Number(a.display_order ?? 0) || 0) - (Number(b.display_order ?? 0) || 0);
+    });
+  }, [ownedToys]);
+
   const [selectedToyId, setSelectedToyId] = useState<string>(
-    () => ownedToys[0]?.id ?? '',
+    () => counterToys[0]?.id ?? '',
   );
   const [eventDate, setEventDate] = useState<string>(() =>
     getTodayLocalDateStr(),
@@ -120,7 +129,7 @@ export function PartnerPortalView({
   const [customerPhone, setCustomerPhone] = useState('');
   const [eventAddress, setEventAddress] = useState('');
   const [totalPrice, setTotalPrice] = useState<string>(() => {
-    const first = ownedToys[0];
+    const first = counterToys[0];
     if (!first) return '';
     return String(
       isWeekendYmd(getTodayLocalDateStr())
@@ -134,13 +143,13 @@ export function PartnerPortalView({
   const [rentalSuccess, setRentalSuccess] = useState<string | null>(null);
 
   const effectiveToyId =
-    ownedToys.some((t) => t.id === selectedToyId)
+    counterToys.some((t) => t.id === selectedToyId)
       ? selectedToyId
-      : ownedToys[0]?.id ?? '';
+      : counterToys[0]?.id ?? '';
 
   const selectedToy = useMemo(
-    () => ownedToys.find((t) => t.id === effectiveToyId) ?? null,
-    [ownedToys, effectiveToyId],
+    () => counterToys.find((t) => t.id === effectiveToyId) ?? null,
+    [counterToys, effectiveToyId],
   );
 
   const customerMap = useMemo(
@@ -301,7 +310,7 @@ export function PartnerPortalView({
   const handleSelectToyForCounter = (toyId: string) => {
     setSelectedToyId(toyId);
     setRentalError(null);
-    const matched = ownedToys.find((t) => t.id === toyId);
+    const matched = counterToys.find((t) => t.id === toyId);
     if (matched && normalizedEventDate && isValidYmdDate(normalizedEventDate)) {
       const suggested = isWeekendYmd(normalizedEventDate)
         ? matched.price_weekend
@@ -673,9 +682,9 @@ export function PartnerPortalView({
               </p>
             </div>
 
-            {ownedToys.length === 0 ? (
+            {counterToys.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
-                Nenhum brinquedo disponível para lançamento.
+                Nenhum brinquedo ativo disponível para lançamento.
               </div>
             ) : (
               <form onSubmit={handleCreateRentalSubmit} className="space-y-4">
@@ -703,7 +712,7 @@ export function PartnerPortalView({
                       onChange={(e) => handleSelectToyForCounter(e.target.value)}
                       className="mt-1.5 h-12 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-900 focus:border-[#2563eb] focus:outline-none"
                     >
-                      {ownedToys.map((toy) => (
+                      {counterToys.map((toy) => (
                         <option key={toy.id} value={toy.id}>
                           {toy.name} (Seg–Qui {formatBRL(toy.price_weekday)} · Sex–Dom {formatBRL(toy.price_weekend)})
                         </option>
@@ -736,16 +745,24 @@ export function PartnerPortalView({
                       }}
                       className="mt-1.5 h-12 w-full cursor-pointer rounded-xl border border-slate-200 px-3.5 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
                     />
-                    {availabilityStatusBadge && (
-                      <div
-                        role="status"
-                        aria-live="polite"
-                        className={`mt-2 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${availabilityStatusBadge.className}`}
-                      >
-                        <availabilityStatusBadge.Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${availabilityStatusBadge.iconClassName}`}
-                        />
-                        <span>{availabilityStatusBadge.label}</span>
+                    {availabilityStatusBadge && selectedToyAvailability && (
+                      <div className="mt-2 space-y-1">
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${availabilityStatusBadge.className}`}
+                        >
+                          <availabilityStatusBadge.Icon
+                            className={`h-3.5 w-3.5 shrink-0 ${availabilityStatusBadge.iconClassName}`}
+                          />
+                          <span>{availabilityStatusBadge.label}</span>
+                        </div>
+                        <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          Estoque: {selectedToyAvailability.totalStock} | Reservados na data:{' '}
+                          {selectedToyAvailability.reservedUnits} | Bloqueados:{' '}
+                          {selectedToyAvailability.manualBlockedUnits} → Livres:{' '}
+                          {selectedToyAvailability.availableQuantity}
+                        </p>
                       </div>
                     )}
                   </div>
