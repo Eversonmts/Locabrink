@@ -37,6 +37,7 @@ import {
   type Settings,
   type Toy,
   type ToyCategoryRecord,
+  type ToyUnavailableDate,
 } from '../../types/database';
 import {
   getBrandThemeStyle,
@@ -54,6 +55,7 @@ interface PublicCatalogViewProps {
   toys: Toy[];
   categories?: ToyCategoryRecord[];
   rentals: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
   customers: Customer[];
   settings: Settings;
   onOpenHome?: () => void;
@@ -75,6 +77,7 @@ export function PublicCatalogView({
   toys,
   categories = [],
   rentals,
+  unavailableDates = [],
   customers,
   settings,
   onOpenHome,
@@ -232,6 +235,7 @@ export function PublicCatalogView({
       eventDates: sortedDates,
       toys: activeCatalogToys,
       rentals,
+      unavailableDates,
       customers,
     })
       .then((conflicts) => {
@@ -241,9 +245,13 @@ export function PublicCatalogView({
           map[c.toyId] =
             c.reason === 'maintenance'
               ? 'Em manutenção preventiva'
-              : c.periodLabel
-                ? `Alocado em ${c.periodLabel}`
-                : `Alocado em ${formatShortDate(startIso)}`;
+              : c.reason === 'manual_block'
+                ? c.manualBlockReason
+                  ? `Indisponível nesta data · ${c.manualBlockReason}`
+                  : 'Indisponível nesta data'
+                : c.periodLabel
+                  ? `Alocado em ${c.periodLabel}`
+                  : `Alocado em ${formatShortDate(startIso)}`;
         });
         setRemoteUnavailableMap(map);
       })
@@ -264,6 +272,7 @@ export function PublicCatalogView({
     sortedDates,
     isDateSelectionValid,
     rentals,
+    unavailableDates,
     customers,
   ]);
 
@@ -290,6 +299,7 @@ export function PublicCatalogView({
         startIso,
         endIso,
         rentals,
+        unavailableDates,
       });
       const remoteReason = remoteUnavailableMap[toy.id];
       if (stockInfo.available && !remoteReason) {
@@ -302,9 +312,13 @@ export function PublicCatalogView({
           remoteReason ??
           (toy.status === 'maintenance'
             ? 'Em manutenção preventiva'
-            : stockInfo.periodLabel
-              ? `Sem unidades livres em ${stockInfo.periodLabel}`
-              : `Indisponível em ${formatShortDate(startIso)}`);
+            : stockInfo.reason === 'manual_block'
+              ? stockInfo.manualBlockReason
+                ? `Indisponível nesta data · ${stockInfo.manualBlockReason}`
+                : 'Indisponível nesta data'
+              : stockInfo.periodLabel
+                ? `Sem unidades livres em ${stockInfo.periodLabel}`
+                : `Indisponível em ${formatShortDate(startIso)}`);
         map.set(toy.id, {
           available: false,
           availableQuantity: 0,
@@ -320,6 +334,7 @@ export function PublicCatalogView({
     sortedDates,
     isDateSelectionValid,
     rentals,
+    unavailableDates,
     remoteUnavailableMap,
   ]);
 
@@ -677,7 +692,13 @@ export function PublicCatalogView({
               } grid-cols-1 gap-4 md:grid-cols-12 md:items-start`}
             >
               <div className="md:col-span-6">
-                <MultiDateSelector idPrefix="store-event-date" />
+                <MultiDateSelector
+                  idPrefix="store-event-date"
+                  constrainedToys={cartToys}
+                  toyQuantities={cartQuantities}
+                  rentals={rentals}
+                  unavailableDates={unavailableDates}
+                />
               </div>
 
               <div className="md:col-span-3">
@@ -1153,6 +1174,8 @@ export function PublicCatalogView({
       <CartDrawer
         allToys={activeCatalogToys}
         availabilityByToyId={availabilityByToyId}
+        rentals={rentals}
+        unavailableDates={unavailableDates}
         settings={settings}
       />
 
@@ -1164,6 +1187,7 @@ export function PublicCatalogView({
         initialEventLocation={eventLocation}
         allToys={activeCatalogToys}
         rentals={rentals}
+        unavailableDates={unavailableDates}
         customers={customers}
         settings={settings}
         onClose={closeCheckout}

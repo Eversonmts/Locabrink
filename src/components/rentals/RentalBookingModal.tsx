@@ -33,6 +33,7 @@ import type {
   Rental,
   RentalStatus,
   Toy,
+  ToyUnavailableDate,
 } from '../../types/database';
 import { ToyMedia } from '../ui/ToyMedia';
 
@@ -43,6 +44,7 @@ interface RentalBookingModalProps {
   customers: Customer[];
   toys: Toy[];
   rentals: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
   defaultDepositPercentage?: number | null;
   onClose: () => void;
   onSaveRental: (
@@ -65,6 +67,7 @@ export function RentalBookingModal({
   customers,
   toys,
   rentals,
+  unavailableDates = [],
   defaultDepositPercentage = 30,
   onClose,
   onSaveRental,
@@ -157,12 +160,21 @@ export function RentalBookingModal({
           startIso,
           endIso,
           rentals,
+          unavailableDates,
           excludeRentalId: editingRental?.id ?? null,
         }),
       );
     }
     return map;
-  }, [toys, rentals, startIso, endIso, isDateRangeValid, editingRental]);
+  }, [
+    toys,
+    rentals,
+    unavailableDates,
+    startIso,
+    endIso,
+    isDateRangeValid,
+    editingRental,
+  ]);
 
   const toyAvailabilityMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof checkToyAvailabilityLocal>[number] | null>();
@@ -178,6 +190,7 @@ export function RentalBookingModal({
       endIso,
       toys,
       rentals,
+      unavailableDates,
       customers,
       excludeRentalId: editingRental?.id ?? null,
     });
@@ -190,6 +203,7 @@ export function RentalBookingModal({
   }, [
     toys,
     rentals,
+    unavailableDates,
     customers,
     startIso,
     endIso,
@@ -305,6 +319,7 @@ export function RentalBookingModal({
         endIso,
         toys,
         rentals,
+        unavailableDates,
         customers,
         excludeRentalId: editingRental?.id ?? null,
       });
@@ -693,9 +708,13 @@ export function RentalBookingModal({
                               <p className="mt-1 text-[11px] font-medium text-[#ef4444]">
                                 {conflict.reason === 'conflict'
                                   ? `Bloqueado · Reservado em ${conflict.periodLabel}`
-                                  : conflict.reason === 'maintenance'
-                                    ? 'Indisponível · Em manutenção'
-                                    : 'Indisponível · Inativo'}
+                                  : conflict.reason === 'manual_block'
+                                    ? conflict.manualBlockReason
+                                      ? `Bloqueio manual · ${conflict.manualBlockReason}`
+                                      : `Bloqueado manualmente (${conflict.periodLabel})`
+                                    : conflict.reason === 'maintenance'
+                                      ? 'Indisponível · Em manutenção'
+                                      : 'Indisponível · Inativo'}
                               </p>
                             ) : (
                               <p className="mt-1 text-[11px] font-medium text-emerald-700 tabular-nums">

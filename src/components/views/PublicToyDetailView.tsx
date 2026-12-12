@@ -40,6 +40,7 @@ import type {
   Rental,
   Settings,
   Toy,
+  ToyUnavailableDate,
 } from '../../types/database';
 import {
   getBrandThemeStyle,
@@ -55,6 +56,7 @@ interface PublicToyDetailViewProps {
   slug: string;
   toys: Toy[];
   rentals: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
   customers: Customer[];
   settings: Settings;
   onBackToCatalog: () => void;
@@ -75,6 +77,7 @@ export function PublicToyDetailView({
   slug,
   toys,
   rentals,
+  unavailableDates = [],
   customers,
   settings,
   onBackToCatalog,
@@ -154,6 +157,7 @@ export function PublicToyDetailView({
       eventDates: sortedDates,
       toys: activeToys,
       rentals,
+      unavailableDates,
       customers,
     })
       .then((conflicts) => {
@@ -177,6 +181,7 @@ export function PublicToyDetailView({
     sortedDates,
     activeToys,
     rentals,
+    unavailableDates,
     customers,
   ]);
 
@@ -193,6 +198,7 @@ export function PublicToyDetailView({
         startIso,
         endIso,
         rentals,
+        unavailableDates,
       });
       map.set(t.id, {
         available: info.available,
@@ -200,7 +206,15 @@ export function PublicToyDetailView({
       });
     });
     return map;
-  }, [activeToys, isDateSelectionValid, sortedDates, startIso, endIso, rentals]);
+  }, [
+    activeToys,
+    isDateSelectionValid,
+    sortedDates,
+    startIso,
+    endIso,
+    rentals,
+    unavailableDates,
+  ]);
 
   const availability = useMemo(() => {
     if (!toy) {
@@ -223,6 +237,7 @@ export function PublicToyDetailView({
       startIso,
       endIso,
       rentals,
+      unavailableDates,
     });
     if (!stockInfo.available) {
       return {
@@ -231,9 +246,11 @@ export function PublicToyDetailView({
         reason:
           toy.status === 'maintenance'
             ? `${toy.name} está em manutenção preventiva.`
-            : stockInfo.periodLabel
-              ? `${toy.name} sem unidades livres em ${stockInfo.periodLabel}.`
-              : `${toy.name} indisponível nesta data.`,
+            : stockInfo.reason === 'manual_block'
+              ? stockInfo.message ?? `${toy.name} indisponível nesta data.`
+              : stockInfo.periodLabel
+                ? `${toy.name} sem unidades livres em ${stockInfo.periodLabel}.`
+                : `${toy.name} indisponível nesta data.`,
       };
     }
     if (remoteConflictMsg) {
@@ -254,6 +271,7 @@ export function PublicToyDetailView({
     endIso,
     sortedDates,
     rentals,
+    unavailableDates,
     remoteConflictMsg,
   ]);
 
@@ -266,6 +284,7 @@ export function PublicToyDetailView({
       eventDates: sortedDates,
       toys: activeToys,
       rentals,
+      unavailableDates,
       customers,
     });
     if (allConflicts.length > 0) {
@@ -286,6 +305,7 @@ export function PublicToyDetailView({
     sortedDates,
     isDateSelectionValid,
     rentals,
+    unavailableDates,
     customers,
     pruneUnavailableFromCart,
     clampCartQuantities,
@@ -614,7 +634,13 @@ export function PublicToyDetailView({
                   <span>Selecione as Datas do Evento</span>
                 </h2>
 
-                <MultiDateSelector idPrefix="detail-event-date" />
+                <MultiDateSelector
+                  idPrefix="detail-event-date"
+                  constrainedToys={[toy]}
+                  toyQuantities={{ [toy.id]: activeQty }}
+                  rentals={rentals}
+                  unavailableDates={unavailableDates}
+                />
               </div>
 
               {/* Checagem Instantânea de Disponibilidade */}
@@ -851,6 +877,8 @@ export function PublicToyDetailView({
       <CartDrawer
         allToys={activeToys}
         availabilityByToyId={availabilityByToyId}
+        rentals={rentals}
+        unavailableDates={unavailableDates}
         settings={settings}
         onBrowseCatalog={onBackToCatalog}
       />
@@ -865,6 +893,7 @@ export function PublicToyDetailView({
         initialEventLocation={eventLocation}
         allToys={activeToys}
         rentals={rentals}
+        unavailableDates={unavailableDates}
         customers={customers}
         settings={settings}
         onClose={closeCheckout}

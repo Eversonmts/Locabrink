@@ -26,6 +26,7 @@ import { useFinancialTransactions } from './hooks/useFinancialTransactions';
 import { useNotifications } from './hooks/useNotifications';
 import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
+import { useToyUnavailableDates } from './hooks/useToyUnavailableDates';
 import { formatShortDate, normalizeDepositPercentage } from './lib/formatters';
 import { areDatesSequential, sortUniqueDates } from './lib/rentalScheduling';
 import { applyDynamicSeoMetadata } from './lib/seo';
@@ -249,6 +250,13 @@ export default function App() {
     refreshDeliveries,
     saveDeliveryChecklist,
   } = useDeliveries();
+
+  const {
+    unavailableDates,
+    isSaving: isSavingAvailability,
+    refreshUnavailableDates,
+    syncToyUnavailableDates,
+  } = useToyUnavailableDates();
 
   const [adminAuthLoading, setAdminAuthLoading] = useState(true);
   const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
@@ -759,6 +767,8 @@ export default function App() {
     return (
       <PublicLandingView
         toys={toys}
+        rentals={rentals}
+        unavailableDates={unavailableDates}
         isToysLoading={isToysLoading}
         settings={settings}
         onOpenCatalog={handleOpenCatalog}
@@ -777,6 +787,7 @@ export default function App() {
             slug={publicRoute.slug}
             toys={toys}
             rentals={rentals}
+            unavailableDates={unavailableDates}
             customers={customers}
             settings={settings}
             onBackToCatalog={() => handleOpenCatalog()}
@@ -788,6 +799,7 @@ export default function App() {
             toys={toys}
             categories={toyCategories}
             rentals={rentals}
+            unavailableDates={unavailableDates}
             customers={customers}
             settings={settings}
             onOpenHome={handleOpenLanding}
@@ -930,8 +942,11 @@ export default function App() {
           <InventoryView
             toys={toys}
             categories={toyCategories}
+            rentals={rentals}
+            unavailableDates={unavailableDates}
             isLoading={isToysLoading}
             isSaving={isToysSaving}
+            isSavingAvailability={isSavingAvailability}
             error={toysError}
             onClearError={clearToysError}
             onCreateToy={createToy}
@@ -946,6 +961,7 @@ export default function App() {
             onSetCategoryDisplayOrder={setCategoryDisplayOrder}
             onAddSubcategory={addSubcategory}
             onRemoveSubcategory={removeSubcategory}
+            onSaveToyAvailability={syncToyUnavailableDates}
             externalCreateOpen={inventoryCreateOpen}
             onCloseExternalCreate={() => setInventoryCreateOpen(false)}
           />
@@ -975,6 +991,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            unavailableDates={unavailableDates}
             settings={settings}
             onUpdateRental={updateRental}
             onApproveDepositReceipt={approveDepositReceipt}
@@ -989,6 +1006,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            unavailableDates={unavailableDates}
             defaultDepositPercentage={settings.default_deposit_percentage}
             onCreateRental={async (payload) => {
               await createRental(payload);
@@ -1075,6 +1093,7 @@ export default function App() {
               await Promise.all([
                 refreshToys(),
                 refreshToyCategories(),
+                refreshUnavailableDates(),
                 refreshCustomers(),
                 refreshFinancial(),
                 refreshTransactions(),
@@ -1092,6 +1111,7 @@ export default function App() {
         customers={customers}
         toys={toys}
         rentals={rentals}
+        unavailableDates={unavailableDates}
         defaultDepositPercentage={settings.default_deposit_percentage}
         onClose={() => setGlobalBookingOpen(false)}
         onSaveRental={async (payload) => {

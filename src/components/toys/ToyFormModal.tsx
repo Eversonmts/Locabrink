@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Calendar,
   Check,
   Edit3,
   FolderCog,
@@ -49,6 +50,8 @@ interface ToyFormModalProps {
     categoryId: string,
     subcategoryName: string,
   ) => Promise<ToyCategoryRecord>;
+  futureBlockedCount?: number;
+  onOpenAvailability?: (toy: Toy) => void;
 }
 
 interface PhotoSlot {
@@ -87,6 +90,8 @@ export function ToyFormModal({
   onDeleteCategory,
   onAddSubcategory,
   onRemoveSubcategory,
+  futureBlockedCount = 0,
+  onOpenAvailability,
 }: ToyFormModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -197,15 +202,18 @@ export function ToyFormModal({
     setCategoryError(null);
   }, [isOpen, editingToy]);
 
+  const latestPhotoSlotsRef = useRef<PhotoSlot[]>([]);
+  latestPhotoSlotsRef.current = photoSlots;
+
   useEffect(() => {
     return () => {
-      photoSlots.forEach((slot) => {
+      latestPhotoSlotsRef.current.forEach((slot) => {
         if (slot.file && slot.previewUrl.startsWith('blob:')) {
           URL.revokeObjectURL(slot.previewUrl);
         }
       });
     };
-  }, [photoSlots]);
+  }, []);
 
   const categoryOptions = useMemo(() => {
     const names = categories.map((c) => c.name);
@@ -482,7 +490,10 @@ export function ToyFormModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
-    if (!validate()) return;
+    if (!validate()) {
+      setSubmitError('Verifique os campos obrigatórios destacados em vermelho acima antes de salvar.');
+      return;
+    }
 
     const existingUrls = photoSlots
       .filter((s) => !s.file)
@@ -524,11 +535,13 @@ export function ToyFormModal({
       );
       onClose();
     } catch (err) {
-      setSubmitError(
-        err instanceof Error
+      const msg =
+        err instanceof Error && err.message.trim()
           ? err.message
-          : 'Não foi possível salvar o brinquedo.',
-      );
+          : err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+            ? String((err as { message: string }).message)
+            : 'Não foi possível salvar o brinquedo.';
+      setSubmitError(msg);
     }
   };
 
@@ -1368,26 +1381,53 @@ export function ToyFormModal({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSaving}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="rounded-lg bg-[#2563eb] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
-            >
-              {isSaving
-                ? 'Salvando...'
-                : editingToy
-                  ? 'Salvar Alterações'
-                  : 'Cadastrar Brinquedo'}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 pt-4">
+            <div>
+              {editingToy && onOpenAvailability && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAvailability(editingToy)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                    futureBlockedCount > 0
+                      ? 'border-[#ef4444]/35 bg-[#ef4444]/5 text-[#b91c1c] hover:bg-[#ef4444]/10'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>Disponibilidade</span>
+                  {futureBlockedCount > 0 && (
+                    <span className="rounded bg-[#ef4444]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#b91c1c] tabular-nums">
+                      {futureBlockedCount}{' '}
+                      {futureBlockedCount === 1
+                        ? 'dia bloqueado'
+                        : 'dias bloqueados'}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isSaving}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="rounded-lg bg-[#2563eb] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
+              >
+                {isSaving
+                  ? 'Salvando...'
+                  : editingToy
+                    ? 'Salvar Alterações'
+                    : 'Cadastrar Brinquedo'}
+              </button>
+            </div>
           </div>
         </form>
       </div>

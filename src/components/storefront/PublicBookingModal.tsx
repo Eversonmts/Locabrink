@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   ExternalLink,
@@ -27,6 +28,7 @@ import {
 import {
   areDatesSequential,
   calculateMultiDateRentalPricing,
+  checkToyAvailabilityLocal,
   checkToyAvailabilitySupabase,
   combineDateAndTimeToIso,
   sortUniqueDates,
@@ -38,6 +40,7 @@ import type {
   Rental,
   Settings,
   Toy,
+  ToyUnavailableDate,
 } from '../../types/database';
 
 interface PublicBookingModalProps {
@@ -48,6 +51,7 @@ interface PublicBookingModalProps {
   initialEventLocation: string;
   allToys: Toy[];
   rentals: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
   customers: Customer[];
   settings: Settings;
   onClose: () => void;
@@ -73,6 +77,7 @@ export function PublicBookingModal({
   initialEventLocation,
   allToys,
   rentals,
+  unavailableDates = [],
   customers,
   settings,
   onClose,
@@ -231,12 +236,41 @@ export function PublicBookingModal({
     [street, number, complement, neighborhood, city, stateUf, cep],
   );
 
-  if (!isOpen) return null;
-
   const firstDate = sortedDates[0] ?? '';
   const lastDate = sortedDates[sortedDates.length - 1] ?? firstDate;
   const startIso = combineDateAndTimeToIso(firstDate, '09:00');
   const endIso = combineDateAndTimeToIso(lastDate, '19:00');
+
+  const localAvailabilityConflicts = useMemo(() => {
+    if (!isOpen || selectedToys.length === 0 || sortedDates.length === 0) {
+      return [];
+    }
+    return checkToyAvailabilityLocal({
+      toyIds: selectedToys.map((t) => t.id),
+      requestedQuantities: normalizedQuantities,
+      startIso,
+      endIso,
+      eventDates: sortedDates,
+      toys: allToys,
+      rentals,
+      unavailableDates,
+      customers,
+    });
+  }, [
+    isOpen,
+    selectedToys,
+    normalizedQuantities,
+    startIso,
+    endIso,
+    sortedDates,
+    allToys,
+    rentals,
+    unavailableDates,
+    customers,
+  ]);
+
+  if (!isOpen) return null;
+
   const resolvedEventAddress = sameAddress
     ? formattedBillingAddress
     : eventAddress.trim();
@@ -345,6 +379,7 @@ export function PublicBookingModal({
         eventDates: sortedDates,
         toys: allToys,
         rentals,
+        unavailableDates,
         customers,
       });
 
@@ -613,6 +648,23 @@ export function PublicBookingModal({
                 </div>
               </div>
             </div>
+
+            {localAvailabilityConflicts.length > 0 && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-[#ef4444]/35 bg-[#ef4444]/5 px-4 py-3 text-xs text-[#ef4444]"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-semibold">
+                    Indisponível na data selecionada
+                  </p>
+                  <p className="mt-0.5 text-slate-700">
+                    {localAvailabilityConflicts.map((c) => c.message).join(' ')}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {submitError && (
               <div
@@ -997,18 +1049,20 @@ export function PublicBookingModal({
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || localAvailabilityConflicts.length > 0}
                 style={{
                   backgroundColor: 'var(--brand-primary)',
                   color: 'var(--brand-primary-contrast)',
                 }}
-                className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold hover:opacity-95 disabled:opacity-60"
+                className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-55"
               >
                 <MessageCircle className="h-4 w-4" />
                 <span>
                   {isSubmitting
                     ? 'Enviando...'
-                    : 'Enviar Solicitação de Reserva'}
+                    : localAvailabilityConflicts.length > 0
+                      ? 'Indisponível na data selecionada'
+                      : 'Enviar Solicitação de Reserva'}
                 </span>
               </button>
             </div>

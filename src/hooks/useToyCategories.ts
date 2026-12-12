@@ -2,6 +2,31 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ensureSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { ToyCategoryRecord } from '../types/database';
 
+const DEFAULT_TENANT_ID = '00000000-0000-0000-0000-000000000000';
+
+async function resolveCategoryTenantId(
+  supabase: NonNullable<Awaited<ReturnType<typeof ensureSupabaseClient>>>,
+  categories: ToyCategoryRecord[],
+): Promise<string> {
+  const fromExisting = categories
+    .map((c) => (c as ToyCategoryRecord & { tenant_id?: string | null }).tenant_id)
+    .find((v) => typeof v === 'string' && v.trim())
+    ?.trim();
+  if (fromExisting) return fromExisting;
+  try {
+    const { data } = await supabase
+      .from('settings')
+      .select('tenant_id')
+      .limit(1)
+      .returns<Array<{ tenant_id?: string | null }>>();
+    const fromSettings = data?.[0]?.tenant_id?.trim();
+    if (fromSettings) return fromSettings;
+  } catch {
+    // fallback para tenant padrão
+  }
+  return DEFAULT_TENANT_ID;
+}
+
 function generateLocalCategoryId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return crypto.randomUUID();
@@ -226,33 +251,42 @@ export function useToyCategories(): UseToyCategoriesReturn {
             (max, c, idx) => Math.max(max, Number(c.display_order ?? idx)),
             -1,
           ) + 1;
-        const supabase = getSupabaseClient();
+        const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
         if (supabase) {
           const nowIso = new Date().toISOString();
+          const tenantId = await resolveCategoryTenantId(supabase, categories);
+          const payload: Record<string, unknown> = {
+            name: cleanName,
+            subcategories: cleanSubs,
+            active: true,
+            display_order: nextOrder,
+            tenant_id: tenantId,
+            updated_at: nowIso,
+          };
+
           const firstRes = await supabase
             .from('toy_categories')
-            .insert({
-              name: cleanName,
-              subcategories: cleanSubs,
-              active: true,
-              display_order: nextOrder,
-              updated_at: nowIso,
-            })
+            .insert(payload)
             .select()
             .returns<ToyCategoryRecord[]>();
 
           let data = firstRes.data;
           let insertError = firstRes.error;
 
-          if (insertError && /display_order/i.test(insertError.message || '')) {
+          if (
+            insertError &&
+            /(display_order|tenant_id)/i.test(insertError.message || '')
+          ) {
+            const fallbackPayload = { ...payload };
+            if (/display_order/i.test(insertError.message || '')) {
+              delete fallbackPayload.display_order;
+            }
+            if (/tenant_id/i.test(insertError.message || '')) {
+              delete fallbackPayload.tenant_id;
+            }
             const fallbackRes = await supabase
               .from('toy_categories')
-              .insert({
-                name: cleanName,
-                subcategories: cleanSubs,
-                active: true,
-                updated_at: nowIso,
-              })
+              .insert(fallbackPayload)
               .select()
               .returns<ToyCategoryRecord[]>();
             data = fallbackRes.data;
@@ -288,9 +322,13 @@ export function useToyCategories(): UseToyCategoriesReturn {
         return localRecord;
       } catch (err) {
         const message =
-          err instanceof Error ? err.message : 'Erro ao criar categoria.';
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+              ? String((err as { message: string }).message)
+              : 'Erro ao criar categoria.';
         setError(message);
-        throw err;
+        throw new Error(message);
       } finally {
         setIsSaving(false);
       }

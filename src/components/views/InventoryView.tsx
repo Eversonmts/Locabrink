@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,13 +15,18 @@ import {
   TableProperties,
   Wrench,
 } from 'lucide-react';
+import type { DesiredToyUnavailableBlock } from '../../hooks/useToyUnavailableDates';
 import { formatBRL, TOY_STATUS_META } from '../../lib/formatters';
+import { getTodayLocalDateStr } from '../../lib/rentalScheduling';
 import {
+  type Rental,
   type Toy,
   type ToyCategoryRecord,
   type ToyFormValues,
   type ToyStatus,
+  type ToyUnavailableDate,
 } from '../../types/database';
+import { ToyAvailabilityModal } from '../toys/ToyAvailabilityModal';
 import { ToyDetailModal } from '../toys/ToyDetailModal';
 import { ToyFormModal } from '../toys/ToyFormModal';
 import { ToyMedia } from '../ui/ToyMedia';
@@ -68,6 +74,13 @@ interface InventoryViewProps {
   ) => Promise<ToyCategoryRecord>;
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
+  rentals?: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
+  isSavingAvailability?: boolean;
+  onSaveToyAvailability?: (
+    toyId: string,
+    desiredBlocks: DesiredToyUnavailableBlock[],
+  ) => Promise<unknown>;
 }
 
 type StatusFilter = 'all' | ToyStatus;
@@ -95,6 +108,10 @@ export function InventoryView({
   onRemoveSubcategory,
   externalCreateOpen = false,
   onCloseExternalCreate,
+  rentals = [],
+  unavailableDates = [],
+  isSavingAvailability = false,
+  onSaveToyAvailability,
 }: InventoryViewProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -105,11 +122,23 @@ export function InventoryView({
 
   const [detailToy, setDetailToy] = useState<Toy | null>(null);
   const [editingToy, setEditingToy] = useState<Toy | null>(null);
+  const [availabilityToy, setAvailabilityToy] = useState<Toy | null>(null);
   const [localFormOpen, setLocalFormOpen] = useState(false);
   const [showCategoryOrderPanel, setShowCategoryOrderPanel] = useState(false);
   const [orderDrafts, setOrderDrafts] = useState<Record<string, string>>({});
 
   const isFormOpen = localFormOpen || externalCreateOpen;
+
+  const futureBlockedCountByToyId = useMemo(() => {
+    const today = getTodayLocalDateStr();
+    const map = new Map<string, number>();
+    for (const block of unavailableDates) {
+      if (block.blocked_date >= today) {
+        map.set(block.toy_id, (map.get(block.toy_id) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [unavailableDates]);
 
   const categoryOrderIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -583,6 +612,7 @@ export function InventoryView({
             const statusMeta = TOY_STATUS_META[toy.status];
             const posInfo = toyPositionInCategory.get(toy.id);
             const stockQty = Math.max(0, Number(toy.stock_quantity ?? 1));
+            const futureBlocksCount = futureBlockedCountByToyId.get(toy.id) ?? 0;
             return (
               <article
                 key={toy.id}
@@ -659,74 +689,101 @@ export function InventoryView({
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center gap-1.5 pt-1">
-                    {posInfo && posInfo.total > 1 && (
-                      <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-[#f8fafc] p-0.5">
-                        <button
-                          type="button"
-                          disabled={!posInfo.canMoveUp || isSaving}
-                          onClick={() => void onMoveToyOrder(toy.id, 'up')}
-                          title="Subir na categoria"
-                          aria-label={`Subir ${toy.name}`}
-                          className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-white disabled:opacity-35"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <span className="px-1 font-mono text-[10px] font-semibold text-slate-500 tabular-nums">
-                          {posInfo.index + 1}º
+                  <div className="mt-4 space-y-2 pt-1">
+                    {onSaveToyAvailability && (
+                      <button
+                        type="button"
+                        onClick={() => setAvailabilityToy(toy)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          futureBlocksCount > 0
+                            ? 'border-[#ef4444]/35 bg-[#ef4444]/5 text-[#b91c1c] hover:bg-[#ef4444]/10'
+                            : 'border-slate-200 bg-[#f8fafc] text-slate-700 hover:border-[#2563eb]/40 hover:bg-[#2563eb]/5 hover:text-[#2563eb]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5 shrink-0" />
+                          <span>Disponibilidade</span>
                         </span>
+                        {futureBlocksCount > 0 && (
+                          <span className="rounded bg-[#ef4444]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#b91c1c] tabular-nums">
+                            {futureBlocksCount}{' '}
+                            {futureBlocksCount === 1
+                              ? 'dia bloqueado'
+                              : 'dias bloqueados'}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    <div className="flex items-center gap-1.5">
+                      {posInfo && posInfo.total > 1 && (
+                        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-[#f8fafc] p-0.5">
+                          <button
+                            type="button"
+                            disabled={!posInfo.canMoveUp || isSaving}
+                            onClick={() => void onMoveToyOrder(toy.id, 'up')}
+                            title="Subir na categoria"
+                            aria-label={`Subir ${toy.name}`}
+                            className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-white disabled:opacity-35"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="px-1 font-mono text-[10px] font-semibold text-slate-500 tabular-nums">
+                            {posInfo.index + 1}º
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!posInfo.canMoveDown || isSaving}
+                            onClick={() => void onMoveToyOrder(toy.id, 'down')}
+                            title="Descer na categoria"
+                            aria-label={`Descer ${toy.name}`}
+                            className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-white disabled:opacity-35"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setDetailToy(toy)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Detalhes</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(toy)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>Editar</span>
+                      </button>
+
+                      {toy.status !== 'maintenance' ? (
                         <button
                           type="button"
-                          disabled={!posInfo.canMoveDown || isSaving}
-                          onClick={() => void onMoveToyOrder(toy.id, 'down')}
-                          title="Descer na categoria"
-                          aria-label={`Descer ${toy.name}`}
-                          className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-white disabled:opacity-35"
+                          onClick={() => onToggleToyStatus(toy.id, 'maintenance')}
+                          title="Enviar para manutenção"
+                          aria-label={`Enviar ${toy.name} para manutenção`}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-amber-600 hover:bg-amber-50"
                         >
-                          <ArrowDown className="h-3.5 w-3.5" />
+                          <Wrench className="h-3.5 w-3.5" />
                         </button>
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setDetailToy(toy)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      <span>Detalhes</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(toy)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      <span>Editar</span>
-                    </button>
-
-                    {toy.status !== 'maintenance' ? (
-                      <button
-                        type="button"
-                        onClick={() => onToggleToyStatus(toy.id, 'maintenance')}
-                        title="Enviar para manutenção"
-                        aria-label={`Enviar ${toy.name} para manutenção`}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-amber-600 hover:bg-amber-50"
-                      >
-                        <Wrench className="h-3.5 w-3.5" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onToggleToyStatus(toy.id, 'available')}
-                        title="Liberar para locação"
-                        aria-label={`Liberar ${toy.name} para locação`}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onToggleToyStatus(toy.id, 'available')}
+                          title="Liberar para locação"
+                          aria-label={`Liberar ${toy.name} para locação`}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </article>
@@ -754,6 +811,8 @@ export function InventoryView({
                   const statusMeta = TOY_STATUS_META[toy.status];
                   const posInfo = toyPositionInCategory.get(toy.id);
                   const stockQty = Math.max(0, Number(toy.stock_quantity ?? 1));
+                  const futureBlocksCount =
+                    futureBlockedCountByToyId.get(toy.id) ?? 0;
                   return (
                     <tr key={toy.id} className="h-12 hover:bg-slate-50">
                       <td className="px-5 py-2.5">
@@ -825,6 +884,25 @@ export function InventoryView({
                       </td>
                       <td className="px-5 py-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          {onSaveToyAvailability && (
+                            <button
+                              type="button"
+                              onClick={() => setAvailabilityToy(toy)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                                futureBlocksCount > 0
+                                  ? 'border-[#ef4444]/35 bg-[#ef4444]/5 text-[#b91c1c] hover:bg-[#ef4444]/10'
+                                  : 'border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              <Calendar className="h-3 w-3" />
+                              <span>Disponibilidade</span>
+                              {futureBlocksCount > 0 && (
+                                <span className="rounded bg-[#ef4444]/15 px-1 text-[10px] font-bold tabular-nums">
+                                  {futureBlocksCount}
+                                </span>
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setDetailToy(toy)}
@@ -899,6 +977,17 @@ export function InventoryView({
         onDeleteCategory={onDeleteCategory}
         onAddSubcategory={onAddSubcategory}
         onRemoveSubcategory={onRemoveSubcategory}
+        futureBlockedCount={
+          editingToy ? futureBlockedCountByToyId.get(editingToy.id) ?? 0 : 0
+        }
+        onOpenAvailability={
+          onSaveToyAvailability
+            ? (targetToy) => {
+                closeFormModal();
+                setAvailabilityToy(targetToy);
+              }
+            : undefined
+        }
       />
 
       {/* Modal de Detalhes com Galeria e Tarifas */}
@@ -916,6 +1005,19 @@ export function InventoryView({
           void onDeleteToy(toyId);
         }}
       />
+
+      {/* Modal Interativo de Calendário Multi-Datas (Bloqueio Manual de Disponibilidade) */}
+      {onSaveToyAvailability && (
+        <ToyAvailabilityModal
+          isOpen={Boolean(availabilityToy)}
+          toy={availabilityToy}
+          rentals={rentals}
+          unavailableDates={unavailableDates}
+          isSaving={isSavingAvailability}
+          onClose={() => setAvailabilityToy(null)}
+          onSave={onSaveToyAvailability}
+        />
+      )}
     </div>
   );
 }

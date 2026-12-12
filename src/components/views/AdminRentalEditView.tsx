@@ -45,6 +45,7 @@ import type {
   RentalStatus,
   Settings,
   Toy,
+  ToyUnavailableDate,
 } from '../../types/database';
 import { ToyMedia } from '../ui/ToyMedia';
 
@@ -53,6 +54,7 @@ interface AdminRentalEditViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
+  unavailableDates?: ToyUnavailableDate[];
   settings?: Settings;
   onUpdateRental: (
     rentalId: string,
@@ -82,6 +84,7 @@ export function AdminRentalEditView({
   rentals,
   customers,
   toys,
+  unavailableDates = [],
   settings,
   onUpdateRental,
   onApproveDepositReceipt,
@@ -333,8 +336,10 @@ export function AdminRentalEditView({
           requestedQuantities: rental.items_quantities ?? undefined,
           startIso,
           endIso,
+          eventDates: rental.event_dates ?? undefined,
           toys,
           rentals,
+          unavailableDates,
           customers,
           excludeRentalId: rental.id,
         });

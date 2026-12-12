@@ -1,19 +1,38 @@
-import { Calendar, ChevronDown, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { useMemo } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  ChevronDown,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { useCart } from '../../context/CartContext';
 import { formatShortDate } from '../../lib/formatters';
 import {
+  combineDateAndTimeToIso,
   getProgressiveDiscountBadge,
   getTodayLocalDateStr,
+  getToyStockAvailability,
 } from '../../lib/rentalScheduling';
+import type { Rental, Toy, ToyUnavailableDate } from '../../types/database';
 
 interface MultiDateSelectorProps {
   compact?: boolean;
   idPrefix?: string;
+  constrainedToys?: Toy[];
+  toyQuantities?: Record<string, number>;
+  rentals?: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
 }
 
 export function MultiDateSelector({
   compact = false,
   idPrefix = 'event-date',
+  constrainedToys = [],
+  toyQuantities,
+  rentals = [],
+  unavailableDates = [],
 }: MultiDateSelectorProps) {
   const {
     eventDates,
@@ -25,6 +44,80 @@ export function MultiDateSelector({
   } = useCart();
 
   const today = getTodayLocalDateStr();
+
+  const dateIssuesByDateStr = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (constrainedToys.length === 0) return map;
+
+    eventDates.forEach((dateStr) => {
+      const startIso = combineDateAndTimeToIso(dateStr, '09:00');
+      const endIso = combineDateAndTimeToIso(dateStr, '19:00');
+      const issues: string[] = [];
+
+      constrainedToys.forEach((toy) => {
+        const reqQty = Math.max(1, Math.round(toyQuantities?.[toy.id] ?? 1));
+        const stockInfo = getToyStockAvailability({
+          toy,
+          eventDates: [dateStr],
+          startIso,
+          endIso,
+          rentals,
+          unavailableDates,
+        });
+
+        if (!stockInfo.available || stockInfo.availableQuantity < reqQty) {
+          if (stockInfo.reason === 'manual_block') {
+            issues.push(
+              stockInfo.manualBlockReason
+                ? `${toy.name} (${stockInfo.manualBlockReason})`
+                : `${toy.name} (Bloqueado nesta data)`,
+            );
+          } else if (stockInfo.reason === 'maintenance') {
+            issues.push(`${toy.name} (Em manutenção)`);
+          } else {
+            issues.push(`${toy.name} (Sem estoque na data)`);
+          }
+        }
+      });
+
+      if (issues.length > 0) {
+        map.set(dateStr, issues);
+      }
+    });
+
+    return map;
+  }, [constrainedToys, toyQuantities, eventDates, rentals, unavailableDates]);
+
+  const upcomingManualBlockedDates = useMemo(() => {
+    if (constrainedToys.length === 0 || unavailableDates.length === 0) {
+      return [];
+    }
+    const toyMap = new Map(constrainedToys.map((t) => [t.id, t]));
+    const blockedYmds = new Set<string>();
+
+    unavailableDates.forEach((row) => {
+      const toy = toyMap.get(row.toy_id);
+      if (!toy) return;
+      const ymd = String(row.blocked_date ?? '').trim().slice(0, 10);
+      if (!ymd || ymd < today) return;
+
+      const reqQty = Math.max(1, Math.round(toyQuantities?.[toy.id] ?? 1));
+      const stockInfo = getToyStockAvailability({
+        toy,
+        eventDates: [ymd],
+        startIso: combineDateAndTimeToIso(ymd, '09:00'),
+        endIso: combineDateAndTimeToIso(ymd, '19:00'),
+        rentals,
+        unavailableDates,
+      });
+
+      if (!stockInfo.available || stockInfo.availableQuantity < reqQty) {
+        blockedYmds.add(ymd);
+      }
+    });
+
+    return Array.from(blockedYmds).sort();
+  }, [constrainedToys, unavailableDates, today, toyQuantities, rentals]);
 
   const handleOpenPicker = (inputEl: HTMLInputElement) => {
     if (typeof inputEl.showPicker === 'function') {
@@ -46,11 +139,13 @@ export function MultiDateSelector({
           const badgeLabel = getProgressiveDiscountBadge(idx);
           const hasDiscount = idx > 0;
           const inputId = `${idPrefix}-${idx}`;
+          const dateIssues = dateIssuesByDateStr.get(dateStr);
+          const hasDateIssue = Boolean(dateIssues && dateIssues.length > 0);
 
           return (
             <div
               key={`${idx}-${dateStr}`}
-              className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2"
+              className="flex flex-col gap-1.5"
             >
               <div className="min-w-0 flex-1">
                 {isPrimary ? (
@@ -60,7 +155,11 @@ export function MultiDateSelector({
                   >
                     <Calendar
                       className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: 'var(--brand-primary, #2563eb)' }}
+                      style={{
+                        color: hasDateIssue
+                          ? '#ef4444'
+                          : 'var(--brand-primary, #2563eb)',
+                      }}
                     />
                     <span>Data do Evento</span>
                   </label>
@@ -69,45 +168,63 @@ export function MultiDateSelector({
                     htmlFor={inputId}
                     className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-slate-600"
                   >
-                    <Calendar className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    <Calendar
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        hasDateIssue ? 'text-[#ef4444]' : 'text-emerald-600'
+                      }`}
+                    />
                     <span>{idx + 1}ª Data (Sequencial)</span>
                   </label>
                 )}
 
                 <div className="mt-1 flex items-center gap-2">
                   <div
-                    className={`group relative flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-2xl border border-slate-200 px-3.5 transition-colors hover:border-[var(--brand-primary,#2563eb)] focus-within:border-[var(--brand-primary,#2563eb)] focus-within:ring-2 focus-within:ring-[var(--brand-primary,#2563eb)]/15 ${
+                    className={`group relative flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-3.5 transition-colors ${
                       compact ? 'h-10' : 'h-11'
-                    } ${isPrimary ? 'bg-white' : 'bg-slate-50/70'}`}
+                    } ${
+                      hasDateIssue
+                        ? 'border-[#ef4444] bg-[#ef4444]/5 hover:border-[#ef4444] focus-within:border-[#ef4444] focus-within:ring-2 focus-within:ring-[#ef4444]/15'
+                        : `border-slate-200 hover:border-[var(--brand-primary,#2563eb)] focus-within:border-[var(--brand-primary,#2563eb)] focus-within:ring-2 focus-within:ring-[var(--brand-primary,#2563eb)]/15 ${
+                            isPrimary ? 'bg-white' : 'bg-slate-50/70'
+                          }`
+                    }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <Calendar
                         className="h-4 w-4 shrink-0 transition-colors"
                         style={{
-                          color: isPrimary
-                            ? 'var(--brand-primary, #2563eb)'
-                            : '#059669',
+                          color: hasDateIssue
+                            ? '#ef4444'
+                            : isPrimary
+                              ? 'var(--brand-primary, #2563eb)'
+                              : '#059669',
                         }}
                       />
                       <span
-                        className={`truncate font-mono font-semibold text-slate-900 tabular-nums ${
+                        className={`truncate font-mono font-semibold tabular-nums ${
                           compact ? 'text-xs' : 'text-sm'
-                        }`}
+                        } ${hasDateIssue ? 'text-[#ef4444]' : 'text-slate-900'}`}
                       >
                         {formatShortDate(dateStr)}
                       </span>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      <span
-                        className={`inline-flex shrink-0 items-center rounded-xl border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-                          hasDiscount
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border-slate-200 bg-slate-50 text-slate-600'
-                        }`}
-                      >
-                        {badgeLabel}
-                      </span>
+                      {hasDateIssue ? (
+                        <span className="inline-flex shrink-0 items-center rounded-xl border border-[#ef4444]/30 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#ef4444] whitespace-nowrap">
+                          Indisponível
+                        </span>
+                      ) : (
+                        <span
+                          className={`inline-flex shrink-0 items-center rounded-xl border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                            hasDiscount
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'border-slate-200 bg-slate-50 text-slate-600'
+                          }`}
+                        >
+                          {badgeLabel}
+                        </span>
+                      )}
                       <ChevronDown className="h-4 w-4 shrink-0 text-slate-400 transition-colors group-hover:text-slate-700" />
                     </div>
 
@@ -150,6 +267,19 @@ export function MultiDateSelector({
                     </button>
                   )}
                 </div>
+
+                {hasDateIssue && dateIssues && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 flex items-start gap-1.5 rounded-xl border border-[#ef4444]/25 bg-[#ef4444]/5 px-2.5 py-1.5 text-[11px] font-medium text-[#ef4444]"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      <strong>Indisponível na data selecionada:</strong>{' '}
+                      {dateIssues.join(', ')}. Escolha outra data disponível.
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
           );
@@ -176,6 +306,22 @@ export function MultiDateSelector({
         <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-500" />
         <span>+ Adicionar outra data (Ganhe até 50% OFF)</span>
       </button>
+
+      {upcomingManualBlockedDates.length > 0 && (
+        <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] leading-snug text-amber-900">
+          <strong>Datas com bloqueio na agenda:</strong>{' '}
+          <span className="font-mono">
+            {upcomingManualBlockedDates
+              .slice(0, 5)
+              .map((d) => formatShortDate(d))
+              .join(', ')}
+            {upcomingManualBlockedDates.length > 5
+              ? ` (+${upcomingManualBlockedDates.length - 5})`
+              : ''}
+          </span>
+          . Todas as demais datas seguem livres para reserva.
+        </p>
+      )}
 
       <p className="text-[11px] leading-snug text-slate-500">
         As datas adicionais precisam ser <strong>sequenciais</strong> (dias consecutivos a partir da Data do Evento).

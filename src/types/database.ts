@@ -82,6 +82,15 @@ export interface Toy {
   created_at: string;
 }
 
+export interface ToyUnavailableDate {
+  id: string;
+  toy_id: string;
+  blocked_date: string;
+  blocked_quantity: number;
+  reason?: string | null;
+  created_at?: string;
+}
+
 export interface Customer {
   id: string;
   cpf?: string | null;
@@ -493,6 +502,23 @@ export interface Database {
           },
           {
             foreignKeyName: 'financial_transactions_toy_id_fkey';
+            columns: ['toy_id'];
+            isOneToOne: false;
+            referencedRelation: 'toys';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      toy_unavailable_dates: {
+        Row: ToyUnavailableDate;
+        Insert: Omit<ToyUnavailableDate, 'id' | 'created_at'> & {
+          id?: string;
+          created_at?: string;
+        };
+        Update: Partial<Omit<ToyUnavailableDate, 'id'>>;
+        Relationships: [
+          {
+            foreignKeyName: 'toy_unavailable_dates_toy_id_fkey';
             columns: ['toy_id'];
             isOneToOne: false;
             referencedRelation: 'toys';

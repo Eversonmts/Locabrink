@@ -21,13 +21,20 @@ import {
   doesRentalOccupyYmd,
   getTodayLocalDateStr,
 } from '../../lib/rentalScheduling';
-import type { Customer, Rental, RentalStatus, Toy } from '../../types/database';
+import type {
+  Customer,
+  Rental,
+  RentalStatus,
+  Toy,
+  ToyUnavailableDate,
+} from '../../types/database';
 import { RentalBookingModal } from '../rentals/RentalBookingModal';
 
 interface RentalsCalendarViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
+  unavailableDates?: ToyUnavailableDate[];
   onCreateRental: (payload: Omit<Rental, 'id' | 'created_at'>) => Promise<void>;
   onUpdateRental: (
     rentalId: string,
@@ -73,6 +80,7 @@ export function RentalsCalendarView({
   rentals,
   customers,
   toys,
+  unavailableDates = [],
   onCreateRental,
   onUpdateRental,
   onUpdateRentalStatus,
@@ -773,6 +781,7 @@ export function RentalsCalendarView({
         customers={customers}
         toys={toys}
         rentals={rentals}
+        unavailableDates={unavailableDates}
         defaultDepositPercentage={defaultDepositPercentage}
         onClose={closeBookingModal}
         onSaveRental={handleSaveBooking}

@@ -20,10 +20,21 @@ import heroPartyImg from '../../assets/images/hero_locabrink_festa_1796783006560
 import {
   buildWhatsAppHref,
   formatBRL,
+  formatShortDate,
   parseInstagramLink,
   slugifyToyName,
 } from '../../lib/formatters';
-import type { Settings, Toy } from '../../types/database';
+import {
+  combineDateAndTimeToIso,
+  getDefaultEventDateStr,
+  getToyStockAvailability,
+} from '../../lib/rentalScheduling';
+import type {
+  Rental,
+  Settings,
+  Toy,
+  ToyUnavailableDate,
+} from '../../types/database';
 import {
   getBrandThemeStyle,
   StorefrontBrandLogo,
@@ -33,6 +44,8 @@ import { ToyMedia } from '../ui/ToyMedia';
 
 interface PublicLandingViewProps {
   toys: Toy[];
+  rentals?: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
   isToysLoading?: boolean;
   settings: Settings;
   onOpenCatalog: (preselectedToyId?: string) => void;
@@ -179,6 +192,8 @@ const FAQ_ITEMS = [
 
 export function PublicLandingView({
   toys,
+  rentals = [],
+  unavailableDates = [],
   isToysLoading = false,
   settings,
   onOpenCatalog,
@@ -188,6 +203,7 @@ export function PublicLandingView({
 }: PublicLandingViewProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const defaultEventDate = useMemo(() => getDefaultEventDateStr(), []);
 
   const brandThemeStyle = useMemo(
     () => getBrandThemeStyle(settings.primary_color),
@@ -215,6 +231,26 @@ export function PublicLandingView({
     });
     return sorted.slice(0, 6);
   }, [toys]);
+
+  const defaultDateAvailabilityByToyId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getToyStockAvailability>>();
+    const startIso = combineDateAndTimeToIso(defaultEventDate, '09:00');
+    const endIso = combineDateAndTimeToIso(defaultEventDate, '19:00');
+    featuredToys.forEach((toy) => {
+      map.set(
+        toy.id,
+        getToyStockAvailability({
+          toy,
+          eventDates: [defaultEventDate],
+          startIso,
+          endIso,
+          rentals,
+          unavailableDates,
+        }),
+      );
+    });
+    return map;
+  }, [featuredToys, defaultEventDate, rentals, unavailableDates]);
 
   const heroShowcaseItems = useMemo(() => {
     if (featuredToys.length === 0) return [];
@@ -565,6 +601,10 @@ export function PublicLandingView({
               {featuredToys.map((toy) => {
                 const photoUrl = resolveLandingToyPhoto(toy);
                 const dimensions = toy.dimensions?.trim();
+                const defaultAvail = defaultDateAvailabilityByToyId.get(toy.id);
+                const isBlockedOnDefaultDate =
+                  defaultAvail !== undefined && !defaultAvail.available;
+
                 return (
                   <article
                     key={toy.id}
@@ -581,6 +621,11 @@ export function PublicLandingView({
                         category={toy.category}
                         className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
                       />
+                      {isBlockedOnDefaultDate && (
+                        <span className="absolute top-3 left-3 rounded-lg bg-[#ef4444]/95 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
+                          Indisponível em {formatShortDate(defaultEventDate)}
+                        </span>
+                      )}
                     </button>
 
                     <div className="flex flex-1 flex-col p-5">
@@ -637,14 +682,22 @@ export function PublicLandingView({
 
                         <button
                           type="button"
-                          onClick={() => onOpenCatalog(toy.id)}
+                          onClick={() =>
+                            isBlockedOnDefaultDate
+                              ? onOpenToySlug(slugifyToyName(toy.name))
+                              : onOpenCatalog(toy.id)
+                          }
                           style={{
                             backgroundColor: 'var(--brand-primary)',
                             color: 'var(--brand-primary-contrast)',
                           }}
                           className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition-all duration-200 hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)] whitespace-nowrap"
                         >
-                          <span>Reservar Agora</span>
+                          <span>
+                            {isBlockedOnDefaultDate
+                              ? 'Consultar Outras Datas'
+                              : 'Reservar Agora'}
+                          </span>
                           <ArrowRight className="h-4 w-4 shrink-0" />
                         </button>
                       </div>

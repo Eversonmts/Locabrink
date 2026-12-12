@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Calendar,
   Minus,
@@ -13,7 +14,12 @@ import {
 import { useCart } from '../../context/CartContext';
 import { formatBRL, formatShortDate } from '../../lib/formatters';
 import { calculateMultiDateRentalPricing } from '../../lib/rentalScheduling';
-import type { Settings, Toy } from '../../types/database';
+import type {
+  Rental,
+  Settings,
+  Toy,
+  ToyUnavailableDate,
+} from '../../types/database';
 import { getBrandThemeStyle } from './BrandIdentity';
 import { MultiDateSelector } from './MultiDateSelector';
 import { ToyMedia } from '../ui/ToyMedia';
@@ -24,6 +30,8 @@ interface CartDrawerProps {
     string,
     { available: boolean; availableQuantity: number; reason?: string }
   >;
+  rentals?: Rental[];
+  unavailableDates?: ToyUnavailableDate[];
   settings?: Settings;
   onBrowseCatalog?: () => void;
 }
@@ -31,6 +39,8 @@ interface CartDrawerProps {
 export function CartDrawer({
   allToys,
   availabilityByToyId,
+  rentals = [],
+  unavailableDates = [],
   settings,
   onBrowseCatalog,
 }: CartDrawerProps) {
@@ -39,11 +49,13 @@ export function CartDrawer({
     cartToyIds,
     cartQuantities,
     isDrawerOpen,
+    removedUnavailableNames,
     setToyQuantity,
     removeFromCart,
     clearCart,
     closeDrawer,
     proceedToCheckout,
+    dismissRemovedAlert,
   } = useCart();
 
   const cartToys = useMemo(() => {
@@ -65,6 +77,17 @@ export function CartDrawer({
         0,
       ),
     [cartToys, cartQuantities],
+  );
+
+  const hasUnavailableCartItem = useMemo(
+    () =>
+      cartToys.some((toy) => {
+        const info = availabilityByToyId?.get(toy.id);
+        if (!info) return false;
+        const reqQty = Math.max(1, Math.round(cartQuantities[toy.id] ?? 1));
+        return !info.available || info.availableQuantity < reqQty;
+      }),
+    [cartToys, availabilityByToyId, cartQuantities],
   );
 
   if (!isDrawerOpen) return null;
@@ -137,11 +160,45 @@ export function CartDrawer({
             </span>
           </div>
 
-          <MultiDateSelector compact idPrefix="drawer-date" />
+          <MultiDateSelector
+            compact
+            idPrefix="drawer-date"
+            constrainedToys={cartToys}
+            toyQuantities={cartQuantities}
+            rentals={rentals}
+            unavailableDates={unavailableDates}
+          />
         </div>
 
         {/* Lista de Itens do Carrinho */}
         <div className="flex-1 overflow-y-auto p-6">
+          {removedUnavailableNames.length > 0 && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start justify-between gap-2 rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 px-3.5 py-2.5 text-xs text-[#ef4444]"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div>
+                  <p className="font-semibold">
+                    Indisponível na data selecionada
+                  </p>
+                  <p className="mt-0.5 text-slate-700">
+                    {removedUnavailableNames.join(', ')} foi removido do carrinho porque não tem estoque disponível na nova data escolhida.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={dismissRemovedAlert}
+                aria-label="Fechar aviso"
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {cartToys.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <ShoppingCart className="h-10 w-10 text-slate-300" />
@@ -347,15 +404,24 @@ export function CartDrawer({
 
             <button
               type="button"
+              disabled={hasUnavailableCartItem}
               onClick={proceedToCheckout}
-              style={{
-                backgroundColor: 'var(--brand-primary)',
-                color: 'var(--brand-primary-contrast)',
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold hover:opacity-95"
+              style={
+                !hasUnavailableCartItem
+                  ? {
+                      backgroundColor: 'var(--brand-primary)',
+                      color: 'var(--brand-primary-contrast)',
+                    }
+                  : undefined
+              }
+              className="flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold hover:opacity-95 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
             >
-              <span>Avançar para Cadastro / Solicitar Reserva</span>
-              <ArrowRight className="h-4 w-4" />
+              <span>
+                {hasUnavailableCartItem
+                  ? 'Indisponível na data selecionada'
+                  : 'Avançar para Cadastro / Solicitar Reserva'}
+              </span>
+              {!hasUnavailableCartItem && <ArrowRight className="h-4 w-4" />}
             </button>
 
             <button

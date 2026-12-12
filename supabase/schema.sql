@@ -70,9 +70,11 @@ DROP POLICY IF EXISTS "Admin full access on toy_categories" ON public.toy_catego
 CREATE POLICY "Admin full access on toy_categories"
   ON public.toy_categories
   FOR ALL
-  TO authenticated
+  TO public
   USING (true)
   WITH CHECK (true);
+
+GRANT ALL ON TABLE public.toy_categories TO anon, authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 2. TABELA: customers (CONTA DO CLIENTE / RECOMPRA RÁPIDA)
@@ -267,9 +269,11 @@ DROP POLICY IF EXISTS "Admin full access on toys" ON public.toys;
 CREATE POLICY "Admin full access on toys"
   ON public.toys
   FOR ALL
-  TO authenticated
+  TO public
   USING (true)
   WITH CHECK (true);
+
+GRANT ALL ON TABLE public.toys TO anon, authenticated, service_role;
 
 DROP POLICY IF EXISTS "Acesso_Direto_customers" ON public.customers;
 CREATE POLICY "Acesso_Direto_customers"
@@ -332,21 +336,21 @@ DROP POLICY IF EXISTS "Authenticated upload for toy-photos" ON storage.objects;
 CREATE POLICY "Authenticated upload for toy-photos"
   ON storage.objects
   FOR INSERT
-  TO authenticated
+  TO public
   WITH CHECK (bucket_id = 'toy-photos');
 
 DROP POLICY IF EXISTS "Authenticated update for toy-photos" ON storage.objects;
 CREATE POLICY "Authenticated update for toy-photos"
   ON storage.objects
   FOR UPDATE
-  TO authenticated
+  TO public
   USING (bucket_id = 'toy-photos');
 
 DROP POLICY IF EXISTS "Authenticated delete for toy-photos" ON storage.objects;
 CREATE POLICY "Authenticated delete for toy-photos"
   ON storage.objects
   FOR DELETE
-  TO authenticated
+  TO public
   USING (bucket_id = 'toy-photos');
 
 -- ----------------------------------------------------------------------------
@@ -881,5 +885,33 @@ CREATE POLICY "Public delete access for site-assets"
   FOR DELETE
   TO public
   USING (bucket_id = 'site-assets');
+
+-- ----------------------------------------------------------------------------
+-- 21. BLOQUEIO MANUAL DE DISPONIBILIDADE POR DATA (toy_unavailable_dates)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.toy_unavailable_dates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  toy_id uuid NOT NULL REFERENCES public.toys(id) ON DELETE CASCADE,
+  blocked_date date NOT NULL,
+  blocked_quantity integer NOT NULL DEFAULT 1 CHECK (blocked_quantity >= 1),
+  reason varchar(150) DEFAULT 'Locação Externa / Indisponível',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (toy_id, blocked_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_toy_unavailable_dates_toy_date
+  ON public.toy_unavailable_dates(toy_id, blocked_date);
+
+ALTER TABLE public.toy_unavailable_dates ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Acesso_Direto_toy_unavailable_dates" ON public.toy_unavailable_dates;
+CREATE POLICY "Acesso_Direto_toy_unavailable_dates"
+  ON public.toy_unavailable_dates
+  FOR ALL
+  TO public
+  USING (true)
+  WITH CHECK (true);
+
+GRANT ALL ON TABLE public.toy_unavailable_dates TO anon, authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';
