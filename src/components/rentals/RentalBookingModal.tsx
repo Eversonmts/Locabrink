@@ -339,6 +339,11 @@ export function RentalBookingModal({
         defaultDepositPercentage ?? 30,
       );
 
+      const derivedPartnerId =
+        editingRental?.partner_id ??
+        selectedToys.find((t) => Boolean(t.owner_partner_id))?.owner_partner_id ??
+        null;
+
       setIsSaving(true);
       await onSaveRental(
         {
@@ -357,6 +362,10 @@ export function RentalBookingModal({
           status,
           payment_status: paymentStatus,
           signature_url: editingRental?.signature_url ?? null,
+          partner_id: derivedPartnerId,
+          seller_id: editingRental?.seller_id ?? null,
+          driver_id: editingRental?.driver_id ?? null,
+          sale_origin: editingRental?.sale_origin ?? 'matrix',
         },
         editingRental?.id,
       );

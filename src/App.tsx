@@ -10,6 +10,10 @@ import { DashboardView } from './components/views/DashboardView';
 import { FinanceView } from './components/views/FinanceView';
 import { InventoryView } from './components/views/InventoryView';
 import { LoginView } from './components/views/LoginView';
+import {
+  PartnerPortalView,
+  type CreatePartnerCounterRentalInput,
+} from './components/views/PartnerPortalView';
 import { PublicCatalogView } from './components/views/PublicCatalogView';
 import { PublicLandingView } from './components/views/PublicLandingView';
 import { PublicSignView } from './components/views/PublicSignView';
@@ -24,14 +28,27 @@ import { useDeliveries } from './hooks/useDeliveries';
 import { useFinancialData } from './hooks/useFinancial';
 import { useFinancialTransactions } from './hooks/useFinancialTransactions';
 import { useNotifications } from './hooks/useNotifications';
+import {
+  clearPartnerSession,
+  getSavedPartnerSession,
+  useTeamPartners,
+  verifyPartnerSessionOnline,
+} from './hooks/useTeamPartners';
 import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
 import { useToyUnavailableDates } from './hooks/useToyUnavailableDates';
 import { formatShortDate, normalizeDepositPercentage } from './lib/formatters';
-import { areDatesSequential, sortUniqueDates } from './lib/rentalScheduling';
+import { calculateAsymmetricPartnerPayout } from './lib/partnerPayouts';
+import {
+  areDatesSequential,
+  checkToyAvailabilitySupabase,
+  combineDateAndTimeToIso,
+  sortUniqueDates,
+} from './lib/rentalScheduling';
 import { applyDynamicSeoMetadata } from './lib/seo';
 import {
   ensureSupabaseClient,
+  getSupabaseClient,
   verifyTeamSession,
   type AdminSessionUser,
 } from './lib/supabase';
@@ -39,6 +56,8 @@ import type {
   AdminSection,
   Customer,
   CustomerFormValues,
+  PartnerSession,
+  PaymentStatus,
   Rental,
   TeamProfile,
 } from './types/database';
@@ -61,6 +80,7 @@ type PublicRoute =
   | { kind: 'catalog' }
   | { kind: 'toy'; slug: string }
   | { kind: 'client_portal' }
+  | { kind: 'partner_portal' }
   | { kind: 'transport' }
   | { kind: 'sign'; rentalId: string };
 
@@ -124,6 +144,14 @@ function resolvePublicRoute(pathname: string): PublicRoute {
     pathname === '/cliente/contratos/'
   ) {
     return { kind: 'client_portal' };
+  }
+  if (
+    pathname === '/parceiro' ||
+    pathname === '/parceiro/' ||
+    pathname === '/equipe' ||
+    pathname === '/equipe/'
+  ) {
+    return { kind: 'partner_portal' };
   }
   if (pathname === '/transporte' || pathname === '/transporte/') {
     return { kind: 'transport' };
@@ -258,11 +286,26 @@ export default function App() {
     syncToyUnavailableDates,
   } = useToyUnavailableDates();
 
+  const {
+    partners,
+    isLoading: isPartnersLoading,
+    isSaving: isPartnersSaving,
+    error: partnersError,
+    refreshPartners,
+    createTeamPartner,
+    updateTeamPartner,
+    deleteTeamPartner,
+    clearError: clearPartnersError,
+  } = useTeamPartners();
+
   const [adminAuthLoading, setAdminAuthLoading] = useState(true);
   const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
   const [teamUser, setTeamUser] = useState<AdminSessionUser | null>(null);
   const [teamAuthError, setTeamAuthError] = useState<string | null>(null);
   const [teamProfiles, setTeamProfiles] = useState<TeamProfile[]>([]);
+  const [partnerSession, setPartnerSession] = useState<PartnerSession | null>(
+    () => getSavedPartnerSession(),
+  );
 
   const isAdminViewport = publicRoute.kind === 'none';
   const {
@@ -391,6 +434,26 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    if (!partnerSession) return;
+    void verifyPartnerSessionOnline(partnerSession).then((verified) => {
+      if (!active) return;
+      if (!verified) {
+        setPartnerSession(null);
+      } else if (
+        verified.name !== partnerSession.name ||
+        verified.role !== partnerSession.role ||
+        verified.commission_percentage !== partnerSession.commission_percentage
+      ) {
+        setPartnerSession(verified);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [partnerSession?.id]);
+
   const handleAdminSignOut = async () => {
     const client = await ensureSupabaseClient();
     if (client) {
@@ -399,6 +462,13 @@ export default function App() {
     setAdminUser(null);
     setTeamUser(null);
     setTeamAuthError(null);
+    clearPartnerSession();
+    setPartnerSession(null);
+  };
+
+  const handlePartnerSignOut = () => {
+    clearPartnerSession();
+    setPartnerSession(null);
   };
 
   useEffect(() => {
@@ -526,6 +596,14 @@ export default function App() {
     }
   };
 
+  const handleOpenPartnerPortal = () => {
+    setPublicRoute({ kind: 'partner_portal' });
+    if (window.location.pathname !== '/parceiro') {
+      window.history.pushState({}, '', '/parceiro');
+    }
+    window.scrollTo({ top: 0 });
+  };
+
   const handlePublicPreBooking = async (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
@@ -563,6 +641,18 @@ export default function App() {
       ((params.totalPrice * depositPercentage) / 100).toFixed(2),
     );
 
+    const payout = calculateAsymmetricPartnerPayout({
+      saleOrigin: 'matrix',
+      toyIds: params.toyIds,
+      itemsQuantities: params.itemsQuantities ?? null,
+      totalPrice: params.totalPrice,
+      startDate: params.startIso,
+      endDate: params.endIso,
+      eventDates: sortedDates,
+      toys,
+      partners,
+    });
+
     const createdRental = await createRental({
       customer_id: customer.id,
       toy_ids: params.toyIds,
@@ -580,6 +670,10 @@ export default function App() {
       status: 'pendente_analise',
       payment_status: 'unpaid',
       signature_url: null,
+      partner_id: payout.partnerId,
+      sale_origin: 'matrix',
+      partner_payout_percentage: payout.payoutPercentage,
+      partner_payout_amount: payout.payoutAmount,
     });
 
     const firstToyName =
@@ -597,6 +691,345 @@ export default function App() {
       type: 'pre_booking',
       title: 'Nova Pré-Reserva Recebida',
       message: `${customer.full_name} solicitou ${toySummary} para ${datesNotice}.`,
+      link: `/admin/rentals/${createdRental.id}/edit`,
+      rental_id: createdRental.id,
+    });
+
+    return createdRental;
+  };
+
+  const syncPartnerPayoutExpenseForRental = async (rental: Rental) => {
+    // Regra 2: Locação direta do parceiro => ZERO impacto financeiro na matriz
+    if (rental.sale_origin === 'partner_direct') {
+      return;
+    }
+    if (rental.status === 'cancelled' || rental.payment_status === 'refunded') {
+      return;
+    }
+    if (
+      rental.payment_status !== 'deposit_paid' &&
+      rental.payment_status !== 'paid'
+    ) {
+      return;
+    }
+
+    const payout = calculateAsymmetricPartnerPayout({
+      saleOrigin: 'matrix',
+      toyIds: rental.toy_ids,
+      itemsQuantities: rental.items_quantities ?? null,
+      totalPrice: rental.total_price,
+      startDate: rental.start_date,
+      endDate: rental.end_date,
+      eventDates: rental.event_dates ?? null,
+      toys,
+      partners,
+      explicitPartnerId: rental.partner_id ?? null,
+    });
+
+    const payoutAmount =
+      payout.payoutAmount > 0
+        ? payout.payoutAmount
+        : Number(rental.partner_payout_amount ?? 0) || 0;
+    const payoutPct =
+      payout.payoutPercentage > 0
+        ? payout.payoutPercentage
+        : Number(rental.partner_payout_percentage ?? 0) || 0;
+
+    if (payoutAmount <= 0 || (!payout.partnerId && !rental.partner_id)) {
+      return;
+    }
+
+    const customerName =
+      customers.find((c) => c.id === rental.customer_id)?.full_name ?? 'Cliente';
+    const description = `Repasse Parceiro #${rental.id.slice(0, 8)} · ${customerName} (${payoutPct}%)`;
+    const dueMatch = /^\d{4}-\d{2}-\d{2}/.exec(rental.start_date);
+    const dueDate = dueMatch
+      ? dueMatch[0]
+      : new Date().toISOString().slice(0, 10);
+
+    const existingLocal = transactions.find(
+      (tx) =>
+        tx.rental_id === rental.id &&
+        tx.type === 'expense' &&
+        tx.category === 'Repasse Parceiro' &&
+        tx.status !== 'cancelled',
+    );
+
+    if (existingLocal) {
+      if (
+        existingLocal.status === 'pending' &&
+        Math.abs(existingLocal.net_amount - payoutAmount) > 0.009
+      ) {
+        await updateTransaction(existingLocal.id, {
+          type: 'expense',
+          nature: 'variable_cost',
+          category: 'Repasse Parceiro',
+          description,
+          gross_amount: payoutAmount,
+          fee_amount: 0,
+          net_amount: payoutAmount,
+          payment_method: existingLocal.payment_method,
+          status: existingLocal.status,
+          due_date: dueDate,
+          paid_date: existingLocal.paid_date,
+          rental_id: rental.id,
+          toy_id: payout.primaryPartnerToyId ?? existingLocal.toy_id,
+          responsible_person:
+            payout.partnerName ?? existingLocal.responsible_person,
+          notes: existingLocal.notes,
+        });
+      }
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: existingRemote } = await supabase
+        .from('financial_transactions')
+        .select('id')
+        .eq('rental_id', rental.id)
+        .eq('type', 'expense')
+        .eq('category', 'Repasse Parceiro')
+        .neq('status', 'cancelled')
+        .limit(1);
+      if (existingRemote && existingRemote.length > 0) {
+        return;
+      }
+    }
+
+    await createTransaction({
+      type: 'expense',
+      nature: 'variable_cost',
+      category: 'Repasse Parceiro',
+      description,
+      gross_amount: payoutAmount,
+      fee_amount: 0,
+      net_amount: payoutAmount,
+      payment_method: 'pix',
+      status: 'pending',
+      due_date: dueDate,
+      paid_date: null,
+      rental_id: rental.id,
+      toy_id: payout.primaryPartnerToyId,
+      responsible_person: payout.partnerName,
+      notes:
+        'Repasse automático gerado pela confirmação de sinal/pagamento em locação fechada pela matriz.',
+    });
+  };
+
+  const handleCreateAdminRental = async (
+    payload: Omit<Rental, 'id' | 'created_at'>,
+  ): Promise<Rental> => {
+    const resolvedOrigin =
+      payload.sale_origin === 'partner_direct' ? 'partner_direct' : 'matrix';
+    const payout = calculateAsymmetricPartnerPayout({
+      saleOrigin: resolvedOrigin,
+      toyIds: payload.toy_ids,
+      itemsQuantities: payload.items_quantities ?? null,
+      totalPrice: payload.total_price,
+      startDate: payload.start_date,
+      endDate: payload.end_date,
+      eventDates: payload.event_dates ?? null,
+      toys,
+      partners,
+      explicitPartnerId: payload.partner_id ?? null,
+    });
+
+    const created = await createRental({
+      ...payload,
+      partner_id: payout.partnerId,
+      sale_origin: payout.saleOrigin,
+      partner_payout_percentage: payout.payoutPercentage,
+      partner_payout_amount: payout.payoutAmount,
+    });
+
+    if (
+      created.sale_origin === 'matrix' &&
+      (created.payment_status === 'deposit_paid' ||
+        created.payment_status === 'paid')
+    ) {
+      await syncPartnerPayoutExpenseForRental(created);
+    }
+
+    return created;
+  };
+
+  const handleUpdateRentalWithPayoutSync = async (
+    rentalId: string,
+    payload: Omit<Rental, 'id' | 'created_at'>,
+  ) => {
+    const existing = rentals.find((r) => r.id === rentalId);
+    const resolvedOrigin =
+      payload.sale_origin ?? existing?.sale_origin ?? 'matrix';
+
+    const payout = calculateAsymmetricPartnerPayout({
+      saleOrigin: resolvedOrigin,
+      toyIds: payload.toy_ids,
+      itemsQuantities: payload.items_quantities ?? null,
+      totalPrice: payload.total_price,
+      startDate: payload.start_date,
+      endDate: payload.end_date,
+      eventDates: payload.event_dates ?? null,
+      toys,
+      partners,
+      explicitPartnerId: payload.partner_id ?? existing?.partner_id ?? null,
+    });
+
+    const updated = await updateRental(rentalId, {
+      ...payload,
+      partner_id: payout.partnerId,
+      seller_id:
+        payload.seller_id !== undefined
+          ? payload.seller_id
+          : existing?.seller_id ?? null,
+      driver_id:
+        payload.driver_id !== undefined
+          ? payload.driver_id
+          : existing?.driver_id ?? null,
+      sale_origin: payout.saleOrigin,
+      partner_payout_percentage: payout.payoutPercentage,
+      partner_payout_amount: payout.payoutAmount,
+    });
+
+    if (
+      updated.sale_origin === 'matrix' &&
+      updated.status !== 'cancelled' &&
+      (updated.payment_status === 'deposit_paid' ||
+        updated.payment_status === 'paid')
+    ) {
+      await syncPartnerPayoutExpenseForRental(updated);
+    }
+  };
+
+  const handleApproveDepositReceiptWithSync = async (
+    rentalId: string,
+    targetStatus: 'deposit_paid' | 'paid' = 'deposit_paid',
+  ) => {
+    const updated = await approveDepositReceipt(rentalId, targetStatus);
+    if (updated) {
+      await syncPartnerPayoutExpenseForRental(updated);
+    }
+  };
+
+  const handleUpdatePaymentStatusWithSync = async (
+    rentalId: string,
+    nextPaymentStatus: PaymentStatus,
+  ) => {
+    const updated = await updatePaymentStatus(rentalId, nextPaymentStatus);
+    if (
+      updated &&
+      (nextPaymentStatus === 'deposit_paid' || nextPaymentStatus === 'paid')
+    ) {
+      await syncPartnerPayoutExpenseForRental(updated);
+    }
+  };
+
+  const handleCreatePartnerCounterRental = async (
+    input: CreatePartnerCounterRentalInput,
+  ): Promise<Rental> => {
+    if (!partnerSession) {
+      throw new Error('Sessão de parceiro não encontrada.');
+    }
+
+    const startIso = combineDateAndTimeToIso(input.eventDate, input.startTime);
+    const endIso = combineDateAndTimeToIso(input.eventDate, input.endTime);
+    const conflicts = await checkToyAvailabilitySupabase({
+      toyIds: [input.toyId],
+      requestedQuantities: { [input.toyId]: 1 },
+      startIso,
+      endIso,
+      toys,
+      rentals,
+      unavailableDates,
+      customers,
+    });
+
+    if (conflicts.length > 0) {
+      throw new Error(conflicts.map((c) => c.message).join(' '));
+    }
+
+    const cleanPhoneDigits = input.customerPhone.replace(/\D/g, '');
+    const existingCustomer = customers.find((c) => {
+      const cDigits = c.phone.replace(/\D/g, '');
+      if (!cDigits || !cleanPhoneDigits) return false;
+      return (
+        cDigits === cleanPhoneDigits ||
+        (cDigits.length >= 8 &&
+          cleanPhoneDigits.length >= 8 &&
+          cDigits.slice(-9) === cleanPhoneDigits.slice(-9))
+      );
+    });
+
+    const customer =
+      existingCustomer ??
+      (await createCustomer({
+        full_name: input.customerName,
+        cpf_cnpj: `BAL-${cleanPhoneDigits.slice(-11) || String(Date.now()).slice(-11)}`,
+        phone: input.customerPhone,
+        email: '',
+        address: input.eventAddress,
+        event_address: input.eventAddress,
+        notes: `Cadastro via Balcão (${partnerSession.name})`,
+      }));
+
+    const targetToy = toys.find((t) => t.id === input.toyId);
+    const isDirectPartnerBooking = partnerSession.role === 'partner';
+    const saleOrigin = isDirectPartnerBooking ? 'partner_direct' : 'matrix';
+
+    const payout = calculateAsymmetricPartnerPayout({
+      saleOrigin,
+      toyIds: [input.toyId],
+      itemsQuantities: { [input.toyId]: 1 },
+      totalPrice: input.totalPrice,
+      startDate: startIso,
+      endDate: endIso,
+      eventDates: [input.eventDate],
+      toys,
+      partners,
+      explicitPartnerId: isDirectPartnerBooking
+        ? partnerSession.id
+        : targetToy?.owner_partner_id ?? null,
+    });
+
+    const depositPercentage = normalizeDepositPercentage(
+      settings.default_deposit_percentage,
+      30,
+    );
+    const depositAmount = Number(
+      ((input.totalPrice * depositPercentage) / 100).toFixed(2),
+    );
+
+    const createdRental = await createRental({
+      customer_id: customer.id,
+      toy_ids: [input.toyId],
+      items_quantities: { [input.toyId]: 1 },
+      start_date: startIso,
+      end_date: endIso,
+      event_dates: [input.eventDate],
+      event_address: input.eventAddress || null,
+      delivery_notes:
+        input.notes || `Lançamento no balcão por ${partnerSession.name}`,
+      discount_amount: 0,
+      deposit_percentage: depositPercentage,
+      deposit_amount: depositAmount,
+      down_payment: depositAmount,
+      total_price: input.totalPrice,
+      status: 'confirmed',
+      payment_status: 'unpaid',
+      signature_url: null,
+      partner_id: payout.partnerId,
+      seller_id: partnerSession.role === 'seller' ? partnerSession.id : null,
+      sale_origin: payout.saleOrigin,
+      partner_payout_percentage: payout.payoutPercentage,
+      partner_payout_amount: payout.payoutAmount,
+    });
+
+    void emitNotification({
+      type: 'pre_booking',
+      title: isDirectPartnerBooking
+        ? 'Locação Direta do Parceiro (Agenda Bloqueada)'
+        : 'Locação Lançada pelo Vendedor',
+      message: `${partnerSession.name} lançou ${targetToy?.name ?? 'brinquedo'} para ${customer.full_name} em ${formatShortDate(input.eventDate)}.`,
       link: `/admin/rentals/${createdRental.id}/edit`,
       rental_id: createdRental.id,
     });
@@ -671,6 +1104,17 @@ export default function App() {
   }) => {
     const result = await verifyInfinitePayReturn(params);
     if (result.paid) {
+      const target = rentals.find((r) => r.id === params.rentalId);
+      if (target && result.paymentStatus) {
+        await syncPartnerPayoutExpenseForRental({
+          ...target,
+          payment_status: result.paymentStatus,
+          status:
+            target.status === 'pending' || target.status === 'pendente_analise'
+              ? 'confirmed'
+              : target.status,
+        });
+      }
       const customerName = resolveCustomerNameForRental(params.rentalId);
       void emitNotification({
         type: 'pix_paid',
@@ -774,6 +1218,7 @@ export default function App() {
         onOpenCatalog={handleOpenCatalog}
         onOpenToySlug={handleOpenToySlug}
         onOpenClientPortal={() => handleOpenClientPortal()}
+        onOpenPartnerPortal={handleOpenPartnerPortal}
         onOpenAdmin={handleOpenAdmin}
       />
     );
@@ -805,6 +1250,7 @@ export default function App() {
             onOpenHome={handleOpenLanding}
             onOpenToySlug={handleOpenToySlug}
             onOpenClientPortal={handleOpenClientPortal}
+            onOpenPartnerPortal={handleOpenPartnerPortal}
             onSubmitPublicPreBooking={handlePublicPreBooking}
           />
         )}
@@ -813,10 +1259,97 @@ export default function App() {
   }
 
   /* --------------------------------------------------------------------------
+   * PORTAL DO PARCEIRO / EQUIPE (/parceiro e /equipe)
+   * -------------------------------------------------------------------------- */
+  if (publicRoute.kind === 'partner_portal') {
+    if (!partnerSession) {
+      return (
+        <LoginView
+          companyName={settings.company_name}
+          initialError={teamAuthError}
+          redirectPath="/parceiro"
+          defaultLoginTab="partner_pin"
+          panelTitle="Portal do Parceiro e Equipe"
+          panelSubtitle="Entre com o WhatsApp e PIN cadastrados para gerenciar brinquedos, reservas ou rotas de entrega."
+          sidebarFooterLabel={`Portal Parceiro & Equipe · ${settings.company_name}`}
+          sessionVerifier={verifyTeamSession}
+          onPartnerAuthenticated={(session) => {
+            setTeamAuthError(null);
+            setPartnerSession(session);
+          }}
+          onAuthenticated={(user) => {
+            setTeamAuthError(null);
+            setTeamUser(user);
+            if (user.role === 'admin') {
+              setAdminUser(user);
+              handleOpenAdmin();
+            }
+          }}
+          onOpenCatalog={() => handleOpenCatalog()}
+        />
+      );
+    }
+
+    if (partnerSession.role === 'driver') {
+      const driverOperator: AdminSessionUser = {
+        id: partnerSession.id,
+        email: '',
+        full_name: partnerSession.name,
+        role: 'entregador',
+        active: true,
+      };
+      return (
+        <TransportView
+          rentals={rentals}
+          customers={customers}
+          toys={toys}
+          settings={settings}
+          deliveries={deliveries}
+          profiles={teamProfiles}
+          currentOperator={driverOperator}
+          onSaveDeliveryChecklist={saveDeliveryChecklist}
+          onUpdateRental={handleUpdateRentalWithPayoutSync}
+          isStandalone
+          teamUser={driverOperator}
+          onSignOut={handlePartnerSignOut}
+        />
+      );
+    }
+
+    return (
+      <PartnerPortalView
+        partner={partnerSession}
+        toys={toys}
+        rentals={rentals}
+        customers={customers}
+        unavailableDates={unavailableDates}
+        settings={settings}
+        isSavingAvailability={isSavingAvailability}
+        onSaveToyAvailability={syncToyUnavailableDates}
+        onCreatePartnerRental={handleCreatePartnerCounterRental}
+        onSignOut={handlePartnerSignOut}
+        onOpenCatalog={() => handleOpenCatalog()}
+      />
+    );
+  }
+
+  /* --------------------------------------------------------------------------
    * ROTA DA EQUIPE DE TRANSPORTE (/transporte)
    * -------------------------------------------------------------------------- */
   if (publicRoute.kind === 'transport') {
-    if (adminAuthLoading) {
+    const activeDriverUser: AdminSessionUser | null =
+      teamUser ??
+      (partnerSession?.role === 'driver'
+        ? {
+            id: partnerSession.id,
+            email: '',
+            full_name: partnerSession.name,
+            role: 'entregador',
+            active: true,
+          }
+        : null);
+
+    if (adminAuthLoading && !activeDriverUser) {
       return (
         <div className="flex min-h-screen items-center justify-center bg-[#f8fafc] px-4 text-slate-900">
           <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-8 py-7 shadow-sm">
@@ -829,16 +1362,24 @@ export default function App() {
       );
     }
 
-    if (!teamUser) {
+    if (!activeDriverUser) {
       return (
         <LoginView
           companyName={settings.company_name}
           initialError={teamAuthError}
           redirectPath="/transporte"
+          defaultLoginTab="partner_pin"
           panelTitle="Acesso da Equipe de Transporte"
-          panelSubtitle="Informe seu e-mail cadastrado na equipe para receber o link de acesso ao checklist de entregas e retiradas."
+          panelSubtitle="Entre com seu WhatsApp + PIN cadastrados ou e-mail da equipe para abrir as rotas e checklists."
           sidebarFooterLabel={`Equipe de Transporte · ${settings.company_name}`}
           sessionVerifier={verifyTeamSession}
+          onPartnerAuthenticated={(session) => {
+            setTeamAuthError(null);
+            setPartnerSession(session);
+            if (session.role !== 'driver') {
+              handleOpenPartnerPortal();
+            }
+          }}
           onAuthenticated={(user) => {
             setTeamAuthError(null);
             setTeamUser(user);
@@ -860,15 +1401,15 @@ export default function App() {
         settings={settings}
         deliveries={deliveries}
         profiles={teamProfiles}
-        currentOperator={teamUser}
+        currentOperator={activeDriverUser}
         onSaveDeliveryChecklist={saveDeliveryChecklist}
-        onUpdateRental={updateRental}
+        onUpdateRental={handleUpdateRentalWithPayoutSync}
         isStandalone
-        teamUser={teamUser}
+        teamUser={activeDriverUser}
         onSignOut={() => {
           void handleAdminSignOut();
         }}
-        onOpenAdmin={handleOpenAdmin}
+        onOpenAdmin={teamUser?.role === 'admin' ? handleOpenAdmin : undefined}
       />
     );
   }
@@ -943,6 +1484,7 @@ export default function App() {
             toys={toys}
             categories={toyCategories}
             rentals={rentals}
+            partners={partners}
             unavailableDates={unavailableDates}
             isLoading={isToysLoading}
             isSaving={isToysSaving}
@@ -993,8 +1535,8 @@ export default function App() {
             toys={toys}
             unavailableDates={unavailableDates}
             settings={settings}
-            onUpdateRental={updateRental}
-            onApproveDepositReceipt={approveDepositReceipt}
+            onUpdateRental={handleUpdateRentalWithPayoutSync}
+            onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
             onDeleteRental={handleDeleteRental}
             onBackToRentals={() => handleSelectSection('reservas')}
             onOpenContracts={() => handleSelectSection('contratos')}
@@ -1009,9 +1551,9 @@ export default function App() {
             unavailableDates={unavailableDates}
             defaultDepositPercentage={settings.default_deposit_percentage}
             onCreateRental={async (payload) => {
-              await createRental(payload);
+              await handleCreateAdminRental(payload);
             }}
-            onUpdateRental={updateRental}
+            onUpdateRental={handleUpdateRentalWithPayoutSync}
             onUpdateRentalStatus={(id, status) => {
               void updateRentalStatus(id, status);
             }}
@@ -1034,8 +1576,8 @@ export default function App() {
             onEditRentalContract={handleOpenRentalContractEdit}
             onUpdateRentalStatus={updateRentalStatus}
             onSaveDeliveryChecklist={saveDeliveryChecklist}
-            onUpdateRental={updateRental}
-            onApproveDepositReceipt={approveDepositReceipt}
+            onUpdateRental={handleUpdateRentalWithPayoutSync}
+            onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
             onDeleteRental={handleDeleteRental}
           />
         )}
@@ -1050,7 +1592,7 @@ export default function App() {
             profiles={teamProfiles}
             currentOperator={teamUser ?? adminUser}
             onSaveDeliveryChecklist={saveDeliveryChecklist}
-            onUpdateRental={updateRental}
+            onUpdateRental={handleUpdateRentalWithPayoutSync}
           />
         )}
 
@@ -1067,9 +1609,9 @@ export default function App() {
             defaultDepositPercentage={settings.default_deposit_percentage}
             isSavingGateways={isSavingGateways}
             onUpdatePaymentStatus={(id, status) => {
-              void updatePaymentStatus(id, status);
+              void handleUpdatePaymentStatusWithSync(id, status);
             }}
-            onApproveDepositReceipt={approveDepositReceipt}
+            onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
             onCreateTransaction={createTransaction}
             onUpdateTransaction={updateTransaction}
             onUpdateTransactionStatus={updateTransactionStatus}
@@ -1081,7 +1623,15 @@ export default function App() {
 
         {activeSection === 'equipe' && (
           <TeamView
-            onOpenSupabaseSettings={() => handleSelectSection('configuracoes')}
+            partners={partners}
+            isLoading={isPartnersLoading}
+            isSaving={isPartnersSaving}
+            error={partnersError}
+            onClearError={clearPartnersError}
+            onCreatePartner={createTeamPartner}
+            onUpdatePartner={updateTeamPartner}
+            onDeletePartner={deleteTeamPartner}
+            onOpenPartnerPortal={handleOpenPartnerPortal}
           />
         )}
 
@@ -1094,6 +1644,7 @@ export default function App() {
                 refreshToys(),
                 refreshToyCategories(),
                 refreshUnavailableDates(),
+                refreshPartners(),
                 refreshCustomers(),
                 refreshFinancial(),
                 refreshTransactions(),
@@ -1115,7 +1666,7 @@ export default function App() {
         defaultDepositPercentage={settings.default_deposit_percentage}
         onClose={() => setGlobalBookingOpen(false)}
         onSaveRental={async (payload) => {
-          await createRental(payload);
+          await handleCreateAdminRental(payload);
         }}
       />
     </>

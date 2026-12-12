@@ -4,12 +4,19 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  Handshake,
+  KeyRound,
   Loader2,
   Mail,
+  Phone,
   RefreshCw,
   Store,
   UserPlus,
 } from 'lucide-react';
+import { authenticatePartnerByPhoneAndPin } from '../../hooks/useTeamPartners';
+import { maskWhatsAppPhone } from '../../lib/formatters';
 import {
   createTeamUser,
   ensureSupabaseClient,
@@ -17,12 +24,15 @@ import {
   type AdminSessionUser,
   type VerifyAdminSessionResult,
 } from '../../lib/supabase';
+import type { PartnerSession } from '../../types/database';
 
 interface LoginViewProps {
   companyName: string;
   initialError?: string | null;
   onAuthenticated: (user: AdminSessionUser) => void;
+  onPartnerAuthenticated?: (partner: PartnerSession) => void;
   onOpenCatalog: () => void;
+  defaultLoginTab?: 'partner_pin' | 'email_otp';
   redirectPath?: string;
   panelTitle?: string;
   panelSubtitle?: string;
@@ -179,17 +189,26 @@ export function LoginView({
   companyName,
   initialError = null,
   onAuthenticated,
+  onPartnerAuthenticated,
   onOpenCatalog,
+  defaultLoginTab = 'partner_pin',
   redirectPath = '/admin',
   panelTitle = 'Entrar no painel',
-  panelSubtitle = 'Informe seu e-mail de administrador para receber o link de acesso direto.',
+  panelSubtitle = 'Acesse com seu WhatsApp + PIN (Parceiros e Equipe) ou e-mail administrativo.',
   sidebarFooterLabel,
   sessionVerifier = verifyAdminSession,
 }: LoginViewProps) {
+  const [loginTab, setLoginTab] = useState<'partner_pin' | 'email_otp'>(
+    defaultLoginTab,
+  );
   const [mode, setMode] = useState<'login' | 'bootstrap'>('login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [sentToEmail, setSentToEmail] = useState<string | null>(null);
+
+  const [partnerPhone, setPartnerPhone] = useState('');
+  const [partnerPin, setPartnerPin] = useState('');
+  const [showPartnerPin, setShowPartnerPin] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
@@ -386,6 +405,33 @@ export function LoginView({
     }
   };
 
+  const handlePartnerPinSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMessage(null);
+    setInfoMessage(null);
+    setIsSubmitting(true);
+
+    try {
+      const result = await authenticatePartnerByPhoneAndPin(
+        partnerPhone,
+        partnerPin,
+      );
+      if (!result.ok) {
+        setErrorMessage(result.error);
+        return;
+      }
+      onPartnerAuthenticated?.(result.session);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao validar acesso com WhatsApp e PIN.',
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-surface-canvas font-sans text-slate-900 lg:grid lg:grid-cols-12">
       {/* Painel da Marca (faixa no topo no celular, coluna azul à esquerda no desktop) */}
@@ -482,7 +528,44 @@ export function LoginView({
             </div>
           )}
 
-          {canBootstrap && mode === 'login' && !sentToEmail && (
+          {onPartnerAuthenticated && mode === 'login' && !sentToEmail && (
+            <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setInfoMessage(null);
+                  setLoginTab('partner_pin');
+                }}
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                  loginTab === 'partner_pin'
+                    ? 'bg-brand-primary text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Handshake className="h-3.5 w-3.5 shrink-0" />
+                <span>Sou Parceiro / Equipe</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setInfoMessage(null);
+                  setLoginTab('email_otp');
+                }}
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                  loginTab === 'email_otp'
+                    ? 'bg-brand-primary text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Mail className="h-3.5 w-3.5 shrink-0" />
+                <span>Login por E-mail</span>
+              </button>
+            </div>
+          )}
+
+          {canBootstrap && loginTab === 'email_otp' && mode === 'login' && !sentToEmail && (
             <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-brand-primary/25 bg-blue-50/80 p-3.5 text-xs text-slate-700">
               <div className="flex items-center gap-2">
                 <UserPlus className="h-4 w-4 shrink-0 text-brand-primary" />
@@ -630,6 +713,85 @@ export function LoginView({
                 </button>
               </div>
             </div>
+          ) : loginTab === 'partner_pin' && onPartnerAuthenticated ? (
+            <form onSubmit={handlePartnerPinSubmit} className="space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="partner-login-phone"
+                  className="mb-1.5 block text-sm font-semibold text-slate-700"
+                >
+                  WhatsApp cadastrado
+                </label>
+                <div className="relative">
+                  <Phone className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="partner-login-phone"
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    value={partnerPhone}
+                    onChange={(e) =>
+                      setPartnerPhone(maskWhatsAppPhone(e.target.value))
+                    }
+                    placeholder="(41) 99999-9999"
+                    disabled={isSubmitting}
+                    className="h-12 w-full rounded-xl border border-slate-300 bg-white pr-3.5 pl-10 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="partner-login-pin"
+                  className="mb-1.5 block text-sm font-semibold text-slate-700"
+                >
+                  PIN / Senha simples
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="partner-login-pin"
+                    type={showPartnerPin ? 'text' : 'password'}
+                    required
+                    value={partnerPin}
+                    onChange={(e) => setPartnerPin(e.target.value)}
+                    placeholder="Digite seu PIN de 4 a 6 dígitos"
+                    disabled={isSubmitting}
+                    className="h-12 w-full rounded-xl border border-slate-300 bg-white pr-11 pl-10 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/20 disabled:bg-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPartnerPin((v) => !v)}
+                    aria-label={showPartnerPin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                    className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    {showPartnerPin ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting || !supabaseReady}
+                className="mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-primary px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Validando acesso...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Entrar no Portal</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+            </form>
           ) : (
             <form onSubmit={handleSendEmailSubmit} className="space-y-4" noValidate>
               <div>

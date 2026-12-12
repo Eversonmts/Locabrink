@@ -653,8 +653,15 @@ export function RentalsCalendarView({
                       return (
                         <tr key={rental.id} className="hover:bg-slate-50">
                           <td className="px-5 py-3.5">
-                            <div className="font-medium text-slate-900">
-                              {customer?.full_name ?? 'Cliente'}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-slate-900">
+                                {customer?.full_name ?? 'Cliente'}
+                              </span>
+                              {rental.sale_origin === 'partner_direct' && (
+                                <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  Direta do Parceiro (Taxa 0%)
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-slate-500">
                               {customer?.event_address ??
@@ -691,7 +698,21 @@ export function RentalsCalendarView({
                             </span>
                           </td>
                           <td className="px-4 py-3.5 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                            {formatBRL(rental.total_price)}
+                            {rental.sale_origin === 'partner_direct' ? (
+                              <span className="text-slate-400" title="Locação direta do parceiro não soma no faturamento da matriz">
+                                — (Parceiro)
+                              </span>
+                            ) : (
+                              <div>
+                                <div>{formatBRL(rental.total_price)}</div>
+                                {Number(rental.partner_payout_amount ?? 0) > 0 && (
+                                  <div className="text-[10px] font-medium text-[#2563eb]">
+                                    Repasse {rental.partner_payout_percentage ?? 0}%:{' '}
+                                    {formatBRL(Number(rental.partner_payout_amount ?? 0))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="px-5 py-3.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">

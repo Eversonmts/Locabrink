@@ -26,6 +26,7 @@ import {
   resolveRentalDepositBreakdown,
   TOY_STATUS_META,
 } from '../../lib/formatters';
+import { isPartnerDirectRental } from '../../lib/partnerPayouts';
 import {
   type AdminSection,
   type Customer,
@@ -100,7 +101,9 @@ export function DashboardView({
       (r) => r.status === 'confirmed' || r.status === 'in_progress',
     ).length;
 
-    const nonCancelled = rentals.filter((r) => r.status !== 'cancelled');
+    const nonCancelled = rentals.filter(
+      (r) => r.status !== 'cancelled' && !isPartnerDirectRental(r),
+    );
     const expectedRevenue = nonCancelled.reduce((sum, r) => sum + r.total_price, 0);
     const receivedRevenue = nonCancelled.reduce((sum, r) => {
       if (r.payment_status === 'paid') return sum + r.total_price;
@@ -170,7 +173,9 @@ export function DashboardView({
         weekdayLabel: weekdayLabel.charAt(0).toUpperCase() + weekdayLabel.slice(1),
         dateLabel,
         count: dayRentals.length,
-        revenue: dayRentals.reduce((sum, r) => sum + r.total_price, 0),
+        revenue: dayRentals
+          .filter((r) => !isPartnerDirectRental(r))
+          .reduce((sum, r) => sum + r.total_price, 0),
         isToday: offset === 0,
       });
     }
@@ -204,7 +209,7 @@ export function DashboardView({
     }
 
     for (const rental of rentals) {
-      if (rental.status === 'cancelled') continue;
+      if (rental.status === 'cancelled' || isPartnerDirectRental(rental)) continue;
       const itemCount = Math.max(1, rental.toy_ids.length);
       const share = rental.total_price / itemCount;
       for (const toyId of rental.toy_ids) {

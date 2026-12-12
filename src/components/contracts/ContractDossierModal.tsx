@@ -359,6 +359,12 @@ export function ContractDossierModal({
         contract_signed_at: rental.contract_signed_at ?? null,
         payment_receipt_url: rental.payment_receipt_url ?? null,
         payment_informed_at: rental.payment_informed_at ?? null,
+        partner_id: rental.partner_id ?? null,
+        seller_id: rental.seller_id ?? null,
+        driver_id: rental.driver_id ?? null,
+        sale_origin: rental.sale_origin ?? 'matrix',
+        partner_payout_percentage: rental.partner_payout_percentage ?? 0,
+        partner_payout_amount: rental.partner_payout_amount ?? 0,
       });
       setDepositFeedback(
         `Sinal atualizado para ${parsedDepositPct}% (${formatBRL(computedDepositAmount)}).`,

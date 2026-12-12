@@ -37,6 +37,8 @@ export interface ToyFormValues {
   default_duration_hours: number;
   purchase_price?: number | null;
   purchase_date?: string | null;
+  owner_partner_id?: string | null;
+  partner_share_percentage?: number | null;
   status: ToyStatus;
   photos: string[];
 }
@@ -74,6 +76,8 @@ export interface Toy {
   default_duration_hours: number;
   purchase_price?: number | null;
   purchase_date?: string | null;
+  owner_partner_id?: string | null;
+  partner_share_percentage?: number | null;
   dimensions?: string | null;
   status: ToyStatus;
   images?: string[];
@@ -148,9 +152,15 @@ export interface Rental {
   delivery_notes?: string | null;
   seller_id?: string | null;
   driver_id?: string | null;
+  partner_id?: string | null;
+  sale_origin?: RentalSaleOrigin | null;
+  partner_payout_percentage?: number | null;
+  partner_payout_amount?: number | null;
   tenant_id?: string | null;
   created_at: string;
 }
+
+export type RentalSaleOrigin = 'matrix' | 'partner_direct';
 
 export interface CustomerFormValues {
   full_name: string;
@@ -294,6 +304,39 @@ export interface TeamProfile {
 }
 
 export type Profile = TeamProfile;
+
+export type TeamPartnerRole = 'partner' | 'seller' | 'driver';
+
+export interface TeamPartner {
+  id: string;
+  name: string;
+  role: TeamPartnerRole;
+  phone: string;
+  access_pin: string;
+  commission_percentage: number;
+  active: boolean;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface TeamPartnerFormValues {
+  name: string;
+  role: TeamPartnerRole;
+  phone: string;
+  access_pin: string;
+  commission_percentage: number;
+  active: boolean;
+  notes?: string | null;
+}
+
+export interface PartnerSession {
+  id: string;
+  name: string;
+  role: TeamPartnerRole;
+  phone: string;
+  commission_percentage: number;
+  active: boolean;
+}
 
 export type DeliveryType = 'preparation' | 'delivery' | 'pickup';
 
@@ -525,6 +568,15 @@ export interface Database {
             referencedColumns: ['id'];
           },
         ];
+      };
+      team_partners: {
+        Row: TeamPartner;
+        Insert: Omit<TeamPartner, 'id' | 'created_at'> & {
+          id?: string;
+          created_at?: string;
+        };
+        Update: Partial<Omit<TeamPartner, 'id'>>;
+        Relationships: [];
       };
     };
     Views: Record<string, never>;

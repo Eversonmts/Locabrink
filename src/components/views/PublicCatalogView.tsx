@@ -61,6 +61,7 @@ interface PublicCatalogViewProps {
   onOpenHome?: () => void;
   onOpenToySlug: (slug: string) => void;
   onOpenClientPortal: (prefillCpf?: string, prefillPhone?: string) => void;
+  onOpenPartnerPortal?: () => void;
   onSubmitPublicPreBooking: (params: {
     customerValues: CustomerFormValues;
     toyIds: string[];
@@ -83,6 +84,7 @@ export function PublicCatalogView({
   onOpenHome,
   onOpenToySlug,
   onOpenClientPortal,
+  onOpenPartnerPortal,
   onSubmitPublicPreBooking,
 }: PublicCatalogViewProps) {
   const {
@@ -1160,6 +1162,18 @@ export function PublicCatalogView({
             >
               Portal do Cliente (Meus Contratos)
             </button>
+            {onOpenPartnerPortal && (
+              <a
+                href="/parceiro"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenPartnerPortal();
+                }}
+                className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
+              >
+                Sou Parceiro / Equipe
+              </a>
+            )}
           </div>
         </div>
       </footer>

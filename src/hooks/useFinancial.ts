@@ -29,6 +29,7 @@ import type {
   PaymentGatewaysConfig,
   PaymentStatus,
   Rental,
+  RentalSaleOrigin,
   RentalStatus,
   Settings,
   Toy,
@@ -271,6 +272,12 @@ function normalizeRentalRow(row: Rental): Rental {
     extra_hour_rate: rate,
     extra_hour_price: rate,
     discount_amount: Number(row.discount_amount ?? 0),
+    partner_id: row.partner_id ?? null,
+    seller_id: row.seller_id ?? null,
+    driver_id: row.driver_id ?? null,
+    sale_origin: row.sale_origin === 'partner_direct' ? 'partner_direct' : 'matrix',
+    partner_payout_percentage: Number(row.partner_payout_percentage ?? 0) || 0,
+    partner_payout_amount: Number(row.partner_payout_amount ?? 0) || 0,
   };
 }
 
@@ -389,6 +396,17 @@ export function useFinancialData() {
         },
         defaultPct,
       );
+      const resolvedSaleOrigin: RentalSaleOrigin =
+        payload.sale_origin === 'partner_direct' ? 'partner_direct' : 'matrix';
+      const resolvedPayoutPct =
+        resolvedSaleOrigin === 'partner_direct'
+          ? 0
+          : Number(payload.partner_payout_percentage ?? 0) || 0;
+      const resolvedPayoutAmt =
+        resolvedSaleOrigin === 'partner_direct'
+          ? 0
+          : Number(payload.partner_payout_amount ?? 0) || 0;
+
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
@@ -400,6 +418,9 @@ export function useFinancialData() {
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
         discount_amount: Number(payload.discount_amount ?? 0),
+        sale_origin: resolvedSaleOrigin,
+        partner_payout_percentage: Number(resolvedPayoutPct.toFixed(2)),
+        partner_payout_amount: Number(resolvedPayoutAmt.toFixed(2)),
       };
       const supabase = getSupabaseClient();
       if (supabase) {
@@ -413,7 +434,7 @@ export function useFinancialData() {
 
         if (
           insertError &&
-          /(event_dates|items_quantities|deposit_percentage|deposit_amount)/i.test(
+          /(event_dates|items_quantities|deposit_percentage|deposit_amount|partner_id|sale_origin|partner_payout_percentage|partner_payout_amount)/i.test(
             insertError.message || '',
           )
         ) {
@@ -426,6 +447,14 @@ export function useFinancialData() {
           if (/items_quantities/i.test(msg)) delete fallbackPayload.items_quantities;
           if (/deposit_percentage/i.test(msg)) delete fallbackPayload.deposit_percentage;
           if (/deposit_amount/i.test(msg)) delete fallbackPayload.deposit_amount;
+          if (/partner_id/i.test(msg)) delete fallbackPayload.partner_id;
+          if (/sale_origin/i.test(msg)) delete fallbackPayload.sale_origin;
+          if (/partner_payout_percentage/i.test(msg)) {
+            delete fallbackPayload.partner_payout_percentage;
+          }
+          if (/partner_payout_amount/i.test(msg)) {
+            delete fallbackPayload.partner_payout_amount;
+          }
           const retryRes = await supabase
             .from('rentals')
             .insert(fallbackPayload)
@@ -445,6 +474,13 @@ export function useFinancialData() {
             savedRow.deposit_amount ?? depositBreakdown.depositAmount,
           event_dates: savedRow.event_dates ?? cleanedDates ?? null,
           items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
+          sale_origin: savedRow.sale_origin ?? resolvedSaleOrigin,
+          partner_payout_percentage:
+            savedRow.partner_payout_percentage ??
+            normalizedPayload.partner_payout_percentage,
+          partner_payout_amount:
+            savedRow.partner_payout_amount ??
+            normalizedPayload.partner_payout_amount,
         });
         setRentals((prev) => [normalized, ...prev]);
         return normalized;
@@ -465,7 +501,7 @@ export function useFinancialData() {
     async (
       rentalId: string,
       payload: Omit<Rental, 'id' | 'created_at'>,
-    ) => {
+    ): Promise<Rental> => {
       const extraRate = Number(payload.extra_hour_rate ?? payload.extra_hour_price ?? 0);
       const cleanedDates = Array.isArray(payload.event_dates)
         ? Array.from(
@@ -494,6 +530,32 @@ export function useFinancialData() {
             defaultPct,
           )
         : null;
+      const existingRental = rentals.find((r) => r.id === rentalId);
+      const resolvedSaleOrigin: RentalSaleOrigin =
+        payload.sale_origin !== undefined
+          ? payload.sale_origin === 'partner_direct'
+            ? 'partner_direct'
+            : 'matrix'
+          : existingRental?.sale_origin === 'partner_direct'
+            ? 'partner_direct'
+            : 'matrix';
+      const resolvedPayoutPct =
+        resolvedSaleOrigin === 'partner_direct'
+          ? 0
+          : Number(
+              payload.partner_payout_percentage ??
+                existingRental?.partner_payout_percentage ??
+                0,
+            ) || 0;
+      const resolvedPayoutAmt =
+        resolvedSaleOrigin === 'partner_direct'
+          ? 0
+          : Number(
+              payload.partner_payout_amount ??
+                existingRental?.partner_payout_amount ??
+                0,
+            ) || 0;
+
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
@@ -509,6 +571,9 @@ export function useFinancialData() {
         extra_hour_rate: extraRate,
         extra_hour_price: extraRate,
         discount_amount: Number(payload.discount_amount ?? 0),
+        sale_origin: resolvedSaleOrigin,
+        partner_payout_percentage: Number(resolvedPayoutPct.toFixed(2)),
+        partner_payout_amount: Number(resolvedPayoutAmt.toFixed(2)),
       };
       const supabase = getSupabaseClient();
       if (supabase) {
@@ -523,7 +588,7 @@ export function useFinancialData() {
 
         if (
           updateError &&
-          /(event_dates|items_quantities|deposit_percentage|deposit_amount)/i.test(
+          /(event_dates|items_quantities|deposit_percentage|deposit_amount|partner_id|sale_origin|partner_payout_percentage|partner_payout_amount)/i.test(
             updateError.message || '',
           )
         ) {
@@ -535,6 +600,14 @@ export function useFinancialData() {
           if (/items_quantities/i.test(msg)) delete fallbackPayload.items_quantities;
           if (/deposit_percentage/i.test(msg)) delete fallbackPayload.deposit_percentage;
           if (/deposit_amount/i.test(msg)) delete fallbackPayload.deposit_amount;
+          if (/partner_id/i.test(msg)) delete fallbackPayload.partner_id;
+          if (/sale_origin/i.test(msg)) delete fallbackPayload.sale_origin;
+          if (/partner_payout_percentage/i.test(msg)) {
+            delete fallbackPayload.partner_payout_percentage;
+          }
+          if (/partner_payout_amount/i.test(msg)) {
+            delete fallbackPayload.partner_payout_amount;
+          }
           const retryRes = await supabase
             .from('rentals')
             .update(fallbackPayload)
@@ -547,35 +620,45 @@ export function useFinancialData() {
 
         if (updateError) throw updateError;
         if (!savedRow) throw new Error('Reserva não encontrada após atualização.');
+        const normalizedUpdated = normalizeRentalRow({
+          ...savedRow,
+          deposit_percentage:
+            savedRow.deposit_percentage ??
+            depositBreakdown?.depositPercentage ??
+            existingRental?.deposit_percentage,
+          deposit_amount:
+            savedRow.deposit_amount ??
+            depositBreakdown?.depositAmount ??
+            existingRental?.deposit_amount,
+          event_dates: savedRow.event_dates ?? cleanedDates ?? null,
+          items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
+          sale_origin: savedRow.sale_origin ?? resolvedSaleOrigin,
+          partner_payout_percentage:
+            savedRow.partner_payout_percentage ??
+            normalizedPayload.partner_payout_percentage,
+          partner_payout_amount:
+            savedRow.partner_payout_amount ??
+            normalizedPayload.partner_payout_amount,
+        });
         setRentals((prev) =>
-          prev.map((r) =>
-            r.id === rentalId
-              ? normalizeRentalRow({
-                  ...savedRow,
-                  deposit_percentage:
-                    savedRow.deposit_percentage ??
-                    depositBreakdown?.depositPercentage ??
-                    r.deposit_percentage,
-                  deposit_amount:
-                    savedRow.deposit_amount ??
-                    depositBreakdown?.depositAmount ??
-                    r.deposit_amount,
-                  event_dates: savedRow.event_dates ?? cleanedDates ?? null,
-                  items_quantities: savedRow.items_quantities ?? cleanedQuantities ?? null,
-                })
-              : r,
-          ),
+          prev.map((r) => (r.id === rentalId ? normalizedUpdated : r)),
         );
-        return;
+        return normalizedUpdated;
       }
 
+      const fallbackUpdated = normalizeRentalRow({
+        ...(existingRental ?? ({
+          id: rentalId,
+          created_at: new Date().toISOString(),
+        } as Partial<Rental>)),
+        ...normalizedPayload,
+      } as Rental);
       setRentals((prev) =>
-        prev.map((r) =>
-          r.id === rentalId ? normalizeRentalRow({ ...r, ...normalizedPayload }) : r,
-        ),
+        prev.map((r) => (r.id === rentalId ? fallbackUpdated : r)),
       );
+      return fallbackUpdated;
     },
-    [settings.default_deposit_percentage],
+    [rentals, settings.default_deposit_percentage],
   );
 
   const updateRentalStatus = useCallback(
@@ -599,7 +682,10 @@ export function useFinancialData() {
   );
 
   const updatePaymentStatus = useCallback(
-    async (rentalId: string, nextPaymentStatus: PaymentStatus) => {
+    async (
+      rentalId: string,
+      nextPaymentStatus: PaymentStatus,
+    ): Promise<Rental | null> => {
       const supabase = getSupabaseClient();
       if (supabase) {
         const { error: updateError } = await supabase
@@ -608,16 +694,21 @@ export function useFinancialData() {
           .eq('id', rentalId);
         if (updateError) {
           setError(updateError.message);
-          return;
+          return null;
         }
       }
+      const existing = rentals.find((r) => r.id === rentalId) ?? null;
+      const updated = existing
+        ? { ...existing, payment_status: nextPaymentStatus }
+        : null;
       setRentals((prev) =>
         prev.map((r) =>
           r.id === rentalId ? { ...r, payment_status: nextPaymentStatus } : r,
         ),
       );
+      return updated;
     },
-    [],
+    [rentals],
   );
 
   const removeRentalsLocally = useCallback((rentalIds: string[]) => {
@@ -749,7 +840,7 @@ export function useFinancialData() {
     async (
       rentalId: string,
       targetStatus: 'deposit_paid' | 'paid' = 'deposit_paid',
-    ) => {
+    ): Promise<Rental | null> => {
       const supabase = getSupabaseClient();
       const targetRental = rentals.find((r) => r.id === rentalId);
       const nextStatus: RentalStatus =
@@ -773,6 +864,18 @@ export function useFinancialData() {
         }
       }
 
+      const updated = targetRental
+        ? {
+            ...targetRental,
+            payment_status: targetStatus,
+            status:
+              targetRental.status === 'pending' ||
+              targetRental.status === 'pendente_analise'
+                ? 'confirmed'
+                : targetRental.status,
+          }
+        : null;
+
       setRentals((prev) =>
         prev.map((r) =>
           r.id === rentalId
@@ -787,6 +890,7 @@ export function useFinancialData() {
             : r,
         ),
       );
+      return updated;
     },
     [rentals],
   );

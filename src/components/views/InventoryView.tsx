@@ -20,6 +20,7 @@ import { formatBRL, TOY_STATUS_META } from '../../lib/formatters';
 import { getTodayLocalDateStr } from '../../lib/rentalScheduling';
 import {
   type Rental,
+  type TeamPartner,
   type Toy,
   type ToyCategoryRecord,
   type ToyFormValues,
@@ -75,6 +76,7 @@ interface InventoryViewProps {
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
   rentals?: Rental[];
+  partners?: TeamPartner[];
   unavailableDates?: ToyUnavailableDate[];
   isSavingAvailability?: boolean;
   onSaveToyAvailability?: (
@@ -109,10 +111,15 @@ export function InventoryView({
   externalCreateOpen = false,
   onCloseExternalCreate,
   rentals = [],
+  partners = [],
   unavailableDates = [],
   isSavingAvailability = false,
   onSaveToyAvailability,
 }: InventoryViewProps) {
+  const partnerMap = useMemo(
+    () => new Map(partners.map((p) => [p.id, p])),
+    [partners],
+  );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [subcategoryFilter, setSubcategoryFilter] = useState<string>('all');
@@ -659,6 +666,12 @@ export function InventoryView({
                     {toy.name}
                   </button>
 
+                  {toy.owner_partner_id && (
+                    <p className="mt-1 text-[11px] font-semibold text-[#2563eb]">
+                      Parceiro: {partnerMap.get(toy.owner_partner_id)?.name ?? 'Vinculado'}
+                    </p>
+                  )}
+
                   {toy.description && (
                     <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-slate-600">
                       {toy.description}
@@ -968,6 +981,7 @@ export function InventoryView({
         isOpen={isFormOpen}
         editingToy={editingToy}
         categories={categories}
+        partners={partners}
         isSaving={isSaving}
         onClose={closeFormModal}
         onSubmit={handleFormSubmit}

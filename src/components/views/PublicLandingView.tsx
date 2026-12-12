@@ -51,6 +51,7 @@ interface PublicLandingViewProps {
   onOpenCatalog: (preselectedToyId?: string) => void;
   onOpenToySlug: (slug: string) => void;
   onOpenClientPortal: () => void;
+  onOpenPartnerPortal?: () => void;
   onOpenAdmin: () => void;
 }
 
@@ -199,6 +200,7 @@ export function PublicLandingView({
   onOpenCatalog,
   onOpenToySlug,
   onOpenClientPortal,
+  onOpenPartnerPortal,
   onOpenAdmin,
 }: PublicLandingViewProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -1049,16 +1051,30 @@ export function PublicLandingView({
               © {new Date().getFullYear()} {settings.company_name || 'LocaBrink'} · Todos os direitos
               reservados.
             </p>
-            <a
-              href="/admin"
-              onClick={(e) => {
-                e.preventDefault();
-                onOpenAdmin();
-              }}
-              className="text-slate-400 transition-colors hover:text-slate-700 hover:underline"
-            >
-              Acesso Restrito
-            </a>
+            <div className="flex items-center gap-4">
+              {onOpenPartnerPortal && (
+                <a
+                  href="/parceiro"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenPartnerPortal();
+                  }}
+                  className="font-medium text-slate-500 transition-colors hover:text-[#2563eb] hover:underline"
+                >
+                  Sou Parceiro / Equipe
+                </a>
+              )}
+              <a
+                href="/admin"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenAdmin();
+                }}
+                className="text-slate-400 transition-colors hover:text-slate-700 hover:underline"
+              >
+                Acesso Restrito
+              </a>
+            </div>
           </div>
         </div>
       </footer>

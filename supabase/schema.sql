@@ -914,4 +914,55 @@ CREATE POLICY "Acesso_Direto_toy_unavailable_dates"
 
 GRANT ALL ON TABLE public.toy_unavailable_dates TO anon, authenticated, service_role;
 
+-- ----------------------------------------------------------------------------
+-- 22. EQUIPE, PARCEIROS, VENDEDORES E ENTREGADORES (team_partners)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.team_partners (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name varchar(150) NOT NULL,
+  role varchar(30) NOT NULL CHECK (role IN ('partner', 'seller', 'driver')),
+  phone varchar(40) NOT NULL,
+  access_pin varchar(20) NOT NULL,
+  commission_percentage numeric(5, 2) NOT NULL DEFAULT 0,
+  active boolean NOT NULL DEFAULT true,
+  notes text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_partners_role ON public.team_partners(role);
+CREATE INDEX IF NOT EXISTS idx_team_partners_phone ON public.team_partners(phone);
+
+ALTER TABLE public.team_partners ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Acesso_Direto_team_partners" ON public.team_partners;
+CREATE POLICY "Acesso_Direto_team_partners"
+  ON public.team_partners
+  FOR ALL
+  TO public
+  USING (true)
+  WITH CHECK (true);
+
+GRANT ALL ON TABLE public.team_partners TO anon, authenticated, service_role;
+
+ALTER TABLE public.toys
+  ADD COLUMN IF NOT EXISTS owner_partner_id uuid REFERENCES public.team_partners(id) ON DELETE SET NULL;
+
+ALTER TABLE public.rentals
+  ADD COLUMN IF NOT EXISTS partner_id uuid REFERENCES public.team_partners(id) ON DELETE SET NULL;
+
+-- ----------------------------------------------------------------------------
+-- 23. REGRA ASSIMÉTRICA DE REPASSE DE PARCEIROS (MATRIZ VS. VENDA DIRETA)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.toys
+  ADD COLUMN IF NOT EXISTS partner_share_percentage numeric(5, 2);
+
+ALTER TABLE public.rentals
+  ADD COLUMN IF NOT EXISTS sale_origin varchar(30) DEFAULT 'matrix',
+  ADD COLUMN IF NOT EXISTS partner_payout_percentage numeric(5, 2) DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS partner_payout_amount numeric(10, 2) DEFAULT 0;
+
+UPDATE public.rentals
+SET sale_origin = 'matrix'
+WHERE sale_origin IS NULL;
+
 NOTIFY pgrst, 'reload schema';

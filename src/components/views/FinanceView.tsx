@@ -40,6 +40,7 @@ import {
   testInfinitePayConnection,
   type InfinitePayServerStatus,
 } from '../../lib/infinitepay';
+import { isPartnerDirectRental } from '../../lib/partnerPayouts';
 import type {
   Customer,
   FinancialTransaction,
@@ -244,6 +245,16 @@ export function FinanceView({
     [rentals],
   );
 
+  const matrixRentals = useMemo(
+    () => rentals.filter((r) => !isPartnerDirectRental(r)),
+    [rentals],
+  );
+
+  const matrixRentalMap = useMemo(
+    () => new Map(matrixRentals.map((r) => [r.id, r])),
+    [matrixRentals],
+  );
+
   const summary = useMemo(() => {
     let totalBilled = 0;
     let rentalRealizedGross = 0;
@@ -255,6 +266,7 @@ export function FinanceView({
     let unlinkedPendingIncomeNet = 0;
     let operationalCosts = 0;
     let pendingOperationalCosts = 0;
+    let pendingPartnerPayouts = 0;
     let ownerDraws = 0;
 
     transactions.forEach((tx) => {
@@ -269,6 +281,9 @@ export function FinanceView({
           }
         } else if (tx.nature !== 'owner_draw') {
           pendingOperationalCosts += tx.net_amount;
+          if (tx.category === 'Repasse Parceiro') {
+            pendingPartnerPayouts += tx.net_amount;
+          }
         }
         return;
       }
@@ -277,8 +292,10 @@ export function FinanceView({
         paidIncomeFees += tx.fee_amount;
       }
 
-      const hasExistingRental = Boolean(tx.rental_id && rentalMap.has(tx.rental_id));
-      if (hasExistingRental && tx.rental_id) {
+      const hasExistingMatrixRental = Boolean(
+        tx.rental_id && matrixRentalMap.has(tx.rental_id),
+      );
+      if (hasExistingMatrixRental && tx.rental_id) {
         if (tx.status === 'paid') {
           rentalPaidGrossById.set(
             tx.rental_id,
@@ -295,7 +312,7 @@ export function FinanceView({
       }
     });
 
-    rentals.forEach((r) => {
+    matrixRentals.forEach((r) => {
       if (r.status === 'cancelled' || r.payment_status === 'refunded') return;
       totalBilled += r.total_price;
 
@@ -329,7 +346,7 @@ export function FinanceView({
         tx.status === 'paid' &&
         tx.type === 'income' &&
         tx.rental_id &&
-        rentalMap.has(tx.rental_id)
+        matrixRentalMap.has(tx.rental_id)
       ) {
         return acc + tx.fee_amount;
       }
@@ -347,8 +364,15 @@ export function FinanceView({
       (pendingReceivables + unlinkedPendingIncomeNet).toFixed(2),
     );
     const roundedOperationalCosts = Number(operationalCosts.toFixed(2));
+    const roundedPendingPartnerPayouts = Number(pendingPartnerPayouts.toFixed(2));
     const roundedOwnerDraws = Number(ownerDraws.toFixed(2));
-    const netProfit = Number((realizedCash - roundedOperationalCosts).toFixed(2));
+    const netProfit = Number(
+      (
+        realizedCash -
+        roundedOperationalCosts -
+        roundedPendingPartnerPayouts
+      ).toFixed(2),
+    );
     const cashAfterDraws = Number((netProfit - roundedOwnerDraws).toFixed(2));
 
     return {
@@ -357,13 +381,14 @@ export function FinanceView({
       pendingReceivables: totalPendingReceivables,
       operationalCosts: roundedOperationalCosts,
       pendingOperationalCosts: Number(pendingOperationalCosts.toFixed(2)),
+      pendingPartnerPayouts: roundedPendingPartnerPayouts,
       ownerDraws: roundedOwnerDraws,
       paidExpenses: Number((roundedOperationalCosts + roundedOwnerDraws).toFixed(2)),
       paidFees: Number(paidIncomeFees.toFixed(2)),
       netProfit,
       cashAfterDraws,
     };
-  }, [rentals, rentalMap, transactions, defaultDepositPercentage]);
+  }, [matrixRentals, matrixRentalMap, transactions, defaultDepositPercentage]);
 
   const rentalTxTotals = useMemo(() => {
     const map = new Map<string, { count: number; paidNet: number }>();
@@ -467,7 +492,7 @@ export function FinanceView({
   const roiRows = useMemo(() => {
     const rentalRevenueByToy = new Map<string, { revenue: number; count: number }>();
 
-    rentals.forEach((rental) => {
+    matrixRentals.forEach((rental) => {
       if (
         rental.status === 'cancelled' ||
         rental.payment_status === 'refunded' ||
@@ -542,7 +567,7 @@ export function FinanceView({
         isPaidBack: investment > 0 && netReturn >= investment,
       };
     });
-  }, [toys, rentals, transactions]);
+  }, [toys, matrixRentals, transactions]);
 
   const roiTotals = useMemo(() => {
     let totalInvestment = 0;
@@ -715,7 +740,7 @@ export function FinanceView({
 
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rentals.filter((rental) => {
+    return matrixRentals.filter((rental) => {
       const matchesStatus =
         paymentFilter === 'all' ||
         (paymentFilter === 'deposit_paid'
@@ -736,7 +761,7 @@ export function FinanceView({
         rental.id.toLowerCase().includes(q)
       );
     });
-  }, [rentals, paymentFilter, search, customerMap, toyMap]);
+  }, [matrixRentals, paymentFilter, search, customerMap, toyMap]);
 
   const handleSaveIntegrations = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -992,7 +1017,9 @@ export function FinanceView({
                 {formatBRL(summary.netProfit)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
-                Caixa realizado menos custos operacionais
+                {summary.pendingPartnerPayouts > 0
+                  ? `Já desconta ${formatBRL(summary.pendingPartnerPayouts)} de repasse a parceiros`
+                  : 'Caixa realizado menos custos operacionais'}
               </p>
             </div>
 
@@ -1142,7 +1169,13 @@ export function FinanceView({
                             </span>
                           </td>
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                            {formatBRL(rental.total_price)}
+                            <div>{formatBRL(rental.total_price)}</div>
+                            {Number(rental.partner_payout_amount ?? 0) > 0 && (
+                              <div className="text-[10px] font-medium text-[#2563eb]">
+                                Repasse ({rental.partner_payout_percentage ?? 0}%):{' '}
+                                {formatBRL(Number(rental.partner_payout_amount ?? 0))}
+                              </div>
+                            )}
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
@@ -1365,7 +1398,9 @@ export function FinanceView({
                 {formatBRL(summary.netProfit)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
-                Caixa realizado menos custos operacionais
+                {summary.pendingPartnerPayouts > 0
+                  ? `Já desconta ${formatBRL(summary.pendingPartnerPayouts)} de repasse a parceiros`
+                  : 'Caixa realizado menos custos operacionais'}
               </p>
             </div>
 

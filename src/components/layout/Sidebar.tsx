@@ -29,7 +29,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'contratos', label: 'Contratos', icon: FileSignature },
   { id: 'transporte', label: 'Transporte / Rotas', icon: Truck },
   { id: 'financeiro', label: 'Financeiro', icon: Wallet },
-  { id: 'equipe', label: 'Equipe', icon: ShieldCheck },
+  { id: 'equipe', label: 'Equipe / Parceiros', icon: ShieldCheck },
   { id: 'configuracoes', label: 'Configurações', icon: Settings },
 ];
 

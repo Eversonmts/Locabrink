@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  TeamPartner,
   Toy,
   ToyCategoryRecord,
   ToyFormValues,
@@ -50,6 +51,7 @@ interface ToyFormModalProps {
     categoryId: string,
     subcategoryName: string,
   ) => Promise<ToyCategoryRecord>;
+  partners?: TeamPartner[];
   futureBlockedCount?: number;
   onOpenAvailability?: (toy: Toy) => void;
 }
@@ -90,6 +92,7 @@ export function ToyFormModal({
   onDeleteCategory,
   onAddSubcategory,
   onRemoveSubcategory,
+  partners = [],
   futureBlockedCount = 0,
   onOpenAvailability,
 }: ToyFormModalProps) {
@@ -102,6 +105,8 @@ export function ToyFormModal({
   const [includedItems, setIncludedItems] = useState<IncludedItemRow[]>([]);
   const [status, setStatus] = useState<ToyStatus>('available');
   const [stockQuantity, setStockQuantity] = useState('1');
+  const [ownerPartnerId, setOwnerPartnerId] = useState<string>('');
+  const [partnerSharePercentage, setPartnerSharePercentage] = useState<string>('');
   const [priceWeekday, setPriceWeekday] = useState('280');
   const [priceWeekend, setPriceWeekend] = useState('390');
   const [defaultDurationHours, setDefaultDurationHours] = useState('4');
@@ -149,6 +154,13 @@ export function ToyFormModal({
       setIncludedItems(existingKit);
       setStatus(editingToy.status);
       setStockQuantity(String(Math.max(1, Number(editingToy.stock_quantity ?? 1))));
+      setOwnerPartnerId(editingToy.owner_partner_id ?? '');
+      setPartnerSharePercentage(
+        editingToy.partner_share_percentage !== null &&
+          editingToy.partner_share_percentage !== undefined
+          ? String(editingToy.partner_share_percentage)
+          : '',
+      );
       setPriceWeekday(String(editingToy.price_weekday));
       setPriceWeekend(String(editingToy.price_weekend));
       setDefaultDurationHours(String(editingToy.default_duration_hours ?? 4));
@@ -183,6 +195,8 @@ export function ToyFormModal({
       ]);
       setStatus('available');
       setStockQuantity('1');
+      setOwnerPartnerId('');
+      setPartnerSharePercentage('');
       setPriceWeekday('280');
       setPriceWeekend('390');
       setDefaultDurationHours('4');
@@ -241,6 +255,15 @@ export function ToyFormModal({
     }
     return list;
   }, [selectedCategoryRecord, subcategory]);
+
+  const partnerOwners = useMemo(
+    () => partners.filter((p) => p.role === 'partner'),
+    [partners],
+  );
+  const selectedOwnerPartner = useMemo(
+    () => partnerOwners.find((p) => p.id === ownerPartnerId) ?? null,
+    [partnerOwners, ownerPartnerId],
+  );
 
   if (!isOpen) return null;
 
@@ -479,6 +502,13 @@ export function ToyFormModal({
       nextErrors.purchasePrice =
         'O valor de aquisição não pode ser negativo.';
     }
+    if (ownerPartnerId.trim() && partnerSharePercentage.trim() !== '') {
+      const shareVal = Number(partnerSharePercentage);
+      if (Number.isNaN(shareVal) || shareVal < 0 || shareVal > 100) {
+        nextErrors.partnerSharePercentage =
+          'Informe um repasse válido entre 0% e 100%.';
+      }
+    }
     if (description.trim().length > 600) {
       nextErrors.description = 'A descrição deve ter no máximo 600 caracteres.';
     }
@@ -526,6 +556,11 @@ export function ToyFormModal({
           ),
           purchase_price: Math.max(0, Number(purchasePrice) || 0),
           purchase_date: purchaseDate.trim() || null,
+          owner_partner_id: ownerPartnerId.trim() || null,
+          partner_share_percentage:
+            ownerPartnerId.trim() && partnerSharePercentage.trim() !== ''
+              ? Number(Number(partnerSharePercentage).toFixed(2))
+              : null,
           stock_quantity: Math.max(1, Math.round(Number(stockQuantity) || 1)),
           display_order: editingToy?.display_order,
           status,
@@ -976,6 +1011,73 @@ export function ToyFormModal({
                 <p className="mt-1 text-[11px] text-slate-500">
                   Ex.: 1 para inflável único, ou 10 para jogos de mesas/cadeiras.
                 </p>
+              )}
+            </div>
+
+            <div className="sm:col-span-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="toy-owner-partner"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Proprietário do Brinquedo
+                </label>
+                <select
+                  id="toy-owner-partner"
+                  value={ownerPartnerId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setOwnerPartnerId(nextId);
+                    if (!nextId) setPartnerSharePercentage('');
+                  }}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                >
+                  <option value="">LocaBrink (Próprio)</option>
+                  {partnerOwners.map((partner) => (
+                    <option key={partner.id} value={partner.id}>
+                      {partner.name} · Parceiro (padrão {partner.commission_percentage}%)
+                      {!partner.active ? ' [Inativo]' : ''}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Brinquedos de parceiros ficam disponíveis no catálogo da LocaBrink e no Portal do Parceiro.
+                </p>
+              </div>
+
+              {selectedOwnerPartner && (
+                <div>
+                  <label
+                    htmlFor="toy-partner-share-pct"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Repasse específico deste brinquedo (%)
+                  </label>
+                  <input
+                    id="toy-partner-share-pct"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={partnerSharePercentage}
+                    onChange={(e) => setPartnerSharePercentage(e.target.value)}
+                    placeholder={`Padrão do parceiro: ${selectedOwnerPartner.commission_percentage}%`}
+                    className={`mt-1.5 h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm text-slate-900 tabular-nums focus:outline-none ${
+                      errors.partnerSharePercentage
+                        ? 'border-[#ef4444] focus:border-[#ef4444]'
+                        : 'border-slate-200 focus:border-[#2563eb]'
+                    }`}
+                  />
+                  {errors.partnerSharePercentage ? (
+                    <p className="mt-1 text-xs text-[#ef4444]">
+                      {errors.partnerSharePercentage}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Opcional. Se vazio, aplica {selectedOwnerPartner.commission_percentage}% quando alugado pela LocaBrink (locação direta do parceiro = 0%).
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           </div>

@@ -17,7 +17,7 @@ export const DEFAULT_TENANT_ID = '00000000-0000-0000-0000-000000000000';
 export const SAFE_TOYS_COLUMNS =
   'id, name, description, category, subcategory, price, daily_price, images, included_items, stock_quantity, display_order, status, created_at';
 
-export const EXTENDED_TOYS_COLUMNS = `${SAFE_TOYS_COLUMNS}, slug, price_weekday, price_weekend, default_duration_hours, purchase_price, purchase_date, tenant_id`;
+export const EXTENDED_TOYS_COLUMNS = `${SAFE_TOYS_COLUMNS}, slug, price_weekday, price_weekend, default_duration_hours, purchase_price, purchase_date, owner_partner_id, partner_share_percentage, tenant_id`;
 
 export const TOYS_CACHE_KEY = 'locabrink_toys_cache';
 const TOYS_FETCH_TIMEOUT_MS = 10000;
@@ -42,6 +42,8 @@ interface RawToyRow {
   default_duration_hours?: number | string | null;
   purchase_price?: number | string | null;
   purchase_date?: string | null;
+  owner_partner_id?: string | null;
+  partner_share_percentage?: number | string | null;
   dimensions?: string | null;
   status?: string | null;
   created_at?: string | null;
@@ -242,6 +244,16 @@ function normalizeToyRow(row: RawToyRow): Toy {
     default_duration_hours: safeDuration,
     purchase_price: safePurchasePrice,
     purchase_date: cleanPurchaseDate,
+    owner_partner_id:
+      typeof row.owner_partner_id === 'string' && row.owner_partner_id.trim()
+        ? row.owner_partner_id.trim()
+        : null,
+    partner_share_percentage: (() => {
+      const pct = toFiniteNumber(row.partner_share_percentage);
+      return pct !== null && pct >= 0 && pct <= 100
+        ? Number(pct.toFixed(2))
+        : null;
+    })(),
     dimensions: typeof row.dimensions === 'string' ? row.dimensions : null,
     stock_quantity: safeStock,
     display_order: safeOrder,
@@ -283,6 +295,8 @@ const OPTIONAL_TOY_COLUMN_KEYS = [
   'default_duration_hours',
   'purchase_price',
   'purchase_date',
+  'owner_partner_id',
+  'partner_share_percentage',
   'tenant_id',
   'subcategory',
   'included_items',
@@ -398,7 +412,7 @@ export async function fetchToys(): Promise<{
 
     if (
       fetchRes.error &&
-      /(purchase_price|purchase_date|price_weekday|price_weekend|default_duration_hours|slug|tenant_id|does not exist|schema cache)/i.test(
+      /(purchase_price|purchase_date|price_weekday|price_weekend|default_duration_hours|owner_partner_id|partner_share_percentage|slug|tenant_id|does not exist|schema cache)/i.test(
         fetchRes.error.message || '',
       )
     ) {
@@ -666,6 +680,21 @@ export function useToys(): UseToysReturn {
             status: values.status,
           };
 
+          const cleanOwnerPartnerId =
+            typeof values.owner_partner_id === 'string' &&
+            values.owner_partner_id.trim()
+              ? values.owner_partner_id.trim()
+              : null;
+
+          const rawPartnerShare = toFiniteNumber(values.partner_share_percentage);
+          const cleanPartnerShare =
+            cleanOwnerPartnerId &&
+            rawPartnerShare !== null &&
+            rawPartnerShare >= 0 &&
+            rawPartnerShare <= 100
+              ? Number(rawPartnerShare.toFixed(2))
+              : null;
+
           const extendedPayload: Record<string, unknown> = {
             ...basePayload,
             slug: generatedSlug,
@@ -674,6 +703,8 @@ export function useToys(): UseToysReturn {
             default_duration_hours: durationHours,
             purchase_price: safePurchasePrice,
             purchase_date: cleanPurchaseDate,
+            owner_partner_id: cleanOwnerPartnerId,
+            partner_share_percentage: cleanPartnerShare,
           };
 
           let insertRes = await supabase
@@ -684,7 +715,7 @@ export function useToys(): UseToysReturn {
 
           if (
             insertRes.error &&
-            /(slug|price_weekday|price_weekend|default_duration_hours|purchase_price|purchase_date|tenant_id|schema cache|does not exist)/i.test(
+            /(slug|price_weekday|price_weekend|default_duration_hours|purchase_price|purchase_date|owner_partner_id|partner_share_percentage|tenant_id|schema cache|does not exist)/i.test(
               insertRes.error.message || '',
             )
           ) {
@@ -711,12 +742,29 @@ export function useToys(): UseToysReturn {
             price_weekend: savedRow.price_weekend ?? Number(values.price_weekend),
             purchase_price: savedRow.purchase_price ?? safePurchasePrice,
             purchase_date: savedRow.purchase_date ?? cleanPurchaseDate,
+            owner_partner_id: savedRow.owner_partner_id ?? cleanOwnerPartnerId,
+            partner_share_percentage:
+              savedRow.partner_share_percentage ?? cleanPartnerShare,
             default_duration_hours: savedRow.default_duration_hours ?? durationHours,
             tenant_id: savedRow.tenant_id ?? tenantId,
           });
           updateToysAndCache((prev) => sortToysList([created, ...prev]));
           return created;
         }
+
+        const cleanOwnerPartnerId =
+          typeof values.owner_partner_id === 'string' &&
+          values.owner_partner_id.trim()
+            ? values.owner_partner_id.trim()
+            : null;
+        const rawPartnerShare = toFiniteNumber(values.partner_share_percentage);
+        const cleanPartnerShare =
+          cleanOwnerPartnerId &&
+          rawPartnerShare !== null &&
+          rawPartnerShare >= 0 &&
+          rawPartnerShare <= 100
+            ? Number(rawPartnerShare.toFixed(2))
+            : null;
 
         const localToy: Toy = {
           id: targetId,
@@ -732,6 +780,8 @@ export function useToys(): UseToysReturn {
           default_duration_hours: durationHours,
           purchase_price: safePurchasePrice,
           purchase_date: cleanPurchaseDate,
+          owner_partner_id: cleanOwnerPartnerId,
+          partner_share_percentage: cleanPartnerShare,
           stock_quantity: stockQuantity,
           display_order: nextOrder,
           status: values.status,
@@ -827,6 +877,26 @@ export function useToys(): UseToysReturn {
             status: values.status,
           };
 
+          const cleanOwnerPartnerId =
+            values.owner_partner_id === undefined
+              ? existingToy?.owner_partner_id ?? null
+              : typeof values.owner_partner_id === 'string' &&
+                  values.owner_partner_id.trim()
+                ? values.owner_partner_id.trim()
+                : null;
+
+          const cleanPartnerShare = (() => {
+            if (!cleanOwnerPartnerId) return null;
+            if (values.partner_share_percentage === undefined) {
+              return existingToy?.partner_share_percentage ?? null;
+            }
+            if (values.partner_share_percentage === null) return null;
+            const rawShare = toFiniteNumber(values.partner_share_percentage);
+            return rawShare !== null && rawShare >= 0 && rawShare <= 100
+              ? Number(rawShare.toFixed(2))
+              : null;
+          })();
+
           const extendedPayload: Record<string, unknown> = {
             ...basePayload,
             price_weekday: Number(values.price_weekday) || 0,
@@ -834,6 +904,8 @@ export function useToys(): UseToysReturn {
             default_duration_hours: durationHours,
             purchase_price: safePurchasePrice,
             purchase_date: cleanPurchaseDate,
+            owner_partner_id: cleanOwnerPartnerId,
+            partner_share_percentage: cleanPartnerShare,
           };
 
           let firstRes = await supabase
@@ -846,7 +918,7 @@ export function useToys(): UseToysReturn {
           let usedFallbackColumns = false;
           if (
             firstRes.error &&
-            /(price_weekday|price_weekend|default_duration_hours|purchase_price|purchase_date|slug|tenant_id|schema cache|does not exist)/i.test(
+            /(price_weekday|price_weekend|default_duration_hours|purchase_price|purchase_date|owner_partner_id|partner_share_percentage|slug|tenant_id|schema cache|does not exist)/i.test(
               firstRes.error.message || '',
             )
           ) {
@@ -896,6 +968,14 @@ export function useToys(): UseToysReturn {
             price_weekend: savedRow.price_weekend ?? Number(values.price_weekend),
             purchase_price: savedRow.purchase_price ?? safePurchasePrice,
             purchase_date: savedRow.purchase_date ?? cleanPurchaseDate,
+            owner_partner_id:
+              savedRow.owner_partner_id !== undefined
+                ? savedRow.owner_partner_id
+                : cleanOwnerPartnerId,
+            partner_share_percentage:
+              savedRow.partner_share_percentage !== undefined
+                ? savedRow.partner_share_percentage
+                : cleanPartnerShare,
             default_duration_hours: savedRow.default_duration_hours ?? durationHours,
             tenant_id: savedRow.tenant_id ?? tenantId,
           });
@@ -904,6 +984,26 @@ export function useToys(): UseToysReturn {
           );
           return updated;
         }
+
+        const cleanOwnerPartnerId =
+          values.owner_partner_id === undefined
+            ? existingToy?.owner_partner_id ?? null
+            : typeof values.owner_partner_id === 'string' &&
+                values.owner_partner_id.trim()
+              ? values.owner_partner_id.trim()
+              : null;
+
+        const cleanPartnerShare = (() => {
+          if (!cleanOwnerPartnerId) return null;
+          if (values.partner_share_percentage === undefined) {
+            return existingToy?.partner_share_percentage ?? null;
+          }
+          if (values.partner_share_percentage === null) return null;
+          const rawShare = toFiniteNumber(values.partner_share_percentage);
+          return rawShare !== null && rawShare >= 0 && rawShare <= 100
+            ? Number(rawShare.toFixed(2))
+            : null;
+        })();
 
         let updatedLocal: Toy | null = null;
         updateToysAndCache((prev) =>
@@ -924,6 +1024,8 @@ export function useToys(): UseToysReturn {
                 default_duration_hours: durationHours,
                 purchase_price: safePurchasePrice,
                 purchase_date: cleanPurchaseDate,
+                owner_partner_id: cleanOwnerPartnerId,
+                partner_share_percentage: cleanPartnerShare,
                 stock_quantity: stockQuantity,
                 display_order: displayOrder,
                 status: values.status,
