@@ -678,7 +678,7 @@ const ACTIVE_RESERVATION_STATUSES = new Set([
   'in_progress',
 ]);
 
-function isActiveRentalStatus(status: unknown): boolean {
+export function isActiveRentalStatus(status: unknown): boolean {
   const clean = String(status ?? '').trim().toLowerCase();
   if (!clean || clean === 'cancelled' || clean === 'rejected' || clean === 'completed') {
     return false;
@@ -735,13 +735,13 @@ function collectRentalItemEntries(
   return entries;
 }
 
-function rentalMatchesToyId(rental: Rental, toyId: string): boolean {
+export function rentalMatchesToyId(rental: Rental, toyId: string): boolean {
   const cleanToyId = String(toyId ?? '').trim();
   if (!cleanToyId) return false;
   return collectRentalItemEntries(rental).some((e) => e.toyId === cleanToyId);
 }
 
-function getRentalQuantityForToy(rental: Rental, toyId: string): number {
+export function getRentalQuantityForToy(rental: Rental, toyId: string): number {
   const cleanToyId = String(toyId ?? '').trim();
   const raw = rental.items_quantities?.[cleanToyId];
   const parsed = Number(raw);

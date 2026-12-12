@@ -8,6 +8,7 @@ import {
   DollarSign,
   ExternalLink,
   Handshake,
+  Lock,
   LogOut,
   MapPin,
   Package,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   User,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { DesiredToyUnavailableBlock } from '../../hooks/useToyUnavailableDates';
 import {
@@ -44,7 +46,7 @@ import type {
   ToyUnavailableDate,
 } from '../../types/database';
 import { StorefrontBrandLogo } from '../storefront/BrandIdentity';
-import { ToyAvailabilityModal } from '../toys/ToyAvailabilityModal';
+import { ToyAvailabilityCalendarPanel } from '../toys/ToyAvailabilityModal';
 import { ToyMedia } from '../ui/ToyMedia';
 
 export interface CreatePartnerCounterRentalInput {
@@ -78,7 +80,7 @@ interface PartnerPortalViewProps {
   onOpenCatalog: () => void;
 }
 
-type PartnerTab = 'toys' | 'new_rental' | 'my_rentals';
+type PartnerTab = 'toys' | 'block_dates' | 'new_rental' | 'my_rentals';
 
 export function PartnerPortalView({
   partner,
@@ -97,7 +99,8 @@ export function PartnerPortalView({
   const [activeTab, setActiveTab] = useState<PartnerTab>(
     isSeller ? 'new_rental' : 'toys',
   );
-  const [availabilityToy, setAvailabilityToy] = useState<Toy | null>(null);
+  const [isRentalModalOpen, setIsRentalModalOpen] = useState(false);
+  const [blockDatesToyId, setBlockDatesToyId] = useState<string>('');
 
   // Lançamento de Locação (Balcão do Parceiro / Vendedor)
   const ownedToys = useMemo(
@@ -152,6 +155,16 @@ export function PartnerPortalView({
     [counterToys, effectiveToyId],
   );
 
+  const effectiveBlockToyId =
+    ownedToys.some((t) => t.id === blockDatesToyId)
+      ? blockDatesToyId
+      : counterToys[0]?.id ?? ownedToys[0]?.id ?? '';
+
+  const selectedBlockToy = useMemo(
+    () => ownedToys.find((t) => t.id === effectiveBlockToyId) ?? null,
+    [ownedToys, effectiveBlockToyId],
+  );
+
   const customerMap = useMemo(
     () => new Map(customers.map((c) => [c.id, c])),
     [customers],
@@ -162,7 +175,8 @@ export function PartnerPortalView({
     const today = getTodayLocalDateStr();
     const map = new Map<string, number>();
     for (const block of unavailableDates) {
-      if (block.blocked_date >= today) {
+      const ymd = String(block.blocked_date ?? '').trim().slice(0, 10);
+      if (ymd >= today) {
         map.set(block.toy_id, (map.get(block.toy_id) ?? 0) + 1);
       }
     }
@@ -319,6 +333,21 @@ export function PartnerPortalView({
     }
   };
 
+  const openNewRentalModalForToy = (toy: Toy) => {
+    setSelectedToyId(toy.id);
+    setRentalError(null);
+    setRentalSuccess(null);
+    const targetDate =
+      normalizedEventDate && isValidYmdDate(normalizedEventDate)
+        ? normalizedEventDate
+        : getTodayLocalDateStr();
+    const suggested = isWeekendYmd(targetDate)
+      ? toy.price_weekend
+      : toy.price_weekday;
+    setTotalPrice(String(suggested));
+    setIsRentalModalOpen(true);
+  };
+
   const handleDateChangeForCounter = (nextDate: string) => {
     const cleanDate = String(nextDate ?? '').trim().slice(0, 10);
     setEventDate(cleanDate);
@@ -384,6 +413,7 @@ export function PartnerPortalView({
       setCustomerPhone('');
       setEventAddress('');
       setNotes('');
+      setIsRentalModalOpen(false);
       setActiveTab('my_rentals');
     } catch (err) {
       setRentalError(
@@ -526,30 +556,44 @@ export function PartnerPortalView({
                   : 'border-slate-200 bg-white text-slate-700 hover:border-[#2563eb]/40 hover:bg-blue-50/40'
               }`}
             >
-              <Calendar className="h-5 w-5 shrink-0" />
+              <Package className="h-5 w-5 shrink-0" />
               <span>Meus Brinquedos &amp; Agenda</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setRentalSuccess(null);
-              setActiveTab('new_rental');
-            }}
-            className={`flex min-h-[54px] items-center justify-center gap-2.5 rounded-2xl border px-4 py-3 text-sm font-bold transition-all ${
-              activeTab === 'new_rental'
-                ? 'border-[#2563eb] bg-[#2563eb] text-white shadow-sm'
-                : 'border-slate-200 bg-white text-slate-700 hover:border-[#2563eb]/40 hover:bg-blue-50/40'
-            }`}
-          >
-            <CalendarPlus className="h-5 w-5 shrink-0" />
-            <span>
-              {isSeller
-                ? 'Lançar Nova Locação'
-                : 'Lançar Nova Locação (Balcão)'}
-            </span>
-          </button>
+          {isSeller ? (
+            <button
+              type="button"
+              onClick={() => {
+                setRentalSuccess(null);
+                setActiveTab('new_rental');
+              }}
+              className={`flex min-h-[54px] items-center justify-center gap-2.5 rounded-2xl border px-4 py-3 text-sm font-bold transition-all ${
+                activeTab === 'new_rental'
+                  ? 'border-[#2563eb] bg-[#2563eb] text-white shadow-sm'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#2563eb]/40 hover:bg-blue-50/40'
+              }`}
+            >
+              <CalendarPlus className="h-5 w-5 shrink-0" />
+              <span>Lançar Nova Locação</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setRentalSuccess(null);
+                setActiveTab('block_dates');
+              }}
+              className={`flex min-h-[54px] items-center justify-center gap-2.5 rounded-2xl border px-4 py-3 text-sm font-bold transition-all ${
+                activeTab === 'block_dates'
+                  ? 'border-[#2563eb] bg-[#2563eb] text-white shadow-sm'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#2563eb]/40 hover:bg-blue-50/40'
+              }`}
+            >
+              <Lock className="h-5 w-5 shrink-0" />
+              <span>Bloquear Data</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -576,7 +620,7 @@ export function PartnerPortalView({
           </div>
         )}
 
-        {/* ABA 1: MEUS BRINQUEDOS & AGENDA */}
+        {/* ABA 1: MEUS BRINQUEDOS VINCULADOS (CTA principal: Lançar Nova Locação) */}
         {!isSeller && activeTab === 'toys' && (
           <section className="space-y-4">
             <div>
@@ -584,7 +628,7 @@ export function PartnerPortalView({
                 Meus Brinquedos Vinculados
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Clique em &ldquo;Bloquear / Liberar Datas&rdquo; para marcar os dias em que o brinquedo já está reservado fora da LocaBrink.
+                Clique em &ldquo;Lançar Nova Locação&rdquo; no card do brinquedo para registrar uma reserva direta (taxa 0%) e bloquear a data no site.
               </p>
             </div>
 
@@ -603,6 +647,7 @@ export function PartnerPortalView({
                 {ownedToys.map((toy) => {
                   const blockedCount =
                     futureBlockedCountByToyId.get(toy.id) ?? 0;
+                  const isInactiveToy = toy.status === 'inactive';
                   return (
                     <article
                       key={toy.id}
@@ -616,9 +661,21 @@ export function PartnerPortalView({
                           className="h-20 w-24 shrink-0 rounded-xl border border-slate-200"
                         />
                         <div className="min-w-0 flex-1">
-                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                            {toy.category}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                              {toy.category}
+                            </span>
+                            {toy.status === 'maintenance' && (
+                              <span className="rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-orange-700">
+                                Em Manutenção
+                              </span>
+                            )}
+                            {isInactiveToy && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                                Inativo
+                              </span>
+                            )}
+                          </div>
                           <h3 className="truncate font-display text-base font-bold text-slate-900">
                             {toy.name}
                           </h3>
@@ -644,11 +701,16 @@ export function PartnerPortalView({
                       <div className="border-t border-slate-100 bg-slate-50/60 p-3">
                         <button
                           type="button"
-                          onClick={() => setAvailabilityToy(toy)}
-                          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563eb] px-4 text-sm font-bold text-white transition-colors hover:bg-[#1d4ed8]"
+                          disabled={isInactiveToy}
+                          onClick={() => openNewRentalModalForToy(toy)}
+                          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563eb] px-4 text-sm font-bold text-white transition-colors hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
                         >
-                          <Calendar className="h-4 w-4" />
-                          <span>Bloquear / Liberar Datas</span>
+                          <CalendarPlus className="h-4 w-4" />
+                          <span>
+                            {isInactiveToy
+                              ? 'Brinquedo Inativo'
+                              : 'Lançar Nova Locação'}
+                          </span>
                         </button>
                       </div>
                     </article>
@@ -659,8 +721,88 @@ export function PartnerPortalView({
           </section>
         )}
 
-        {/* ABA 2: LANÇAR NOVA LOCAÇÃO (BALCÃO DO PARCEIRO) */}
-        {activeTab === 'new_rental' && (
+        {/* ABA 2 (PARCEIRO): BLOQUEAR DATA */}
+        {!isSeller && activeTab === 'block_dates' && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+            <div className="mb-5 border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-[#2563eb]" />
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Bloquear Data Manualmente
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                Selecione o brinquedo e clique nos dias do calendário para bloquear ou liberar datas (manutenção, uso próprio ou locação externa).
+              </p>
+            </div>
+
+            {ownedToys.length === 0 || !selectedBlockToy ? (
+              <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
+                Nenhum brinquedo vinculado ao seu cadastro para bloquear datas.
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4 sm:grid-cols-12 sm:items-center">
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor="pp-block-toy-select"
+                      className="block text-xs font-bold text-slate-700"
+                    >
+                      Selecione o Brinquedo
+                    </label>
+                    <select
+                      id="pp-block-toy-select"
+                      value={effectiveBlockToyId}
+                      onChange={(e) => setBlockDatesToyId(e.target.value)}
+                      className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    >
+                      {ownedToys.map((toy) => (
+                        <option key={toy.id} value={toy.id}>
+                          {toy.name} ({toy.category})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 sm:col-span-5">
+                    <ToyMedia
+                      src={selectedBlockToy.photos[0]}
+                      alt={selectedBlockToy.name}
+                      category={selectedBlockToy.category}
+                      className="h-12 w-14 shrink-0 rounded-lg border border-slate-200"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-slate-900">
+                        {selectedBlockToy.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Estoque:{' '}
+                        {Number.isFinite(Number(selectedBlockToy.stock_quantity)) &&
+                        Number(selectedBlockToy.stock_quantity) >= 1
+                          ? Math.round(Number(selectedBlockToy.stock_quantity))
+                          : 1}{' '}
+                        un.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <ToyAvailabilityCalendarPanel
+                  toy={selectedBlockToy}
+                  rentals={rentals}
+                  unavailableDates={unavailableDates}
+                  isSaving={isSavingAvailability}
+                  defaultReasonValue="Uso próprio"
+                  showBodyPadding={false}
+                  onSave={onSaveToyAvailability}
+                />
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ABA 2 (VENDEDOR): LANÇAR NOVA LOCAÇÃO */}
+        {isSeller && activeTab === 'new_rental' && (
           <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
             <div className="mb-5 border-b border-slate-100 pb-4">
               <div className="flex flex-wrap items-center gap-2">
@@ -947,7 +1089,15 @@ export function PartnerPortalView({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveTab('new_rental')}
+                onClick={() => {
+                  if (isSeller) {
+                    setActiveTab('new_rental');
+                  } else if (counterToys[0]) {
+                    openNewRentalModalForToy(counterToys[0]);
+                  } else {
+                    setActiveTab('toys');
+                  }
+                }}
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#2563eb] px-4 text-xs font-bold text-white hover:bg-[#1d4ed8]"
               >
                 <CalendarPlus className="h-4 w-4" />
@@ -1086,16 +1236,287 @@ export function PartnerPortalView({
         )}
       </main>
 
-      {/* Modal 1-Clique de Bloqueio / Liberação de Datas */}
-      <ToyAvailabilityModal
-        isOpen={Boolean(availabilityToy)}
-        toy={availabilityToy}
-        rentals={rentals}
-        unavailableDates={unavailableDates}
-        isSaving={isSavingAvailability}
-        onClose={() => setAvailabilityToy(null)}
-        onSave={onSaveToyAvailability}
-      />
+      {/* Modal Rápido de Nova Locação Direta com Brinquedo Pré-Selecionado */}
+      {!isSeller && isRentalModalOpen && selectedToy && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pp-rental-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+        >
+          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <ToyMedia
+                  src={selectedToy.photos[0]}
+                  alt={selectedToy.name}
+                  category={selectedToy.category}
+                  className="h-14 w-16 shrink-0 rounded-xl border border-slate-200"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-[#2563eb]">
+                      Lançar Nova Locação
+                    </span>
+                    <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      100% Seu · Taxa 0%
+                    </span>
+                  </div>
+                  <h2
+                    id="pp-rental-modal-title"
+                    className="truncate font-display text-base font-bold text-slate-900 sm:text-lg"
+                  >
+                    {selectedToy.name}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Seg–Qui {formatBRL(selectedToy.price_weekday)} · Sex–Dom{' '}
+                    {formatBRL(selectedToy.price_weekend)}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsRentalModalOpen(false)}
+                aria-label="Fechar lançamento de locação"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleCreateRentalSubmit}
+              className="flex-1 space-y-4 overflow-y-auto p-5 sm:p-6"
+            >
+              {rentalError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/5 p-3.5 text-xs font-medium text-[#ef4444]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{rentalError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="pp-modal-event-date"
+                    className="block text-xs font-bold text-slate-700"
+                  >
+                    Data do Evento *
+                  </label>
+                  <input
+                    id="pp-modal-event-date"
+                    type="date"
+                    required
+                    value={eventDate}
+                    onChange={(e) => handleDateChangeForCounter(e.target.value)}
+                    onClick={(e) => {
+                      const el = e.currentTarget;
+                      if (typeof el.showPicker === 'function') {
+                        try {
+                          el.showPicker();
+                        } catch {
+                          // fallback padrão do input date
+                        }
+                      }
+                    }}
+                    className="mt-1.5 h-12 w-full cursor-pointer rounded-xl border border-slate-200 px-3.5 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
+                  {availabilityStatusBadge && selectedToyAvailability && (
+                    <div className="mt-2 space-y-1">
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${availabilityStatusBadge.className}`}
+                      >
+                        <availabilityStatusBadge.Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${availabilityStatusBadge.iconClassName}`}
+                        />
+                        <span>{availabilityStatusBadge.label}</span>
+                      </div>
+                      <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        Estoque: {selectedToyAvailability.totalStock} | Reservados na data:{' '}
+                        {selectedToyAvailability.reservedUnits} | Bloqueados:{' '}
+                        {selectedToyAvailability.manualBlockedUnits} → Livres:{' '}
+                        {selectedToyAvailability.availableQuantity}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="pp-modal-start-time"
+                      className="block text-xs font-bold text-slate-700"
+                    >
+                      Início
+                    </label>
+                    <input
+                      id="pp-modal-start-time"
+                      type="time"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="mt-1.5 h-12 w-full rounded-xl border border-slate-200 px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="pp-modal-end-time"
+                      className="block text-xs font-bold text-slate-700"
+                    >
+                      Término
+                    </label>
+                    <input
+                      id="pp-modal-end-time"
+                      type="time"
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      className="mt-1.5 h-12 w-full rounded-xl border border-slate-200 px-3 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pp-modal-customer-name"
+                    className="block text-xs font-bold text-slate-700"
+                  >
+                    Nome do Cliente *
+                  </label>
+                  <div className="relative mt-1.5">
+                    <User className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="pp-modal-customer-name"
+                      type="text"
+                      required
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Nome completo do cliente"
+                      className="h-12 w-full rounded-xl border border-slate-200 pr-3.5 pl-10 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pp-modal-customer-phone"
+                    className="block text-xs font-bold text-slate-700"
+                  >
+                    WhatsApp *
+                  </label>
+                  <div className="relative mt-1.5">
+                    <Phone className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="pp-modal-customer-phone"
+                      type="text"
+                      required
+                      value={customerPhone}
+                      onChange={(e) =>
+                        setCustomerPhone(maskWhatsAppPhone(e.target.value))
+                      }
+                      placeholder="(41) 99999-9999"
+                      className="h-12 w-full rounded-xl border border-slate-200 pr-3.5 pl-10 font-mono text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pp-modal-total-price"
+                    className="block text-xs font-bold text-slate-700"
+                  >
+                    Valor (R$) *
+                  </label>
+                  <input
+                    id="pp-modal-total-price"
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={totalPrice}
+                    onChange={(e) => setTotalPrice(e.target.value)}
+                    className="mt-1.5 h-12 w-full rounded-xl border border-slate-200 px-3.5 font-mono text-base font-bold text-slate-900 tabular-nums focus:border-[#2563eb] focus:outline-none"
+                  />
+                  {Number(totalPrice) > 0 && (
+                    <p className="mt-1 text-xs font-semibold text-emerald-700">
+                      Locação Direta Sua (100% Seu — Taxa 0%):{' '}
+                      {formatBRL(Number(totalPrice))}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pp-modal-address"
+                    className="block text-xs font-bold text-slate-700"
+                  >
+                    Endereço do Evento (opcional)
+                  </label>
+                  <div className="relative mt-1.5">
+                    <MapPin className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="pp-modal-address"
+                      type="text"
+                      value={eventAddress}
+                      onChange={(e) => setEventAddress(e.target.value)}
+                      placeholder="Rua, número e bairro"
+                      className="h-12 w-full rounded-xl border border-slate-200 pr-3.5 pl-10 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="pp-modal-notes"
+                    className="block text-xs font-bold text-slate-700"
+                  >
+                    Observações (opcional)
+                  </label>
+                  <input
+                    id="pp-modal-notes"
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Ex: Sinal recebido no balcão, portaria liberada..."
+                    className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3.5 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col-reverse gap-2.5 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setIsRentalModalOpen(false)}
+                  disabled={isSubmittingRental}
+                  className="h-11 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isSubmittingRental ||
+                    (selectedToyAvailability !== null &&
+                      !selectedToyAvailability.available)
+                  }
+                  className="flex h-12 items-center justify-center gap-2 rounded-xl bg-[#2563eb] px-6 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-55"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>
+                    {isSubmittingRental
+                      ? 'Salvando e bloqueando agenda...'
+                      : 'Confirmar Locação e Bloquear Data'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

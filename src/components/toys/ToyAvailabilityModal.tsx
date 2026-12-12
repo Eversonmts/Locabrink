@@ -14,7 +14,10 @@ import type { DesiredToyUnavailableBlock } from '../../hooks/useToyUnavailableDa
 import { formatShortDate } from '../../lib/formatters';
 import {
   doesRentalOccupyYmd,
+  getRentalQuantityForToy,
   getTodayLocalDateStr,
+  isActiveRentalStatus,
+  rentalMatchesToyId,
 } from '../../lib/rentalScheduling';
 import type { Rental, Toy, ToyUnavailableDate } from '../../types/database';
 
@@ -54,17 +57,11 @@ const MONTH_NAMES_PT = [
 const WEEKDAY_HEADERS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
 const REASON_SUGGESTIONS = [
-  'Locado por parceiro',
+  'Uso próprio',
   'Manutenção',
+  'Locado por parceiro',
   'Locação externa',
 ];
-
-const ACTIVE_RENTAL_STATUSES = new Set([
-  'pending',
-  'pendente_analise',
-  'confirmed',
-  'in_progress',
-]);
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -121,15 +118,34 @@ function buildMonthGrid(year: number, monthIndex: number): Array<{
   return cells;
 }
 
-export function ToyAvailabilityModal({
-  isOpen,
+export interface ToyAvailabilityCalendarPanelProps {
+  toy: Toy;
+  rentals: Rental[];
+  unavailableDates: ToyUnavailableDate[];
+  isSaving?: boolean;
+  onSave: (
+    toyId: string,
+    desiredBlocks: DesiredToyUnavailableBlock[],
+  ) => Promise<unknown>;
+  onAfterSave?: () => void;
+  onCancel?: () => void;
+  submitLabel?: string;
+  defaultReasonValue?: string;
+  showBodyPadding?: boolean;
+}
+
+export function ToyAvailabilityCalendarPanel({
   toy,
   rentals,
   unavailableDates,
   isSaving = false,
-  onClose,
   onSave,
-}: ToyAvailabilityModalProps) {
+  onAfterSave,
+  onCancel,
+  submitLabel = 'Salvar Disponibilidade',
+  defaultReasonValue = 'Locado por parceiro',
+  showBodyPadding = true,
+}: ToyAvailabilityCalendarPanelProps) {
   const todayYmd = getTodayLocalDateStr();
   const [viewYear, setViewYear] = useState<number>(() =>
     new Date().getFullYear(),
@@ -142,38 +158,49 @@ export function ToyAvailabilityModal({
     {},
   );
   const [defaultQtyToBlock, setDefaultQtyToBlock] = useState<number>(1);
-  const [defaultReason, setDefaultReason] = useState<string>(
-    'Locado por parceiro',
-  );
+  const [defaultReason, setDefaultReason] = useState<string>(defaultReasonValue);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
 
-  const totalStock = Math.max(1, Math.round(Number(toy?.stock_quantity ?? 1)));
+  const parsedStock = Number(toy.stock_quantity);
+  const totalStock =
+    Number.isFinite(parsedStock) && parsedStock >= 1
+      ? Math.round(parsedStock)
+      : 1;
 
   useEffect(() => {
-    if (!isOpen || !toy) return;
     const now = new Date();
     setViewYear(now.getFullYear());
     setViewMonth(now.getMonth());
+    setDefaultQtyToBlock(1);
+    setDefaultReason(defaultReasonValue);
+    setSaveError(null);
+    setSaveSuccess(null);
+  }, [toy.id, defaultReasonValue]);
 
+  useEffect(() => {
+    const cleanToyId = String(toy.id ?? '').trim();
+    const parsedToyStock = Number(toy.stock_quantity);
+    const safeMaxStock =
+      Number.isFinite(parsedToyStock) && parsedToyStock >= 1
+        ? Math.round(parsedToyStock)
+        : 1;
     const initialDraft: Record<string, DraftBlockEntry> = {};
     for (const row of unavailableDates) {
-      if (row.toy_id !== toy.id) continue;
-      initialDraft[row.blocked_date] = {
+      if (String(row.toy_id ?? '').trim() !== cleanToyId) continue;
+      const ymd = String(row.blocked_date ?? '').trim().slice(0, 10);
+      if (!ymd) continue;
+      initialDraft[ymd] = {
         blocked_quantity: Math.min(
           Math.max(1, Math.round(Number(row.blocked_quantity ?? 1) || 1)),
-          Math.max(1, Math.round(Number(toy.stock_quantity ?? 1))),
+          safeMaxStock,
         ),
         reason: row.reason?.trim() || 'Locação Externa / Indisponível',
       };
     }
 
     setDraftBlocks(initialDraft);
-    setDefaultQtyToBlock(1);
-    setDefaultReason('Locado por parceiro');
-    setSaveError(null);
-    setSaveSuccess(null);
-  }, [isOpen, toy, unavailableDates]);
+  }, [toy.id, toy.stock_quantity, unavailableDates]);
 
   const monthCells = useMemo(
     () => buildMonthGrid(viewYear, viewMonth),
@@ -182,11 +209,10 @@ export function ToyAvailabilityModal({
 
   const reservedByYmd = useMemo(() => {
     const map = new Map<string, number>();
-    if (!toy) return map;
+    const cleanToyId = String(toy.id ?? '').trim();
 
     const relevantRentals = rentals.filter(
-      (r) =>
-        ACTIVE_RENTAL_STATUSES.has(r.status) && r.toy_ids.includes(toy.id),
+      (r) => isActiveRentalStatus(r.status) && rentalMatchesToyId(r, cleanToyId),
     );
 
     if (relevantRentals.length === 0) return map;
@@ -195,9 +221,7 @@ export function ToyAvailabilityModal({
       let reservedQty = 0;
       for (const r of relevantRentals) {
         if (doesRentalOccupyYmd(r, cell.ymd)) {
-          const rawQty = Number(r.items_quantities?.[toy.id] ?? 1);
-          reservedQty +=
-            Number.isFinite(rawQty) && rawQty >= 1 ? Math.round(rawQty) : 1;
+          reservedQty += getRentalQuantityForToy(r, cleanToyId);
         }
       }
       if (reservedQty > 0) {
@@ -205,14 +229,12 @@ export function ToyAvailabilityModal({
       }
     }
     return map;
-  }, [toy, rentals, monthCells]);
+  }, [toy.id, rentals, monthCells]);
 
   const sortedDraftDates = useMemo(
     () => Object.keys(draftBlocks).sort(),
     [draftBlocks],
   );
-
-  if (!isOpen || !toy) return null;
 
   const handlePrevMonth = () => {
     if (viewMonth === 0) {
@@ -324,7 +346,7 @@ export function ToyAvailabilityModal({
 
       await onSave(toy.id, desiredList);
       setSaveSuccess('Disponibilidade salva com sucesso!');
-      onClose();
+      onAfterSave?.();
     } catch (err) {
       setSaveError(
         err instanceof Error
@@ -335,42 +357,8 @@ export function ToyAvailabilityModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="toy-availability-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
-    >
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#2563eb]">
-              <Calendar className="h-3.5 w-3.5" />
-              <span>Bloqueio Manual de Disponibilidade</span>
-            </div>
-            <h2
-              id="toy-availability-title"
-              className="mt-0.5 truncate font-display text-lg font-bold text-slate-900"
-            >
-              {toy.name}
-            </h2>
-            <p className="text-xs text-slate-500 tabular-nums">
-              Estoque total cadastrado: <strong className="text-slate-800">{totalStock} {totalStock === 1 ? 'unidade' : 'unidades'}</strong> · Clique nos dias para bloquear ou desbloquear.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar calendário de disponibilidade"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-4 overflow-y-auto p-6">
+    <div className="flex flex-1 flex-col overflow-hidden">
+      <div className={`flex-1 space-y-4 overflow-y-auto ${showBodyPadding ? 'p-6' : ''}`}>
           {/* Controles rápidos de Motivo e Quantidade */}
           <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4 sm:grid-cols-12">
             <div className={totalStock > 1 ? 'sm:col-span-7' : 'sm:col-span-12'}>
@@ -693,27 +681,101 @@ export function ToyAvailabilityModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 px-6 py-4">
+      <div
+        className={`flex items-center justify-end gap-2.5 border-t border-slate-200 ${
+          showBodyPadding ? 'px-6 py-4' : 'mt-4 pt-4'
+        }`}
+      >
+        {onCancel && (
           <button
             type="button"
-            onClick={onClose}
+            onClick={onCancel}
             disabled={isSaving}
             className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             Cancelar
           </button>
+        )}
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={() => void handleSave()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
+        >
+          <Check className="h-4 w-4" />
+          <span>{isSaving ? 'Salvando...' : submitLabel}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ToyAvailabilityModal({
+  isOpen,
+  toy,
+  rentals,
+  unavailableDates,
+  isSaving = false,
+  onClose,
+  onSave,
+}: ToyAvailabilityModalProps) {
+  if (!isOpen || !toy) return null;
+
+  const parsedStock = Number(toy.stock_quantity);
+  const totalStock =
+    Number.isFinite(parsedStock) && parsedStock >= 1
+      ? Math.round(parsedStock)
+      : 1;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="toy-availability-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+    >
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#2563eb]">
+              <Calendar className="h-3.5 w-3.5" />
+              <span>Bloqueio Manual de Disponibilidade</span>
+            </div>
+            <h2
+              id="toy-availability-title"
+              className="mt-0.5 truncate font-display text-lg font-bold text-slate-900"
+            >
+              {toy.name}
+            </h2>
+            <p className="text-xs text-slate-500 tabular-nums">
+              Estoque total cadastrado:{' '}
+              <strong className="text-slate-800">
+                {totalStock} {totalStock === 1 ? 'unidade' : 'unidades'}
+              </strong>{' '}
+              · Clique nos dias para bloquear ou desbloquear.
+            </p>
+          </div>
+
           <button
             type="button"
-            disabled={isSaving}
-            onClick={() => void handleSave()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-60"
+            onClick={onClose}
+            aria-label="Fechar calendário de disponibilidade"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
           >
-            <Check className="h-4 w-4" />
-            <span>
-              {isSaving ? 'Salvando...' : 'Salvar Disponibilidade'}
-            </span>
+            <X className="h-5 w-5" />
           </button>
         </div>
+
+        <ToyAvailabilityCalendarPanel
+          toy={toy}
+          rentals={rentals}
+          unavailableDates={unavailableDates}
+          isSaving={isSaving}
+          onSave={onSave}
+          onAfterSave={onClose}
+          onCancel={onClose}
+        />
       </div>
     </div>
   );
