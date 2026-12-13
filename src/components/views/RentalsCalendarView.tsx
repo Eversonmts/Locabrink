@@ -45,6 +45,11 @@ interface RentalsCalendarViewProps {
     payload: Omit<Rental, 'id' | 'created_at'>,
   ) => Promise<void>;
   onUpdateRentalStatus: (rentalId: string, status: RentalStatus) => void;
+  onAcceptRequest?: (rentalId: string) => Promise<void>;
+  onApproveDepositReceipt?: (
+    rentalId: string,
+    targetStatus?: 'deposit_paid' | 'paid',
+  ) => Promise<void>;
   onEditRentalContract?: (rentalId: string) => void;
   onMarkPartnerPayoutPaid?: (params: {
     rentalId: string;
@@ -94,6 +99,8 @@ export function RentalsCalendarView({
   onCreateRental,
   onUpdateRental,
   onUpdateRentalStatus,
+  onAcceptRequest,
+  onApproveDepositReceipt,
   onEditRentalContract,
   onMarkPartnerPayoutPaid,
   defaultDepositPercentage = 30,
@@ -306,6 +313,7 @@ export function RentalsCalendarView({
             [
               { id: 'all', label: 'Todas' },
               { id: 'pendente_analise', label: 'Em Análise' },
+              { id: 'approved_awaiting_payment', label: 'Aguardando Sinal' },
               { id: 'pending', label: 'Contrato Liberado' },
               { id: 'confirmed', label: 'Confirmadas' },
               { id: 'in_progress', label: 'Em andamento' },
@@ -426,7 +434,8 @@ export function RentalsCalendarView({
                             : rental.status === 'in_progress'
                               ? 'bg-emerald-50 text-emerald-700'
                               : rental.status === 'pending' ||
-                                  rental.status === 'pendente_analise'
+                                  rental.status === 'pendente_analise' ||
+                                  rental.status === 'approved_awaiting_payment'
                                 ? 'bg-[#f59e0b]/15 text-amber-800'
                                 : rental.status === 'cancelled'
                                   ? 'bg-[#ef4444]/10 text-[#ef4444] line-through'
@@ -764,25 +773,47 @@ export function RentalsCalendarView({
                               {rental.status === 'pendente_analise' && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUpdateRentalStatus(rental.id, 'pending')
-                                  }
+                                  onClick={() => {
+                                    if (onAcceptRequest) {
+                                      void onAcceptRequest(rental.id);
+                                    } else {
+                                      onUpdateRentalStatus(
+                                        rental.id,
+                                        'approved_awaiting_payment',
+                                      );
+                                    }
+                                  }}
                                   className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
-                                  <span>Liberar Contrato</span>
+                                  <span>Aceitar Solicitação e Enviar Contrato</span>
                                 </button>
                               )}
-                              {rental.status === 'pending' && (
+                              {(rental.status === 'pending' ||
+                                rental.status === 'approved_awaiting_payment') && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUpdateRentalStatus(rental.id, 'confirmed')
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-md border border-[#2563eb]/30 bg-[#2563eb]/5 px-2.5 py-1 text-xs font-medium text-[#2563eb] hover:bg-[#2563eb]/10"
+                                  onClick={() => {
+                                    if (onApproveDepositReceipt) {
+                                      void onApproveDepositReceipt(
+                                        rental.id,
+                                        'deposit_paid',
+                                      );
+                                    } else {
+                                      onUpdateRentalStatus(
+                                        rental.id,
+                                        'confirmed',
+                                      );
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
-                                  <span>Confirmar</span>
+                                  <span>
+                                    {onApproveDepositReceipt
+                                      ? 'Confirmar Sinal'
+                                      : 'Confirmar'}
+                                  </span>
                                 </button>
                               )}
                               {rental.status === 'confirmed' && (
@@ -877,6 +908,7 @@ export function RentalsCalendarView({
         <PartnerPayoutModal
           isOpen={Boolean(payoutModalRental)}
           rental={payoutModalRental}
+          toys={toys}
           partner={
             payoutModalRental?.partner_id
               ? partnerMap.get(payoutModalRental.partner_id) ?? null

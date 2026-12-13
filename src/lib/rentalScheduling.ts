@@ -671,19 +671,60 @@ export function doesRentalOccupyYmd(rental: Rental, ymd: string): boolean {
   return rStart <= dayEnd && rEnd >= dayStart;
 }
 
-const ACTIVE_RESERVATION_STATUSES = new Set([
-  'pending',
-  'pendente_analise',
+const BLOCKING_CONFIRMED_STATUSES = new Set([
   'confirmed',
   'in_progress',
 ]);
 
 export function isActiveRentalStatus(status: unknown): boolean {
   const clean = String(status ?? '').trim().toLowerCase();
-  if (!clean || clean === 'cancelled' || clean === 'rejected' || clean === 'completed') {
+  if (
+    !clean ||
+    clean === 'cancelled' ||
+    clean === 'rejected' ||
+    clean === 'completed'
+  ) {
     return false;
   }
-  return ACTIVE_RESERVATION_STATUSES.has(clean);
+  return BLOCKING_CONFIRMED_STATUSES.has(clean);
+}
+
+/**
+ * Regra estrita de disponibilidade:
+ * Apenas reservas confirmadas (`confirmed`, `in_progress`) ou que já tenham sinal/pagamento
+ * confirmado (`deposit_paid`, `partial`, `paid`) bloqueiam o estoque do brinquedo.
+ * Solicitações pendentes (`pendente_analise`), contratos liberados aguardando sinal
+ * (`approved_awaiting_payment` / `pending` com `unpaid` ou `receipt_submitted`) NÃO bloqueiam.
+ */
+export function isBlockingRental(rental: Rental): boolean {
+  const cleanStatus = String(rental.status ?? '').trim().toLowerCase();
+  if (
+    !cleanStatus ||
+    cleanStatus === 'cancelled' ||
+    cleanStatus === 'rejected' ||
+    cleanStatus === 'completed'
+  ) {
+    return false;
+  }
+  const cleanPayment = String(rental.payment_status ?? '').trim().toLowerCase();
+  if (cleanPayment === 'refunded') {
+    return false;
+  }
+  if (cleanStatus === 'pendente_analise' || cleanStatus === 'approved_awaiting_payment') {
+    return (
+      cleanPayment === 'deposit_paid' ||
+      cleanPayment === 'partial' ||
+      cleanPayment === 'paid'
+    );
+  }
+  if (cleanStatus === 'pending') {
+    return (
+      cleanPayment === 'deposit_paid' ||
+      cleanPayment === 'partial' ||
+      cleanPayment === 'paid'
+    );
+  }
+  return BLOCKING_CONFIRMED_STATUSES.has(cleanStatus);
 }
 
 function collectRentalItemEntries(
@@ -818,7 +859,7 @@ export function getToyStockAvailability(params: {
   const cleanToyId = String(toy.id ?? '').trim();
   const relevantRentals = rentals.filter((r) => {
     if (excludeRentalId && r.id === excludeRentalId) return false;
-    if (!isActiveRentalStatus(r.status)) return false;
+    if (!isBlockingRental(r)) return false;
     return rentalMatchesToyId(r, cleanToyId);
   });
 

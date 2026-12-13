@@ -37,7 +37,11 @@ import {
 import { useToyCategories } from './hooks/useToyCategories';
 import { useToys } from './hooks/useToys';
 import { useToyUnavailableDates } from './hooks/useToyUnavailableDates';
-import { formatShortDate, normalizeDepositPercentage } from './lib/formatters';
+import {
+  formatShortDate,
+  normalizeDepositPercentage,
+  resolveRentalDepositBreakdown,
+} from './lib/formatters';
 import { calculateAsymmetricPartnerPayout } from './lib/partnerPayouts';
 import {
   areDatesSequential,
@@ -249,6 +253,7 @@ export default function App() {
     createRental,
     updateRental,
     updateRentalStatus,
+    acceptRequestAndReleaseContract,
     updatePaymentStatus,
     deleteRental,
     removeRentalsLocally,
@@ -821,6 +826,175 @@ export default function App() {
     });
   };
 
+  const syncRentalFinancialTransactions = async (rental: Rental) => {
+    if (rental.sale_origin === 'partner_direct') {
+      return;
+    }
+    if (rental.status === 'cancelled' || rental.payment_status === 'refunded') {
+      return;
+    }
+    if (
+      rental.payment_status !== 'deposit_paid' &&
+      rental.payment_status !== 'partial' &&
+      rental.payment_status !== 'paid'
+    ) {
+      return;
+    }
+
+    const todayMatch = /^\d{4}-\d{2}-\d{2}/.exec(new Date().toISOString());
+    const todayYmd = todayMatch
+      ? todayMatch[0]
+      : new Date().toISOString().slice(0, 10);
+    const eventDueMatch = /^\d{4}-\d{2}-\d{2}/.exec(
+      rental.event_dates?.[0] || rental.start_date,
+    );
+    const eventDueYmd = eventDueMatch ? eventDueMatch[0] : todayYmd;
+
+    const totalPrice = Math.max(0, Number(rental.total_price ?? 0));
+    const breakdown = resolveRentalDepositBreakdown(
+      rental,
+      settings.default_deposit_percentage ?? 30,
+    );
+    const depositAmount = Number(breakdown.depositAmount.toFixed(2));
+    const remainingAmount = Number(
+      Math.max(0, totalPrice - depositAmount).toFixed(2),
+    );
+    const customerName =
+      customers.find((c) => c.id === rental.customer_id)?.full_name ?? 'Cliente';
+    const singleToyId = rental.toy_ids.length === 1 ? rental.toy_ids[0] : null;
+    const contractTag = rental.contract_number || `#${rental.id.slice(0, 8)}`;
+
+    type IncomeLookupRow = {
+      id: string;
+      nature: string;
+      status: string;
+      gross_amount: number;
+    };
+
+    let existingIncomes: IncomeLookupRow[] = transactions
+      .filter(
+        (tx) =>
+          tx.rental_id === rental.id &&
+          tx.type === 'income' &&
+          tx.status !== 'cancelled',
+      )
+      .map((tx) => ({
+        id: tx.id,
+        nature: tx.nature,
+        status: tx.status,
+        gross_amount: Number(tx.gross_amount ?? 0),
+      }));
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: remoteIncomes } = await supabase
+        .from('financial_transactions')
+        .select('id, nature, status, gross_amount')
+        .eq('rental_id', rental.id)
+        .eq('type', 'income')
+        .neq('status', 'cancelled');
+      if (Array.isArray(remoteIncomes) && remoteIncomes.length > 0) {
+        const seen = new Set(existingIncomes.map((i) => i.id));
+        for (const row of remoteIncomes) {
+          const rid = String(row.id);
+          if (!seen.has(rid)) {
+            existingIncomes.push({
+              id: rid,
+              nature: String(row.nature ?? 'operational'),
+              status: String(row.status ?? 'paid'),
+              gross_amount: Number(row.gross_amount ?? 0),
+            });
+          }
+        }
+      }
+    }
+
+    const existingDeposit = existingIncomes.find(
+      (i) => i.nature === 'rental_deposit',
+    );
+    const existingBalance = existingIncomes.find(
+      (i) => i.nature === 'rental_balance',
+    );
+    const hasLegacyFullOperational = existingIncomes.some(
+      (i) =>
+        i.nature === 'operational' &&
+        i.status === 'paid' &&
+        i.gross_amount >= totalPrice - 0.01,
+    );
+
+    if (existingDeposit) {
+      if (existingDeposit.status !== 'paid') {
+        await updateTransactionStatus(existingDeposit.id, 'paid', todayYmd);
+      }
+    } else if (depositAmount > 0 && !hasLegacyFullOperational) {
+      await createTransaction({
+        type: 'income',
+        nature: 'rental_deposit',
+        category: 'Sinal / Reserva',
+        description: `Sinal de Reserva ${contractTag} · ${customerName}`,
+        gross_amount: depositAmount,
+        fee_amount: 0,
+        net_amount: depositAmount,
+        payment_method: 'pix',
+        status: 'paid',
+        due_date: todayYmd,
+        paid_date: todayYmd,
+        rental_id: rental.id,
+        toy_id: singleToyId,
+        responsible_person: customerName,
+        notes:
+          'Entrada automática gerada na confirmação do recebimento do sinal/caução.',
+      });
+    }
+
+    if (remainingAmount > 0 && !hasLegacyFullOperational) {
+      if (rental.payment_status === 'paid') {
+        if (existingBalance) {
+          if (existingBalance.status !== 'paid') {
+            await updateTransactionStatus(existingBalance.id, 'paid', todayYmd);
+          }
+        } else {
+          await createTransaction({
+            type: 'income',
+            nature: 'rental_balance',
+            category: 'Saldo de Locação',
+            description: `Saldo Quitado ${contractTag} · ${customerName}`,
+            gross_amount: remainingAmount,
+            fee_amount: 0,
+            net_amount: remainingAmount,
+            payment_method: 'pix',
+            status: 'paid',
+            due_date: eventDueYmd,
+            paid_date: todayYmd,
+            rental_id: rental.id,
+            toy_id: singleToyId,
+            responsible_person: customerName,
+            notes: 'Saldo quitado na confirmação integral do contrato.',
+          });
+        }
+      } else if (!existingBalance) {
+        await createTransaction({
+          type: 'income',
+          nature: 'rental_balance',
+          category: 'Saldo de Locação',
+          description: `Saldo a Receber ${contractTag} · ${customerName}`,
+          gross_amount: remainingAmount,
+          fee_amount: 0,
+          net_amount: remainingAmount,
+          payment_method: 'pix',
+          status: 'pending',
+          due_date: eventDueYmd,
+          paid_date: null,
+          rental_id: rental.id,
+          toy_id: singleToyId,
+          responsible_person: customerName,
+          notes:
+            'Previsão automática de saldo restante vinculada à data do evento após confirmação do sinal.',
+        });
+      }
+    }
+  };
+
   const handleCreateAdminRental = async (
     payload: Omit<Rental, 'id' | 'created_at'>,
   ): Promise<Rental> => {
@@ -849,9 +1023,12 @@ export default function App() {
 
     if (
       created.sale_origin === 'matrix' &&
+      created.status !== 'cancelled' &&
       (created.payment_status === 'deposit_paid' ||
+        created.payment_status === 'partial' ||
         created.payment_status === 'paid')
     ) {
+      await syncRentalFinancialTransactions(created);
       await syncPartnerPayoutExpenseForRental(created);
     }
 
@@ -899,10 +1076,16 @@ export default function App() {
       updated.sale_origin === 'matrix' &&
       updated.status !== 'cancelled' &&
       (updated.payment_status === 'deposit_paid' ||
+        updated.payment_status === 'partial' ||
         updated.payment_status === 'paid')
     ) {
+      await syncRentalFinancialTransactions(updated);
       await syncPartnerPayoutExpenseForRental(updated);
     }
+  };
+
+  const handleAcceptRequestAndReleaseContract = async (rentalId: string) => {
+    await acceptRequestAndReleaseContract(rentalId);
   };
 
   const handleApproveDepositReceiptWithSync = async (
@@ -911,6 +1094,7 @@ export default function App() {
   ) => {
     const updated = await approveDepositReceipt(rentalId, targetStatus);
     if (updated) {
+      await syncRentalFinancialTransactions(updated);
       await syncPartnerPayoutExpenseForRental(updated);
     }
   };
@@ -922,8 +1106,11 @@ export default function App() {
     const updated = await updatePaymentStatus(rentalId, nextPaymentStatus);
     if (
       updated &&
-      (nextPaymentStatus === 'deposit_paid' || nextPaymentStatus === 'paid')
+      (nextPaymentStatus === 'deposit_paid' ||
+        nextPaymentStatus === 'partial' ||
+        nextPaymentStatus === 'paid')
     ) {
+      await syncRentalFinancialTransactions(updated);
       await syncPartnerPayoutExpenseForRental(updated);
     }
   };
@@ -1265,14 +1452,18 @@ export default function App() {
     if (result.paid) {
       const target = rentals.find((r) => r.id === params.rentalId);
       if (target && result.paymentStatus) {
-        await syncPartnerPayoutExpenseForRental({
+        const syncedRental: Rental = {
           ...target,
           payment_status: result.paymentStatus,
           status:
-            target.status === 'pending' || target.status === 'pendente_analise'
+            target.status === 'pending' ||
+            target.status === 'pendente_analise' ||
+            target.status === 'approved_awaiting_payment'
               ? 'confirmed'
               : target.status,
-        });
+        };
+        await syncRentalFinancialTransactions(syncedRental);
+        await syncPartnerPayoutExpenseForRental(syncedRental);
       }
       const customerName = resolveCustomerNameForRental(params.rentalId);
       void emitNotification({
@@ -1698,6 +1889,7 @@ export default function App() {
             unavailableDates={unavailableDates}
             settings={settings}
             onUpdateRental={handleUpdateRentalWithPayoutSync}
+            onAcceptRequest={handleAcceptRequestAndReleaseContract}
             onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
             onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             onDeleteRental={handleDeleteRental}
@@ -1721,6 +1913,8 @@ export default function App() {
             onUpdateRentalStatus={(id, status) => {
               void updateRentalStatus(id, status);
             }}
+            onAcceptRequest={handleAcceptRequestAndReleaseContract}
+            onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
             onEditRentalContract={handleOpenRentalContractEdit}
             onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             externalCreateOpen={rentalCreateOpen}
@@ -1741,6 +1935,7 @@ export default function App() {
             onOpenPublicSign={handleOpenPublicSign}
             onEditRentalContract={handleOpenRentalContractEdit}
             onUpdateRentalStatus={updateRentalStatus}
+            onAcceptRequest={handleAcceptRequestAndReleaseContract}
             onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={handleUpdateRentalWithPayoutSync}
             onApproveDepositReceipt={handleApproveDepositReceiptWithSync}

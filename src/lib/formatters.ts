@@ -93,11 +93,67 @@ export const RENTAL_STATUS_META: Record<
 > = {
   pending: { label: 'Contrato liberado', colorClass: 'text-amber-700' },
   pendente_analise: { label: 'Em análise', colorClass: 'text-amber-700' },
+  approved_awaiting_payment: {
+    label: 'Aprovado · Aguardando Sinal',
+    colorClass: 'text-amber-700',
+  },
   confirmed: { label: 'Confirmada', colorClass: 'text-[#2563eb]' },
   in_progress: { label: 'Em andamento', colorClass: 'text-emerald-700' },
   completed: { label: 'Concluída', colorClass: 'text-slate-600' },
   cancelled: { label: 'Cancelada', colorClass: 'text-[#ef4444]' },
 };
+
+export function isRentalStageA(rental: { status: RentalStatus | string }): boolean {
+  return rental.status === 'pendente_analise';
+}
+
+export function isRentalStageB(rental: {
+  status: RentalStatus | string;
+  payment_status?: PaymentStatus | string;
+}): boolean {
+  if (rental.status === 'approved_awaiting_payment') return true;
+  if (
+    rental.status === 'pending' &&
+    (!rental.payment_status ||
+      rental.payment_status === 'unpaid' ||
+      rental.payment_status === 'receipt_submitted')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isRentalDepositConfirmed(rental: {
+  status: RentalStatus | string;
+  payment_status?: PaymentStatus | string;
+  sale_origin?: string | null;
+}): boolean {
+  if (rental.status === 'cancelled' || rental.payment_status === 'refunded') {
+    return false;
+  }
+  if (rental.status === 'pendente_analise' || rental.status === 'approved_awaiting_payment') {
+    return (
+      rental.payment_status === 'deposit_paid' ||
+      rental.payment_status === 'partial' ||
+      rental.payment_status === 'paid'
+    );
+  }
+  if (rental.status === 'pending') {
+    return (
+      rental.payment_status === 'deposit_paid' ||
+      rental.payment_status === 'partial' ||
+      rental.payment_status === 'paid'
+    );
+  }
+  if (
+    rental.status === 'confirmed' ||
+    rental.status === 'in_progress' ||
+    rental.status === 'completed'
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export const PAYMENT_STATUS_META: Record<
   PaymentStatus,

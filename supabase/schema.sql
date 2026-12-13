@@ -976,4 +976,67 @@ ALTER TABLE public.rentals
 ALTER TABLE public.toy_unavailable_dates
   ADD COLUMN IF NOT EXISTS partner_private_note text;
 
+-- ----------------------------------------------------------------------------
+-- 25. FUNIL DE APROVAÇÃO (SOLICITAÇÃO -> APROVADO -> SINAL CONFIRMADO)
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.rentals
+  ADD COLUMN IF NOT EXISTS contract_approved_at timestamptz;
+
+ALTER TABLE public.rentals
+  DROP CONSTRAINT IF EXISTS rentals_status_check;
+
+ALTER TABLE public.rentals
+  ADD CONSTRAINT rentals_status_check
+  CHECK (status IN (
+    'pending',
+    'pendente_analise',
+    'approved_awaiting_payment',
+    'confirmed',
+    'in_progress',
+    'completed',
+    'cancelled'
+  ));
+
+DROP POLICY IF EXISTS "Public catalog read rental dates" ON public.rentals;
+CREATE POLICY "Public catalog read rental dates"
+  ON public.rentals
+  FOR SELECT
+  TO anon
+  USING (status IN ('pending', 'pendente_analise', 'approved_awaiting_payment', 'confirmed', 'in_progress'));
+
+CREATE OR REPLACE FUNCTION public.check_toys_availability(
+  p_toy_ids uuid[],
+  p_start_date timestamptz,
+  p_end_date timestamptz,
+  p_exclude_rental_id uuid DEFAULT NULL
+)
+RETURNS TABLE (
+  conflicting_rental_id uuid,
+  conflicting_toy_id uuid,
+  start_date timestamptz,
+  end_date timestamptz
+)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT
+    r.id AS conflicting_rental_id,
+    tid AS conflicting_toy_id,
+    r.start_date,
+    r.end_date
+  FROM public.rentals r
+  CROSS JOIN LATERAL unnest(r.toy_ids) AS tid
+  WHERE (
+      r.status IN ('confirmed', 'in_progress')
+      OR (
+        r.status IN ('pending', 'approved_awaiting_payment')
+        AND r.payment_status IN ('deposit_paid', 'partial', 'paid')
+      )
+    )
+    AND (p_exclude_rental_id IS NULL OR r.id <> p_exclude_rental_id)
+    AND tid = ANY(p_toy_ids)
+    AND tstzrange(r.start_date, r.end_date, '[)') && tstzrange(p_start_date, p_end_date, '[)');
+$$;
+
 NOTIFY pgrst, 'reload schema';
+

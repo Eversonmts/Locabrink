@@ -12,6 +12,8 @@ import {
   formatBRL,
   formatRentalDatesLabel,
   formatTimeRange,
+  isRentalStageA,
+  isRentalStageB,
   RENTAL_STATUS_META,
 } from '../../lib/formatters';
 import type { AdminSessionUser } from '../../lib/supabase';
@@ -42,6 +44,7 @@ interface ContractsViewProps {
     rentalId: string,
     status: RentalStatus,
   ) => Promise<void> | void;
+  onAcceptRequest?: (rentalId: string) => Promise<void>;
   onSaveDeliveryChecklist?: (
     input: SaveDeliveryChecklistInput,
   ) => Promise<DeliveryRecord>;
@@ -61,24 +64,33 @@ interface ContractsViewProps {
   onDeleteRental?: (rentalId: string) => Promise<void>;
 }
 
-type ContractStatusTab = 'all' | 'pending' | 'active' | 'completed';
+type ContractStatusTab =
+  | 'all'
+  | 'requests'
+  | 'awaiting_payment'
+  | 'active'
+  | 'completed';
 
 const STATUS_TABS: { id: ContractStatusTab; label: string }[] = [
   { id: 'all', label: 'Todos' },
-  { id: 'pending', label: 'Pendentes' },
+  { id: 'requests', label: 'Solicitações / Orçamentos Pendentes' },
+  { id: 'awaiting_payment', label: 'Aguardando Sinal / Assinatura' },
   { id: 'active', label: 'Confirmados / Em Uso' },
   { id: 'completed', label: 'Finalizados' },
 ];
 
-function matchesStatusTab(status: RentalStatus, tab: ContractStatusTab): boolean {
+function matchesStatusTab(rental: Rental, tab: ContractStatusTab): boolean {
   if (tab === 'all') return true;
-  if (tab === 'pending') {
-    return status === 'pending' || status === 'pendente_analise';
+  if (tab === 'requests') {
+    return isRentalStageA(rental);
+  }
+  if (tab === 'awaiting_payment') {
+    return isRentalStageB(rental);
   }
   if (tab === 'active') {
-    return status === 'confirmed' || status === 'in_progress';
+    return rental.status === 'confirmed' || rental.status === 'in_progress';
   }
-  return status === 'completed';
+  return rental.status === 'completed';
 }
 
 export function ContractsView({
@@ -93,6 +105,7 @@ export function ContractsView({
   onOpenPublicSign,
   onEditRentalContract,
   onUpdateRentalStatus,
+  onAcceptRequest,
   onSaveDeliveryChecklist,
   onUpdateRental,
   onApproveDepositReceipt,
@@ -101,6 +114,7 @@ export function ContractsView({
 }: ContractsViewProps) {
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<ContractStatusTab>('all');
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [openDossierRentalId, setOpenDossierRentalId] = useState<string | null>(
     null,
   );
@@ -125,17 +139,19 @@ export function ContractsView({
   const tabCounts = useMemo(() => {
     return {
       all: rentals.length,
-      pending: rentals.filter((r) => matchesStatusTab(r.status, 'pending')).length,
-      active: rentals.filter((r) => matchesStatusTab(r.status, 'active')).length,
-      completed: rentals.filter((r) => matchesStatusTab(r.status, 'completed'))
-        .length,
+      requests: rentals.filter((r) => matchesStatusTab(r, 'requests')).length,
+      awaiting_payment: rentals.filter((r) =>
+        matchesStatusTab(r, 'awaiting_payment'),
+      ).length,
+      active: rentals.filter((r) => matchesStatusTab(r, 'active')).length,
+      completed: rentals.filter((r) => matchesStatusTab(r, 'completed')).length,
     };
   }, [rentals]);
 
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rentals.filter((rental) => {
-      if (!matchesStatusTab(rental.status, activeTab)) return false;
+      if (!matchesStatusTab(rental, activeTab)) return false;
       if (!q) return true;
 
       const customer = customerMap.get(rental.customer_id);
@@ -350,7 +366,7 @@ export function ContractsView({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-4 lg:justify-end shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-3 lg:justify-end shrink-0">
                   <div className="text-left lg:text-right">
                     <span className="block text-[11px] text-slate-500">
                       Valor Total
@@ -359,6 +375,65 @@ export function ContractsView({
                       {formatBRL(rental.total_price)}
                     </span>
                   </div>
+
+                  {isRentalStageA(rental) && onAcceptRequest && (
+                    <button
+                      type="button"
+                      disabled={actionBusyId === rental.id}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        setActionBusyId(rental.id);
+                        try {
+                          await onAcceptRequest(rental.id);
+                          setSuccessNotice(
+                            'Solicitação aceita e contrato liberado para assinatura e pagamento do sinal.',
+                          );
+                          setTimeout(() => setSuccessNotice(null), 5000);
+                        } finally {
+                          setActionBusyId(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 text-amber-700" />
+                      <span>
+                        {actionBusyId === rental.id
+                          ? 'Liberando...'
+                          : 'Aceitar Solicitação e Enviar Contrato'}
+                      </span>
+                    </button>
+                  )}
+
+                  {isRentalStageB(rental) && onApproveDepositReceipt && (
+                    <button
+                      type="button"
+                      disabled={actionBusyId === rental.id}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        setActionBusyId(rental.id);
+                        try {
+                          await onApproveDepositReceipt(
+                            rental.id,
+                            'deposit_paid',
+                          );
+                          setSuccessNotice(
+                            'Recebimento do caução/sinal confirmado! Data bloqueada no catálogo e lançamentos financeiros gerados.',
+                          );
+                          setTimeout(() => setSuccessNotice(null), 5000);
+                        } finally {
+                          setActionBusyId(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>
+                        {actionBusyId === rental.id
+                          ? 'Confirmando...'
+                          : 'Confirmar Recebimento do Caução / Sinal'}
+                      </span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -395,6 +470,7 @@ export function ContractsView({
           onUpdateRentalStatus={
             onUpdateRentalStatus ?? (async () => {})
           }
+          onAcceptRequest={onAcceptRequest}
           onSaveDeliveryChecklist={onSaveDeliveryChecklist}
           onUpdateRental={onUpdateRental}
           onApproveDepositReceipt={onApproveDepositReceipt}

@@ -46,6 +46,7 @@ export interface ToyFormValues {
 export type RentalStatus =
   | 'pending'
   | 'pendente_analise'
+  | 'approved_awaiting_payment'
   | 'confirmed'
   | 'in_progress'
   | 'completed'
@@ -148,6 +149,7 @@ export interface Rental {
   payment_provider?: string | null;
   signature_url: string | null;
   signed_at?: string | null;
+  contract_approved_at?: string | null;
   contract_signed_at?: string | null;
   event_address?: string | null;
   delivery_notes?: string | null;

@@ -864,7 +864,11 @@ export function RentalBookingModal({
                       onChange={(e) => setStatus(e.target.value as RentalStatus)}
                       className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#2563eb] focus:outline-none"
                     >
-                      <option value="pending">Pendente</option>
+                      <option value="pendente_analise">Em análise</option>
+                      <option value="approved_awaiting_payment">
+                        Aprovado · Aguardando Sinal
+                      </option>
+                      <option value="pending">Contrato liberado</option>
                       <option value="confirmed">Confirmado</option>
                       <option value="in_progress">Em andamento</option>
                       <option value="completed">Concluído</option>

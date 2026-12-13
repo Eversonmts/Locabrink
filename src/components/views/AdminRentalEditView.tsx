@@ -63,6 +63,7 @@ interface AdminRentalEditViewProps {
     rentalId: string,
     payload: Omit<Rental, 'id' | 'created_at'>,
   ) => Promise<void>;
+  onAcceptRequest?: (rentalId: string) => Promise<void>;
   onApproveDepositReceipt?: (
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
@@ -96,6 +97,7 @@ export function AdminRentalEditView({
   settings,
   partners = [],
   onUpdateRental,
+  onAcceptRequest,
   onApproveDepositReceipt,
   onMarkPartnerPayoutPaid,
   onDeleteRental,
@@ -103,6 +105,7 @@ export function AdminRentalEditView({
   onOpenContracts,
 }: AdminRentalEditViewProps) {
   const [payoutModalOpen, setPayoutModalOpen] = useState(false);
+  const [isAcceptingRequest, setIsAcceptingRequest] = useState(false);
   const rental = useMemo(
     () => rentals.find((r) => r.id === rentalId) ?? null,
     [rentals, rentalId],
@@ -945,8 +948,8 @@ export function AdminRentalEditView({
                     <ShieldCheck className="h-4 w-4" />
                     <span>
                       {isValidatingReceipt
-                        ? 'Validando...'
-                        : 'Validar Comprovante e Confirmar Sinal Pago'}
+                        ? 'Confirmando...'
+                        : 'Confirmar Recebimento do Caução / Sinal'}
                     </span>
                   </button>
                 )}
@@ -1081,6 +1084,32 @@ export function AdminRentalEditView({
                 </select>
               </div>
             </div>
+
+            {rental.status === 'pendente_analise' && onAcceptRequest && (
+              <button
+                type="button"
+                disabled={isAcceptingRequest}
+                onClick={async () => {
+                  setIsAcceptingRequest(true);
+                  try {
+                    await onAcceptRequest(rental.id);
+                    setReceiptFeedback(
+                      'Solicitação aceita e contrato liberado para o cliente!',
+                    );
+                  } finally {
+                    setIsAcceptingRequest(false);
+                  }
+                }}
+                className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>
+                  {isAcceptingRequest
+                    ? 'Liberando contrato...'
+                    : 'Aceitar Solicitação e Enviar Contrato'}
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5">
@@ -1241,6 +1270,7 @@ export function AdminRentalEditView({
         <PartnerPayoutModal
           isOpen={payoutModalOpen}
           rental={rental}
+          toys={toys}
           partner={
             rental.partner_id
               ? partners.find((p) => p.id === rental.partner_id) ?? null

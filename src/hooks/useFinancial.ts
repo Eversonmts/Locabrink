@@ -667,22 +667,132 @@ export function useFinancialData() {
 
   const updateRentalStatus = useCallback(
     async (rentalId: string, nextStatus: RentalStatus) => {
+      let appliedStatus = nextStatus;
       const supabase = getSupabaseClient();
       if (supabase) {
-        const { error: updateError } = await supabase
+        const updatePayload: Record<string, unknown> = { status: nextStatus };
+        if (nextStatus === 'approved_awaiting_payment') {
+          updatePayload.contract_approved_at = new Date().toISOString();
+        }
+        let { error: updateError } = await supabase
           .from('rentals')
-          .update({ status: nextStatus })
+          .update(updatePayload)
           .eq('id', rentalId);
+        if (
+          updateError &&
+          /contract_approved_at/i.test(updateError.message || '')
+        ) {
+          const retryCol = await supabase
+            .from('rentals')
+            .update({ status: nextStatus })
+            .eq('id', rentalId);
+          updateError = retryCol.error;
+        }
+        if (
+          updateError &&
+          nextStatus === 'approved_awaiting_payment' &&
+          /rentals_status_check|23514|check constraint/i.test(
+            `${updateError.message || ''} ${updateError.code || ''}`,
+          )
+        ) {
+          appliedStatus = 'pending';
+          const retryCheck = await supabase
+            .from('rentals')
+            .update({ status: 'pending' })
+            .eq('id', rentalId);
+          updateError = retryCheck.error;
+        }
         if (updateError) {
           setError(updateError.message);
-          return;
+          throw updateError;
         }
       }
       setRentals((prev) =>
-        prev.map((r) => (r.id === rentalId ? { ...r, status: nextStatus } : r)),
+        prev.map((r) =>
+          r.id === rentalId ? { ...r, status: appliedStatus } : r,
+        ),
       );
     },
     [],
+  );
+
+  const acceptRequestAndReleaseContract = useCallback(
+    async (rentalId: string): Promise<Rental | null> => {
+      const approvedAt = new Date().toISOString();
+      let appliedStatus: RentalStatus = 'approved_awaiting_payment';
+      const supabase = getSupabaseClient();
+      let savedRow: Rental | null = null;
+
+      if (supabase) {
+        let res = await supabase
+          .from('rentals')
+          .update({
+            status: 'approved_awaiting_payment',
+            contract_approved_at: approvedAt,
+          })
+          .eq('id', rentalId)
+          .select()
+          .returns<Rental[]>();
+
+        if (
+          res.error &&
+          /contract_approved_at/i.test(res.error.message || '')
+        ) {
+          res = await supabase
+            .from('rentals')
+            .update({ status: 'approved_awaiting_payment' })
+            .eq('id', rentalId)
+            .select()
+            .returns<Rental[]>();
+        }
+
+        if (
+          res.error &&
+          /rentals_status_check|23514|check constraint/i.test(
+            `${res.error.message || ''} ${res.error.code || ''}`,
+          )
+        ) {
+          appliedStatus = 'pending';
+          res = await supabase
+            .from('rentals')
+            .update({ status: 'pending' })
+            .eq('id', rentalId)
+            .select()
+            .returns<Rental[]>();
+        }
+
+        if (res.error) {
+          setError(res.error.message);
+          throw res.error;
+        }
+        savedRow = res.data?.[0] ?? null;
+      }
+
+      const existing = rentals.find((r) => r.id === rentalId) ?? null;
+      const updated = savedRow
+        ? normalizeRentalRow(savedRow)
+        : existing
+          ? {
+              ...existing,
+              status: appliedStatus,
+              contract_approved_at: approvedAt,
+            }
+          : null;
+
+      setRentals((prev) =>
+        prev.map((r) =>
+          r.id === rentalId
+            ? updated ?? {
+                ...r,
+                status: appliedStatus,
+                contract_approved_at: approvedAt,
+              }
+            : r,
+        ),
+      );
+      return updated;
+    },
+    [rentals],
   );
 
   const updatePaymentStatus = useCallback(
@@ -691,23 +801,53 @@ export function useFinancialData() {
       nextPaymentStatus: PaymentStatus,
     ): Promise<Rental | null> => {
       const supabase = getSupabaseClient();
+      let savedRow: Rental | null = null;
+      const existing = rentals.find((r) => r.id === rentalId) ?? null;
+      const shouldConfirmRental =
+        (nextPaymentStatus === 'deposit_paid' || nextPaymentStatus === 'paid') &&
+        existing &&
+        (existing.status === 'pending' ||
+          existing.status === 'pendente_analise' ||
+          existing.status === 'approved_awaiting_payment');
+
+      const updateFields: Record<string, unknown> = {
+        payment_status: nextPaymentStatus,
+        ...(shouldConfirmRental ? { status: 'confirmed' } : {}),
+      };
+
       if (supabase) {
-        const { error: updateError } = await supabase
+        const { data, error: updateError } = await supabase
           .from('rentals')
-          .update({ payment_status: nextPaymentStatus })
-          .eq('id', rentalId);
+          .update(updateFields)
+          .eq('id', rentalId)
+          .select()
+          .returns<Rental[]>();
         if (updateError) {
           setError(updateError.message);
           return null;
         }
+        savedRow = data?.[0] ?? null;
       }
-      const existing = rentals.find((r) => r.id === rentalId) ?? null;
-      const updated = existing
-        ? { ...existing, payment_status: nextPaymentStatus }
-        : null;
+
+      const updated = savedRow
+        ? normalizeRentalRow(savedRow)
+        : existing
+          ? {
+              ...existing,
+              payment_status: nextPaymentStatus,
+              status: shouldConfirmRental ? 'confirmed' : existing.status,
+            }
+          : null;
+
       setRentals((prev) =>
         prev.map((r) =>
-          r.id === rentalId ? { ...r, payment_status: nextPaymentStatus } : r,
+          r.id === rentalId
+            ? updated ?? {
+                ...r,
+                payment_status: nextPaymentStatus,
+                status: shouldConfirmRental ? 'confirmed' : r.status,
+              }
+            : r,
         ),
       );
       return updated;
@@ -850,44 +990,49 @@ export function useFinancialData() {
       const nextStatus: RentalStatus =
         targetRental &&
         (targetRental.status === 'pending' ||
-          targetRental.status === 'pendente_analise')
+          targetRental.status === 'pendente_analise' ||
+          targetRental.status === 'approved_awaiting_payment')
           ? 'confirmed'
           : targetRental?.status ?? 'confirmed';
 
+      let savedRow: Rental | null = null;
       if (supabase) {
-        const { error: updateError } = await supabase
+        const { data, error: updateError } = await supabase
           .from('rentals')
           .update({
             payment_status: targetStatus,
             status: nextStatus,
           })
-          .eq('id', rentalId);
+          .eq('id', rentalId)
+          .select()
+          .returns<Rental[]>();
         if (updateError) {
           setError(updateError.message);
           throw updateError;
         }
+        savedRow = data?.[0] ?? null;
       }
 
-      const updated = targetRental
-        ? {
-            ...targetRental,
-            payment_status: targetStatus,
-            status:
-              targetRental.status === 'pending' ||
-              targetRental.status === 'pendente_analise'
-                ? 'confirmed'
-                : targetRental.status,
-          }
-        : null;
+      const updated = savedRow
+        ? normalizeRentalRow(savedRow)
+        : targetRental
+          ? {
+              ...targetRental,
+              payment_status: targetStatus,
+              status: nextStatus,
+            }
+          : null;
 
       setRentals((prev) =>
         prev.map((r) =>
           r.id === rentalId
-            ? {
+            ? updated ?? {
                 ...r,
                 payment_status: targetStatus,
                 status:
-                  r.status === 'pending' || r.status === 'pendente_analise'
+                  r.status === 'pending' ||
+                  r.status === 'pendente_analise' ||
+                  r.status === 'approved_awaiting_payment'
                     ? 'confirmed'
                     : r.status,
               }
@@ -1233,9 +1378,12 @@ export function useFinancialData() {
               ? {
                   ...r,
                   payment_status: nextPayStatus,
-                  status: r.status === 'pending' || r.status === 'pendente_analise'
-                    ? 'confirmed'
-                    : r.status,
+                  status:
+                    r.status === 'pending' ||
+                    r.status === 'pendente_analise' ||
+                    r.status === 'approved_awaiting_payment'
+                      ? 'confirmed'
+                      : r.status,
                   payment_provider: 'infinitepay',
                   payment_gateway_id: params.orderNsu,
                 }
@@ -1259,6 +1407,7 @@ export function useFinancialData() {
     createRental,
     updateRental,
     updateRentalStatus,
+    acceptRequestAndReleaseContract,
     updatePaymentStatus,
     deleteRental,
     removeRentalsLocally,

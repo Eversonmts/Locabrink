@@ -646,8 +646,25 @@ export function PublicSignView({
           </div>
         </section>
 
-        {/* Etapa 1: Leitura e Assinatura Digital (se ainda não assinou) */}
-        {!isAlreadySigned && (
+        {/* Etapa 0: Solicitação ainda em análise pela equipe */}
+        {rental.status === 'pendente_analise' && (
+          <section className="rounded-xl border border-amber-200 bg-amber-50 p-5 sm:p-6">
+            <div className="flex items-start gap-3">
+              <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              <div className="space-y-1.5">
+                <h2 className="font-display text-base font-bold text-amber-950">
+                  Solicitação em Análise pela Equipe {settings.company_name}
+                </h2>
+                <p className="text-xs leading-relaxed text-amber-900">
+                  Recebemos o seu pedido de orçamento/reserva. Assim que nossa equipe aceitar a solicitação e liberar o contrato, a assinatura digital e o envio do sinal ficarão disponíveis automaticamente aqui.
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Etapa 1: Leitura e Assinatura Digital (se ainda não assinou e contrato já foi liberado) */}
+        {rental.status !== 'pendente_analise' && !isAlreadySigned && (
           <>
             <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
               <h2 className="font-display text-base font-semibold text-slate-900">

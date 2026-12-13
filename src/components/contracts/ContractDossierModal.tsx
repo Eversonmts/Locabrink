@@ -76,6 +76,7 @@ interface ContractDossierModalProps {
     rentalId: string,
     status: RentalStatus,
   ) => Promise<void> | void;
+  onAcceptRequest?: (rentalId: string) => Promise<void>;
   onSaveDeliveryChecklist?: (
     input: SaveDeliveryChecklistInput,
   ) => Promise<DeliveryRecord>;
@@ -96,7 +97,11 @@ interface ContractDossierModalProps {
 }
 
 const STATUS_SELECT_OPTIONS: { value: RentalStatus; label: string }[] = [
-  { value: 'pendente_analise', label: 'Pendente (Em Análise)' },
+  { value: 'pendente_analise', label: 'Solicitação Pendente (Em Análise)' },
+  {
+    value: 'approved_awaiting_payment',
+    label: 'Aprovado · Aguardando Assinatura/Sinal',
+  },
   { value: 'pending', label: 'Pendente (Contrato Liberado)' },
   { value: 'confirmed', label: 'Confirmado' },
   { value: 'in_progress', label: 'Em Uso' },
@@ -151,6 +156,7 @@ export function ContractDossierModal({
   onOpenPublicSign,
   onEditRentalContract,
   onUpdateRentalStatus,
+  onAcceptRequest,
   onSaveDeliveryChecklist,
   onUpdateRental,
   onApproveDepositReceipt,
@@ -566,6 +572,29 @@ export function ContractDossierModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {rental.status === 'pendente_analise' && onAcceptRequest && (
+                <button
+                  type="button"
+                  disabled={isUpdatingStatus}
+                  onClick={async () => {
+                    setIsUpdatingStatus(true);
+                    try {
+                      await onAcceptRequest(rental.id);
+                    } finally {
+                      setIsUpdatingStatus(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>
+                    {isUpdatingStatus
+                      ? 'Liberando contrato...'
+                      : 'Aceitar Solicitação e Enviar Contrato'}
+                  </span>
+                </button>
+              )}
+
               {whatsappUrl ? (
                 <a
                   href={whatsappUrl}
@@ -922,7 +951,7 @@ export function ContractDossierModal({
                         <span>
                           {isValidatingReceipt
                             ? 'Confirmando...'
-                            : 'Validar Comprovante e Confirmar Sinal Pago'}
+                            : 'Confirmar Recebimento do Caução / Sinal'}
                         </span>
                       </button>
                     )}
@@ -1654,6 +1683,7 @@ export function ContractDossierModal({
         <PartnerPayoutModal
           isOpen={payoutModalOpen}
           rental={rental}
+          toys={toys}
           partner={
             rental.partner_id
               ? partners.find((p) => p.id === rental.partner_id) ?? null

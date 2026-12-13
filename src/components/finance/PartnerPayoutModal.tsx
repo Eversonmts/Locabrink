@@ -8,12 +8,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatBRL } from '../../lib/formatters';
-import type { Rental, TeamPartner } from '../../types/database';
+import type { Rental, TeamPartner, Toy } from '../../types/database';
 
 interface PartnerPayoutModalProps {
   isOpen: boolean;
   rental: Rental | null;
   partner?: TeamPartner | null;
+  toys?: Toy[];
   onClose: () => void;
   onConfirm: (params: {
     rentalId: string;
@@ -31,6 +32,7 @@ export function PartnerPayoutModal({
   isOpen,
   rental,
   partner,
+  toys = [],
   onClose,
   onConfirm,
 }: PartnerPayoutModalProps) {
@@ -60,6 +62,11 @@ export function PartnerPayoutModal({
 
   const payoutAmount = Number(rental.partner_payout_amount ?? 0);
   const payoutPct = Number(rental.partner_payout_percentage ?? 0);
+  const locabrinkNet = Math.max(0, Number(rental.total_price ?? 0) - payoutAmount);
+  const toyNames = rental.toy_ids
+    .map((tid) => toys.find((t) => t.id === tid)?.name)
+    .filter((name): name is string => Boolean(name))
+    .join(', ');
   const isAlreadyPaid = rental.partner_payout_status === 'paid';
   const existingReceipt = rental.partner_payout_receipt_url ?? null;
 
@@ -146,22 +153,33 @@ export function PartnerPayoutModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-6">
-          <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
-            <div>
-              <span className="block text-[11px] font-medium text-slate-500">
-                Parceiro Beneficiário
-              </span>
-              <span className="mt-0.5 block text-sm font-bold text-slate-900">
-                {partner?.name ?? 'Parceiro vinculado'}
-              </span>
-            </div>
-            <div className="text-right">
-              <span className="block text-[11px] font-medium text-slate-500">
-                Valor do Repasse ({payoutPct}%)
-              </span>
-              <span className="mt-0.5 block font-mono text-lg font-bold text-emerald-700 tabular-nums">
-                {formatBRL(payoutAmount)}
-              </span>
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Parceiro Beneficiário
+                </span>
+                <span className="mt-0.5 block text-sm font-bold text-slate-900">
+                  {partner?.name ?? 'Parceiro vinculado'}
+                </span>
+                {toyNames && (
+                  <span className="mt-0.5 block text-[11px] text-slate-600">
+                    {toyNames}
+                  </span>
+                )}
+              </div>
+              <div className="text-right">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Valor do Repasse ({payoutPct}%)
+                </span>
+                <span className="mt-0.5 block font-mono text-lg font-bold text-emerald-700 tabular-nums">
+                  {formatBRL(payoutAmount)}
+                </span>
+                <span className="mt-0.5 block font-mono text-[11px] text-slate-500 tabular-nums">
+                  Total {formatBRL(rental.total_price)} · LocaBrink{' '}
+                  {formatBRL(locabrinkNet)}
+                </span>
+              </div>
             </div>
           </div>
 

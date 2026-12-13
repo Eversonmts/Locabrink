@@ -20,6 +20,7 @@ import {
   formatShortDate,
   formatTimeRange,
   getPublicCatalogToyUrl,
+  isRentalDepositConfirmed,
   normalizePrimaryColor,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
@@ -92,10 +93,14 @@ export function DashboardView({
         r.status === 'confirmed' ||
         r.status === 'in_progress' ||
         r.status === 'pending' ||
-        r.status === 'pendente_analise',
+        r.status === 'pendente_analise' ||
+        r.status === 'approved_awaiting_payment',
     );
     const pendingAnalysisCount = rentals.filter(
-      (r) => r.status === 'pending' || r.status === 'pendente_analise',
+      (r) =>
+        r.status === 'pending' ||
+        r.status === 'pendente_analise' ||
+        r.status === 'approved_awaiting_payment',
     ).length;
     const confirmedCount = rentals.filter(
       (r) => r.status === 'confirmed' || r.status === 'in_progress',
@@ -104,8 +109,14 @@ export function DashboardView({
     const nonCancelled = rentals.filter(
       (r) => r.status !== 'cancelled' && !isPartnerDirectRental(r),
     );
-    const expectedRevenue = nonCancelled.reduce((sum, r) => sum + r.total_price, 0);
-    const receivedRevenue = nonCancelled.reduce((sum, r) => {
+    const confirmedFinancialRentals = nonCancelled.filter((r) =>
+      isRentalDepositConfirmed(r),
+    );
+    const expectedRevenue = confirmedFinancialRentals.reduce(
+      (sum, r) => sum + r.total_price,
+      0,
+    );
+    const receivedRevenue = confirmedFinancialRentals.reduce((sum, r) => {
       if (r.payment_status === 'paid') return sum + r.total_price;
       if (r.payment_status === 'deposit_paid' || r.payment_status === 'partial') {
         const { depositAmount } = resolveRentalDepositBreakdown(
@@ -174,7 +185,9 @@ export function DashboardView({
         dateLabel,
         count: dayRentals.length,
         revenue: dayRentals
-          .filter((r) => !isPartnerDirectRental(r))
+          .filter(
+            (r) => !isPartnerDirectRental(r) && isRentalDepositConfirmed(r),
+          )
           .reduce((sum, r) => sum + r.total_price, 0),
         isToday: offset === 0,
       });
@@ -209,7 +222,13 @@ export function DashboardView({
     }
 
     for (const rental of rentals) {
-      if (rental.status === 'cancelled' || isPartnerDirectRental(rental)) continue;
+      if (
+        rental.status === 'cancelled' ||
+        isPartnerDirectRental(rental) ||
+        !isRentalDepositConfirmed(rental)
+      ) {
+        continue;
+      }
       const itemCount = Math.max(1, rental.toy_ids.length);
       const share = rental.total_price / itemCount;
       for (const toyId of rental.toy_ids) {
@@ -245,7 +264,12 @@ export function DashboardView({
     }> = [];
 
     const awaitingReview = rentals
-      .filter((r) => r.status === 'pendente_analise' || r.status === 'pending')
+      .filter(
+        (r) =>
+          r.status === 'pendente_analise' ||
+          r.status === 'approved_awaiting_payment' ||
+          r.status === 'pending',
+      )
       .slice(0, 2);
 
     for (const rental of awaitingReview) {

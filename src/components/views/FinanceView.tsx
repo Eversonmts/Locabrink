@@ -29,7 +29,9 @@ import {
   FINANCIAL_PAYMENT_METHOD_LABELS,
   FINANCIAL_STATUS_META,
   formatBRL,
+  formatRentalDatesLabel,
   formatShortDate,
+  isRentalDepositConfirmed,
   PAYMENT_STATUS_META,
   RENTAL_STATUS_META,
   resolveRentalDepositBreakdown,
@@ -283,10 +285,12 @@ export function FinanceView({
     let pendingReceivables = 0;
 
     const rentalPaidGrossById = new Map<string, number>();
+    const partnerTxRentalIds = new Set<string>();
     let paidIncomeFees = 0;
     let unlinkedPaidIncomeNet = 0;
     let unlinkedPendingIncomeNet = 0;
     let operationalCosts = 0;
+    let paidPartnerPayouts = 0;
     let pendingOperationalCosts = 0;
     let pendingPartnerPayouts = 0;
     let ownerDraws = 0;
@@ -295,15 +299,22 @@ export function FinanceView({
       if (tx.status === 'cancelled') return;
 
       if (tx.type === 'expense') {
+        const isPartnerExpense = tx.category === 'Repasse Parceiro';
+        if (isPartnerExpense && tx.rental_id) {
+          partnerTxRentalIds.add(tx.rental_id);
+        }
         if (tx.status === 'paid') {
           if (tx.nature === 'owner_draw') {
             ownerDraws += tx.net_amount;
           } else {
             operationalCosts += tx.net_amount;
+            if (isPartnerExpense) {
+              paidPartnerPayouts += tx.net_amount;
+            }
           }
         } else if (tx.nature !== 'owner_draw') {
           pendingOperationalCosts += tx.net_amount;
-          if (tx.category === 'Repasse Parceiro') {
+          if (isPartnerExpense) {
             pendingPartnerPayouts += tx.net_amount;
           }
         }
@@ -336,6 +347,11 @@ export function FinanceView({
 
     matrixRentals.forEach((r) => {
       if (r.status === 'cancelled' || r.payment_status === 'refunded') return;
+      const txPaidGross = rentalPaidGrossById.get(r.id) ?? 0;
+      if (!isRentalDepositConfirmed(r) && txPaidGross <= 0) {
+        return;
+      }
+
       totalBilled += r.total_price;
 
       let statusConfirmed = 0;
@@ -352,7 +368,6 @@ export function FinanceView({
         statusConfirmed = depositAmount;
       }
 
-      const txPaidGross = rentalPaidGrossById.get(r.id) ?? 0;
       const confirmedForRental = Math.min(
         r.total_price,
         Math.max(statusConfirmed, txPaidGross),
@@ -361,6 +376,17 @@ export function FinanceView({
 
       rentalRealizedGross += confirmedForRental;
       pendingReceivables += remainingForRental;
+
+      // Garante contabilização do repasse de parceiro mesmo se ainda não houver linha em financial_transactions
+      const payoutAmt = Number(r.partner_payout_amount ?? 0);
+      if (payoutAmt > 0 && !partnerTxRentalIds.has(r.id)) {
+        if (r.partner_payout_status === 'paid') {
+          paidPartnerPayouts += payoutAmt;
+          operationalCosts += payoutAmt;
+        } else {
+          pendingPartnerPayouts += payoutAmt;
+        }
+      }
     });
 
     const linkedRentalPaidFees = transactions.reduce((acc, tx) => {
@@ -386,7 +412,17 @@ export function FinanceView({
       (pendingReceivables + unlinkedPendingIncomeNet).toFixed(2),
     );
     const roundedOperationalCosts = Number(operationalCosts.toFixed(2));
+    const roundedPaidPartnerPayouts = Number(paidPartnerPayouts.toFixed(2));
     const roundedPendingPartnerPayouts = Number(pendingPartnerPayouts.toFixed(2));
+    const roundedNonPartnerOperationalCosts = Number(
+      Math.max(0, operationalCosts - paidPartnerPayouts).toFixed(2),
+    );
+    const roundedPendingNonPartnerCosts = Number(
+      Math.max(0, pendingOperationalCosts - pendingPartnerPayouts).toFixed(2),
+    );
+    const totalPartnerPayouts = Number(
+      (paidPartnerPayouts + pendingPartnerPayouts).toFixed(2),
+    );
     const roundedOwnerDraws = Number(ownerDraws.toFixed(2));
     const netProfit = Number(
       (
@@ -402,8 +438,12 @@ export function FinanceView({
       realizedCash,
       pendingReceivables: totalPendingReceivables,
       operationalCosts: roundedOperationalCosts,
+      nonPartnerOperationalCosts: roundedNonPartnerOperationalCosts,
       pendingOperationalCosts: Number(pendingOperationalCosts.toFixed(2)),
+      pendingNonPartnerCosts: roundedPendingNonPartnerCosts,
+      paidPartnerPayouts: roundedPaidPartnerPayouts,
       pendingPartnerPayouts: roundedPendingPartnerPayouts,
+      totalPartnerPayouts,
       ownerDraws: roundedOwnerDraws,
       paidExpenses: Number((roundedOperationalCosts + roundedOwnerDraws).toFixed(2)),
       paidFees: Number(paidIncomeFees.toFixed(2)),
@@ -518,6 +558,7 @@ export function FinanceView({
       if (
         rental.status === 'cancelled' ||
         rental.payment_status === 'refunded' ||
+        !isRentalDepositConfirmed(rental) ||
         rental.toy_ids.length === 0
       ) {
         return;
@@ -760,9 +801,39 @@ export function FinanceView({
     }
   };
 
+  const partnerContractRentals = useMemo(() => {
+    return matrixRentals
+      .filter((r) => {
+        if (r.status === 'cancelled' || r.payment_status === 'refunded') {
+          return false;
+        }
+        if (Number(r.partner_payout_amount ?? 0) <= 0) return false;
+        return isRentalDepositConfirmed(r) || (rentalTxTotals.get(r.id)?.paidNet ?? 0) > 0;
+      })
+      .sort((a, b) => {
+        const aPaid = a.partner_payout_status === 'paid' ? 1 : 0;
+        const bPaid = b.partner_payout_status === 'paid' ? 1 : 0;
+        if (aPaid !== bPaid) return aPaid - bPaid;
+        return b.start_date.localeCompare(a.start_date);
+      });
+  }, [matrixRentals, rentalTxTotals]);
+
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
     return matrixRentals.filter((rental) => {
+      if (rental.status === 'pendente_analise') return false;
+      const isConfirmed =
+        isRentalDepositConfirmed(rental) ||
+        (rentalTxTotals.get(rental.id)?.paidNet ?? 0) > 0;
+      const isReceiptAwaitingCheck =
+        rental.payment_status === 'receipt_submitted';
+      if (!isConfirmed && !isReceiptAwaitingCheck) {
+        return false;
+      }
+      if (isReceiptAwaitingCheck && paymentFilter !== 'receipt_submitted' && paymentFilter !== 'all') {
+        return false;
+      }
+
       const matchesStatus =
         paymentFilter === 'all' ||
         (paymentFilter === 'deposit_paid'
@@ -783,7 +854,7 @@ export function FinanceView({
         rental.id.toLowerCase().includes(q)
       );
     });
-  }, [matrixRentals, paymentFilter, search, customerMap, toyMap]);
+  }, [matrixRentals, rentalTxTotals, paymentFilter, search, customerMap, toyMap]);
 
   const handleSaveIntegrations = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -981,15 +1052,15 @@ export function FinanceView({
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-slate-500">
-                  Caixa Realizado
+                  Faturamento Bruto Recebido
                 </p>
                 <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
               </div>
-              <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums">
+              <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
                 {formatBRL(summary.realizedCash)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-                Faturado {formatBRL(summary.totalBilled)} · Taxas{' '}
+                Confirmado {formatBRL(summary.totalBilled)} · Taxas{' '}
                 {formatBRL(summary.paidFees)}
               </p>
             </div>
@@ -998,11 +1069,11 @@ export function FinanceView({
               <p className="text-xs font-medium text-slate-500">
                 A Receber Futuro
               </p>
-              <p className="mt-2 font-display text-2xl font-bold text-amber-700 tabular-nums">
+              <p className="mt-2 font-mono text-2xl font-bold text-amber-700 tabular-nums">
                 {formatBRL(summary.pendingReceivables)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500">
-                Saldos pendentes de locações e títulos em aberto
+                Saldos restantes de reservas confirmadas
               </p>
             </div>
 
@@ -1013,13 +1084,13 @@ export function FinanceView({
                 </p>
                 <ArrowUpRight className="h-4 w-4 text-[#ef4444]" />
               </div>
-              <p className="mt-2 font-display text-2xl font-bold text-[#ef4444] tabular-nums">
-                {formatBRL(summary.operationalCosts)}
+              <p className="mt-2 font-mono text-2xl font-bold text-[#ef4444] tabular-nums">
+                {formatBRL(summary.nonPartnerOperationalCosts)}
               </p>
               <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
                 Fixos, variáveis e manutenção
-                {summary.pendingOperationalCosts > 0
-                  ? ` · ${formatBRL(summary.pendingOperationalCosts)} pendente`
+                {summary.pendingNonPartnerCosts > 0
+                  ? ` · ${formatBRL(summary.pendingNonPartnerCosts)} pendente`
                   : ''}
               </p>
             </div>
@@ -1027,33 +1098,183 @@ export function FinanceView({
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-slate-500">
-                  Lucro Líquido
+                  Repasses a Parceiros
+                </p>
+                <Receipt className="h-4 w-4 text-amber-600" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-bold text-amber-700 tabular-nums">
+                {formatBRL(summary.totalPartnerPayouts)}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                {formatBRL(summary.paidPartnerPayouts)} pago ·{' '}
+                <strong className="font-semibold text-amber-800">
+                  {formatBRL(summary.pendingPartnerPayouts)} a pagar
+                </strong>
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">
+                  Saldo Líquido Real (LocaBrink)
                 </p>
                 <Wallet className="h-4 w-4 text-[#2563eb]" />
               </div>
               <p
-                className={`mt-2 font-display text-2xl font-bold tabular-nums ${
+                className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
                   summary.netProfit >= 0 ? 'text-[#2563eb]' : 'text-[#ef4444]'
                 }`}
               >
                 {formatBRL(summary.netProfit)}
               </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                {summary.pendingPartnerPayouts > 0
-                  ? `Já desconta ${formatBRL(summary.pendingPartnerPayouts)} de repasse a parceiros`
-                  : 'Caixa realizado menos custos operacionais'}
+              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+                Retiradas {formatBRL(summary.ownerDraws)} · Livre{' '}
+                {formatBRL(summary.cashAfterDraws)}
               </p>
+            </div>
+          </section>
+
+          {/* Separação de Rendimentos: Contratos com Parceiros & Repasses */}
+          <section
+            aria-label="Contratos com Parceiros e Repasses"
+            className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+          >
+            <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Contratos com Parceiros & Repasses
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Separação automática entre a cota devida ao parceiro dono do brinquedo e o saldo líquido real da LocaBrink.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
+                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
+                  A Pagar: {formatBRL(summary.pendingPartnerPayouts)}
+                </span>
+                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
+                  Pago: {formatBRL(summary.paidPartnerPayouts)}
+                </span>
+              </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Retiradas</p>
-              <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {formatBRL(summary.ownerDraws)}
-              </p>
-              <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-                Pró-labore / sócios · Livre {formatBRL(summary.cashAfterDraws)}
-              </p>
-            </div>
+            {partnerContractRentals.length === 0 ? (
+              <div className="px-6 py-8 text-center text-xs text-slate-500">
+                Nenhum contrato confirmado com brinquedo de parceiro no momento.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
+                      <th className="px-5 py-3">Contrato / Brinquedo</th>
+                      <th className="px-4 py-3">Parceiro</th>
+                      <th className="px-4 py-3 text-right">Valor Total</th>
+                      <th className="px-4 py-3 text-right">Parte do Parceiro</th>
+                      <th className="px-4 py-3 text-right">Saldo Líquido LocaBrink</th>
+                      <th className="px-4 py-3">Status Repasse</th>
+                      <th className="px-5 py-3 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {partnerContractRentals.map((rental) => {
+                      const customer = customerMap.get(rental.customer_id);
+                      const partner = rental.partner_id
+                        ? partnerMap.get(rental.partner_id)
+                        : undefined;
+                      const toyNames = rental.toy_ids
+                        .map((tid) => toyMap.get(tid)?.name ?? 'Brinquedo')
+                        .join(', ');
+                      const partnerAmt = Number(
+                        rental.partner_payout_amount ?? 0,
+                      );
+                      const partnerPct = Number(
+                        rental.partner_payout_percentage ?? 0,
+                      );
+                      const locabrinkNet = Math.max(
+                        0,
+                        Number(rental.total_price ?? 0) - partnerAmt,
+                      );
+                      const isPaid = rental.partner_payout_status === 'paid';
+
+                      return (
+                        <tr key={`partner-split-${rental.id}`} className="hover:bg-slate-50">
+                          <td className="px-5 py-3">
+                            <div className="font-medium text-slate-900">
+                              {customer?.full_name ?? 'Cliente'}
+                            </div>
+                            <div className="text-xs text-slate-600">
+                              {toyNames}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              #{rental.id.slice(0, 8)} · {formatRentalDatesLabel(rental)}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-xs font-medium text-slate-700 whitespace-nowrap">
+                            {partner?.name ?? 'Parceiro vinculado'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatBRL(rental.total_price)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-amber-800 tabular-nums whitespace-nowrap">
+                            {formatBRL(partnerAmt)} ({partnerPct}%)
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs font-bold text-[#2563eb] tabular-nums whitespace-nowrap">
+                            {formatBRL(locabrinkNet)}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                isPaid
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                  : 'border-amber-200 bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {isPaid ? 'Pago ao Parceiro' : 'A Pagar ao Parceiro'}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              {isSafeHttpOrHttpsUrl(
+                                rental.partner_payout_receipt_url,
+                              ) && (
+                                <a
+                                  href={rental.partner_payout_receipt_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>Ver Comprovante</span>
+                                </a>
+                              )}
+                              {onMarkPartnerPayoutPaid && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPayoutModalRentalId(rental.id)}
+                                  className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                    isPaid
+                                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                      : 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
+                                  }`}
+                                >
+                                  <Receipt className="h-3.5 w-3.5" />
+                                  <span>
+                                    {isPaid
+                                      ? 'Editar Comprovante'
+                                      : 'Efetuar Pagamento ao Parceiro'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
           {/* Filtros de Lançamentos */}
@@ -1354,7 +1575,7 @@ export function FinanceView({
                                   }}
                                   className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
                                 >
-                                  Validar Sinal Pago
+                                  Confirmar Recebimento do Caução / Sinal
                                 </button>
                               )}
                               {rental.payment_status !== 'paid' ? (
@@ -2431,6 +2652,7 @@ export function FinanceView({
         <PartnerPayoutModal
           isOpen={Boolean(payoutModalRental)}
           rental={payoutModalRental}
+          toys={toys}
           partner={
             payoutModalRental?.partner_id
               ? partnerMap.get(payoutModalRental.partner_id) ?? null
