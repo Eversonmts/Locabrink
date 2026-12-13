@@ -8,6 +8,7 @@ import {
   Edit3,
   List,
   Plus,
+  Receipt,
 } from 'lucide-react';
 import {
   formatBRL,
@@ -25,15 +26,18 @@ import type {
   Customer,
   Rental,
   RentalStatus,
+  TeamPartner,
   Toy,
   ToyUnavailableDate,
 } from '../../types/database';
+import { PartnerPayoutModal } from '../finance/PartnerPayoutModal';
 import { RentalBookingModal } from '../rentals/RentalBookingModal';
 
 interface RentalsCalendarViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
+  partners?: TeamPartner[];
   unavailableDates?: ToyUnavailableDate[];
   onCreateRental: (payload: Omit<Rental, 'id' | 'created_at'>) => Promise<void>;
   onUpdateRental: (
@@ -42,6 +46,11 @@ interface RentalsCalendarViewProps {
   ) => Promise<void>;
   onUpdateRentalStatus: (rentalId: string, status: RentalStatus) => void;
   onEditRentalContract?: (rentalId: string) => void;
+  onMarkPartnerPayoutPaid?: (params: {
+    rentalId: string;
+    file?: File | null;
+    existingReceiptUrl?: string | null;
+  }) => Promise<void>;
   defaultDepositPercentage?: number | null;
   externalCreateOpen?: boolean;
   onCloseExternalCreate?: () => void;
@@ -80,11 +89,13 @@ export function RentalsCalendarView({
   rentals,
   customers,
   toys,
+  partners = [],
   unavailableDates = [],
   onCreateRental,
   onUpdateRental,
   onUpdateRentalStatus,
   onEditRentalContract,
+  onMarkPartnerPayoutPaid,
   defaultDepositPercentage = 30,
   externalCreateOpen = false,
   onCloseExternalCreate,
@@ -99,6 +110,9 @@ export function RentalsCalendarView({
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [editingRental, setEditingRental] = useState<Rental | null>(null);
   const [prefillDate, setPrefillDate] = useState<string | null>(null);
+  const [payoutModalRentalId, setPayoutModalRentalId] = useState<string | null>(
+    null,
+  );
 
   const isBookingModalOpen = localModalOpen || externalCreateOpen;
 
@@ -107,6 +121,17 @@ export function RentalsCalendarView({
     [customers],
   );
   const toyMap = useMemo(() => new Map(toys.map((t) => [t.id, t])), [toys]);
+  const partnerMap = useMemo(
+    () => new Map(partners.map((p) => [p.id, p])),
+    [partners],
+  );
+  const payoutModalRental = useMemo(
+    () =>
+      payoutModalRentalId
+        ? rentals.find((r) => r.id === payoutModalRentalId) ?? null
+        : null,
+    [payoutModalRentalId, rentals],
+  );
 
   const filteredRentals = useMemo(() => {
     return rentals.filter(
@@ -490,11 +515,31 @@ export function RentalsCalendarView({
                       </p>
                       <p className="mt-0.5 text-slate-600">{toyNames}</p>
 
-                      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
                         <span className="font-mono font-semibold text-slate-900 tabular-nums">
                           {formatBRL(rental.total_price)}
                         </span>
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          {rental.sale_origin !== 'partner_direct' &&
+                            Number(rental.partner_payout_amount ?? 0) > 0 &&
+                            onMarkPartnerPayoutPaid && (
+                              <button
+                                type="button"
+                                onClick={() => setPayoutModalRentalId(rental.id)}
+                                className={`inline-flex items-center gap-1 font-semibold hover:underline ${
+                                  rental.partner_payout_status === 'paid'
+                                    ? 'text-emerald-700'
+                                    : 'text-[#2563eb]'
+                                }`}
+                              >
+                                <Receipt className="h-3 w-3" />
+                                <span>
+                                  {rental.partner_payout_status === 'paid'
+                                    ? 'Editar Comprovante'
+                                    : 'Marcar Repasse como Pago'}
+                                </span>
+                              </button>
+                            )}
                           {onEditRentalContract && (
                             <button
                               type="button"
@@ -766,6 +811,26 @@ export function RentalsCalendarView({
                                   <span>Concluir</span>
                                 </button>
                               )}
+                              {rental.sale_origin !== 'partner_direct' &&
+                                Number(rental.partner_payout_amount ?? 0) > 0 &&
+                                onMarkPartnerPayoutPaid && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPayoutModalRentalId(rental.id)}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold ${
+                                      rental.partner_payout_status === 'paid'
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                        : 'border-blue-200 bg-blue-50 text-[#2563eb] hover:bg-blue-100'
+                                    }`}
+                                  >
+                                    <Receipt className="h-3.5 w-3.5" />
+                                    <span>
+                                      {rental.partner_payout_status === 'paid'
+                                        ? 'Editar Comprovante'
+                                        : 'Marcar Repasse como Pago'}
+                                    </span>
+                                  </button>
+                                )}
                               {onEditRentalContract && (
                                 <button
                                   type="button"
@@ -807,6 +872,20 @@ export function RentalsCalendarView({
         onClose={closeBookingModal}
         onSaveRental={handleSaveBooking}
       />
+
+      {onMarkPartnerPayoutPaid && (
+        <PartnerPayoutModal
+          isOpen={Boolean(payoutModalRental)}
+          rental={payoutModalRental}
+          partner={
+            payoutModalRental?.partner_id
+              ? partnerMap.get(payoutModalRental.partner_id) ?? null
+              : null
+          }
+          onClose={() => setPayoutModalRentalId(null)}
+          onConfirm={onMarkPartnerPayoutPaid}
+        />
+      )}
     </div>
   );
 }

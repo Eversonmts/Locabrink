@@ -92,6 +92,7 @@ export interface ToyUnavailableDate {
   blocked_date: string;
   blocked_quantity: number;
   reason?: string | null;
+  partner_private_note?: string | null;
   created_at?: string;
 }
 
@@ -156,11 +157,15 @@ export interface Rental {
   sale_origin?: RentalSaleOrigin | null;
   partner_payout_percentage?: number | null;
   partner_payout_amount?: number | null;
+  partner_payout_status?: PartnerPayoutStatus | null;
+  partner_payout_paid_at?: string | null;
+  partner_payout_receipt_url?: string | null;
   tenant_id?: string | null;
   created_at: string;
 }
 
 export type RentalSaleOrigin = 'matrix' | 'partner_direct';
+export type PartnerPayoutStatus = 'pending' | 'paid';
 
 export interface CustomerFormValues {
   full_name: string;

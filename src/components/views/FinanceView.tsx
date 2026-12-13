@@ -51,14 +51,17 @@ import type {
   PaymentGatewaysConfig,
   PaymentStatus,
   Rental,
+  TeamPartner,
   Toy,
 } from '../../types/database';
+import { PartnerPayoutModal } from '../finance/PartnerPayoutModal';
 import { TransactionFormModal } from '../finance/TransactionFormModal';
 
 interface FinanceViewProps {
   rentals: Rental[];
   customers: Customer[];
   toys: Toy[];
+  partners?: TeamPartner[];
   transactions: FinancialTransaction[];
   isTransactionsLoading?: boolean;
   isSavingTransaction?: boolean;
@@ -71,6 +74,11 @@ interface FinanceViewProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onMarkPartnerPayoutPaid?: (params: {
+    rentalId: string;
+    file?: File | null;
+    existingReceiptUrl?: string | null;
+  }) => Promise<void>;
   onCreateTransaction: (
     values: FinancialTransactionFormValues,
   ) => Promise<FinancialTransaction>;
@@ -120,6 +128,7 @@ export function FinanceView({
   rentals,
   customers,
   toys,
+  partners = [],
   transactions,
   isTransactionsLoading = false,
   isSavingTransaction = false,
@@ -129,6 +138,7 @@ export function FinanceView({
   isSavingGateways = false,
   onUpdatePaymentStatus,
   onApproveDepositReceipt,
+  onMarkPartnerPayoutPaid,
   onCreateTransaction,
   onUpdateTransaction,
   onUpdateTransactionStatus,
@@ -139,6 +149,9 @@ export function FinanceView({
   const [activeTab, setActiveTab] = useState<FinanceTab>('ledger');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [search, setSearch] = useState('');
+  const [payoutModalRentalId, setPayoutModalRentalId] = useState<string | null>(
+    null,
+  );
 
   // Fluxo de Caixa (financial_transactions)
   const [txTypeFilter, setTxTypeFilter] = useState<TxTypeFilter>('all');
@@ -243,6 +256,15 @@ export function FinanceView({
   const rentalMap = useMemo(
     () => new Map(rentals.map((r) => [r.id, r])),
     [rentals],
+  );
+  const partnerMap = useMemo(
+    () => new Map(partners.map((p) => [p.id, p])),
+    [partners],
+  );
+  const payoutModalRental = useMemo(
+    () =>
+      payoutModalRentalId ? rentalMap.get(payoutModalRentalId) ?? null : null,
+    [payoutModalRentalId, rentalMap],
   );
 
   const matrixRentals = useMemo(
@@ -1171,14 +1193,60 @@ export function FinanceView({
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                             <div>{formatBRL(rental.total_price)}</div>
                             {Number(rental.partner_payout_amount ?? 0) > 0 && (
-                              <div className="text-[10px] font-medium text-[#2563eb]">
-                                Repasse ({rental.partner_payout_percentage ?? 0}%):{' '}
-                                {formatBRL(Number(rental.partner_payout_amount ?? 0))}
+                              <div className="mt-0.5 space-y-0.5 text-[10px]">
+                                <div className="font-medium text-[#2563eb]">
+                                  Repasse ({rental.partner_payout_percentage ?? 0}%):{' '}
+                                  {formatBRL(Number(rental.partner_payout_amount ?? 0))}
+                                </div>
+                                <div
+                                  className={
+                                    rental.partner_payout_status === 'paid'
+                                      ? 'font-semibold text-emerald-700'
+                                      : 'font-semibold text-amber-700'
+                                  }
+                                >
+                                  {rental.partner_payout_status === 'paid'
+                                    ? 'Repasse Pago'
+                                    : 'Repasse Pendente'}
+                                </div>
                               </div>
                             )}
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {Number(rental.partner_payout_amount ?? 0) > 0 &&
+                                onMarkPartnerPayoutPaid && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPayoutModalRentalId(rental.id)}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                                      rental.partner_payout_status === 'paid'
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                        : 'border-blue-200 bg-blue-50 text-[#2563eb] hover:bg-blue-100'
+                                    }`}
+                                  >
+                                    <Receipt className="h-3.5 w-3.5" />
+                                    <span>
+                                      {rental.partner_payout_status === 'paid'
+                                        ? 'Editar Comprovante'
+                                        : 'Marcar Repasse como Pago'}
+                                    </span>
+                                  </button>
+                                )}
+                              {isSafeHttpOrHttpsUrl(
+                                rental.partner_payout_receipt_url,
+                              ) && (
+                                <a
+                                  href={rental.partner_payout_receipt_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Abrir comprovante do repasse ao parceiro"
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>Recibo Repasse</span>
+                                </a>
+                              )}
                               {rental.status !== 'cancelled' && (
                                 <button
                                   type="button"
@@ -1676,6 +1744,29 @@ export function FinanceView({
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
+                              {tx.category === 'Repasse Parceiro' &&
+                                tx.type === 'expense' &&
+                                linkedRental &&
+                                onMarkPartnerPayoutPaid && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPayoutModalRentalId(linkedRental.id)
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                                      linkedRental.partner_payout_status === 'paid'
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                        : 'border-blue-200 bg-blue-50 text-[#2563eb] hover:bg-blue-100'
+                                    }`}
+                                  >
+                                    <Receipt className="h-3.5 w-3.5" />
+                                    <span>
+                                      {linkedRental.partner_payout_status === 'paid'
+                                        ? 'Editar Comprovante'
+                                        : 'Marcar Repasse como Pago'}
+                                    </span>
+                                  </button>
+                                )}
                               {(tx.status === 'pending' ||
                                 tx.status === 'overdue') && (
                                 <button
@@ -2335,6 +2426,26 @@ export function FinanceView({
         }}
         onSubmit={handleSubmitTransaction}
       />
+
+      {onMarkPartnerPayoutPaid && (
+        <PartnerPayoutModal
+          isOpen={Boolean(payoutModalRental)}
+          rental={payoutModalRental}
+          partner={
+            payoutModalRental?.partner_id
+              ? partnerMap.get(payoutModalRental.partner_id) ?? null
+              : null
+          }
+          onClose={() => setPayoutModalRentalId(null)}
+          onConfirm={async (params) => {
+            await onMarkPartnerPayoutPaid(params);
+            setLedgerNotice(
+              'Repasse marcado como pago e comprovante atualizado com sucesso.',
+            );
+            setTimeout(() => setLedgerNotice(null), 4000);
+          }}
+        />
+      )}
     </div>
   );
 }

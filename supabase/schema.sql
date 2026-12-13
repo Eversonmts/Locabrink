@@ -965,4 +965,15 @@ UPDATE public.rentals
 SET sale_origin = 'matrix'
 WHERE sale_origin IS NULL;
 
+-- ----------------------------------------------------------------------------
+-- 24. GESTÃO DE REPASSES COM COMPROVANTE E RESERVA PRIVADA DO PARCEIRO
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.rentals
+  ADD COLUMN IF NOT EXISTS partner_payout_status varchar(20) DEFAULT 'pending',
+  ADD COLUMN IF NOT EXISTS partner_payout_paid_at timestamptz,
+  ADD COLUMN IF NOT EXISTS partner_payout_receipt_url text;
+
+ALTER TABLE public.toy_unavailable_dates
+  ADD COLUMN IF NOT EXISTS partner_private_note text;
+
 NOTIFY pgrst, 'reload schema';

@@ -49,6 +49,7 @@ import { applyDynamicSeoMetadata } from './lib/seo';
 import {
   ensureSupabaseClient,
   getSupabaseClient,
+  uploadPartnerPayoutReceiptToStorage,
   verifyTeamSession,
   type AdminSessionUser,
 } from './lib/supabase';
@@ -254,6 +255,7 @@ export default function App() {
     markContractSigned,
     submitPaymentReceipt,
     approveDepositReceipt,
+    markPartnerPayoutPaid,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,
@@ -284,6 +286,8 @@ export default function App() {
     isSaving: isSavingAvailability,
     refreshUnavailableDates,
     syncToyUnavailableDates,
+    addPartnerDirectDateBlocks,
+    removeToyUnavailableDateBlock,
   } = useToyUnavailableDates();
 
   const {
@@ -924,6 +928,160 @@ export default function App() {
     }
   };
 
+  const handleMarkPartnerPayoutPaid = async (params: {
+    rentalId: string;
+    file?: File | null;
+    existingReceiptUrl?: string | null;
+  }) => {
+    const targetRental = rentals.find((r) => r.id === params.rentalId);
+    if (!targetRental) {
+      throw new Error('Reserva não encontrada para marcar repasse como pago.');
+    }
+
+    let receiptUrl =
+      params.existingReceiptUrl ??
+      targetRental.partner_payout_receipt_url ??
+      null;
+    if (params.file) {
+      receiptUrl = await uploadPartnerPayoutReceiptToStorage(
+        params.file,
+        params.rentalId,
+      );
+    }
+
+    const paidAt = new Date().toISOString();
+    const paidYmd = paidAt.slice(0, 10);
+
+    await markPartnerPayoutPaid({
+      rentalId: params.rentalId,
+      receiptUrl,
+      paidAt,
+    });
+
+    const matchingTx = transactions.find(
+      (tx) =>
+        tx.rental_id === params.rentalId &&
+        tx.type === 'expense' &&
+        tx.category === 'Repasse Parceiro' &&
+        tx.status !== 'cancelled',
+    );
+
+    if (matchingTx) {
+      if (matchingTx.status !== 'paid') {
+        await updateTransactionStatus(matchingTx.id, 'paid', paidYmd);
+      }
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data: remoteRows } = await supabase
+        .from('financial_transactions')
+        .select('id, status')
+        .eq('rental_id', params.rentalId)
+        .eq('type', 'expense')
+        .eq('category', 'Repasse Parceiro')
+        .neq('status', 'cancelled')
+        .limit(1);
+      if (remoteRows && remoteRows[0]) {
+        if (remoteRows[0].status !== 'paid') {
+          await updateTransactionStatus(
+            String(remoteRows[0].id),
+            'paid',
+            paidYmd,
+          );
+        }
+        return;
+      }
+    }
+
+    const payoutAmount = Number(targetRental.partner_payout_amount ?? 0);
+    if (payoutAmount > 0) {
+      const payout = calculateAsymmetricPartnerPayout({
+        saleOrigin: 'matrix',
+        toyIds: targetRental.toy_ids,
+        itemsQuantities: targetRental.items_quantities ?? null,
+        totalPrice: targetRental.total_price,
+        startDate: targetRental.start_date,
+        endDate: targetRental.end_date,
+        eventDates: targetRental.event_dates ?? null,
+        toys,
+        partners,
+        explicitPartnerId: targetRental.partner_id ?? null,
+      });
+      const resolvedAmount =
+        payoutAmount > 0 ? payoutAmount : payout.payoutAmount;
+      const resolvedPct =
+        Number(targetRental.partner_payout_percentage ?? 0) ||
+        payout.payoutPercentage;
+      const customerName =
+        customers.find((c) => c.id === targetRental.customer_id)?.full_name ??
+        'Cliente';
+      const dueMatch = /^\d{4}-\d{2}-\d{2}/.exec(targetRental.start_date);
+      const dueDate = dueMatch ? dueMatch[0] : paidYmd;
+
+      await createTransaction({
+        type: 'expense',
+        nature: 'variable_cost',
+        category: 'Repasse Parceiro',
+        description: `Repasse Parceiro #${targetRental.id.slice(0, 8)} · ${customerName} (${resolvedPct}%)`,
+        gross_amount: resolvedAmount,
+        fee_amount: 0,
+        net_amount: resolvedAmount,
+        payment_method: 'pix',
+        status: 'paid',
+        due_date: dueDate,
+        paid_date: paidYmd,
+        rental_id: targetRental.id,
+        toy_id: payout.primaryPartnerToyId,
+        responsible_person: payout.partnerName,
+        notes: 'Baixa automática ao marcar repasse de parceiro como pago.',
+      });
+    }
+  };
+
+  const handleCreatePartnerDirectBlocks = async (input: {
+    toyId: string;
+    dates: string[];
+    partnerPrivateNote?: string | null;
+  }) => {
+    if (!partnerSession) {
+      throw new Error('Sessão de parceiro não encontrada.');
+    }
+
+    const sortedDates = sortUniqueDates(input.dates);
+    if (sortedDates.length === 0) {
+      throw new Error('Selecione pelo menos uma data no calendário.');
+    }
+
+    const startIso = combineDateAndTimeToIso(sortedDates[0], '09:00');
+    const endIso = combineDateAndTimeToIso(
+      sortedDates[sortedDates.length - 1],
+      '19:00',
+    );
+    const conflicts = await checkToyAvailabilitySupabase({
+      toyIds: [input.toyId],
+      requestedQuantities: { [input.toyId]: 1 },
+      startIso,
+      endIso,
+      eventDates: sortedDates,
+      toys,
+      rentals,
+      unavailableDates,
+      customers,
+    });
+
+    if (conflicts.length > 0) {
+      throw new Error(conflicts.map((c) => c.message).join(' '));
+    }
+
+    await addPartnerDirectDateBlocks({
+      toyId: input.toyId,
+      dates: sortedDates,
+      partnerPrivateNote: input.partnerPrivateNote ?? null,
+    });
+  };
+
   const handleCreatePartnerCounterRental = async (
     input: CreatePartnerCounterRentalInput,
   ): Promise<Rental> => {
@@ -1327,6 +1485,8 @@ export default function App() {
         settings={settings}
         isSavingAvailability={isSavingAvailability}
         onSaveToyAvailability={syncToyUnavailableDates}
+        onCreatePartnerDirectBlocks={handleCreatePartnerDirectBlocks}
+        onRemovePartnerBlock={removeToyUnavailableDateBlock}
         onCreatePartnerRental={handleCreatePartnerCounterRental}
         onSignOut={handlePartnerSignOut}
         onOpenCatalog={() => handleOpenCatalog()}
@@ -1534,10 +1694,12 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            partners={partners}
             unavailableDates={unavailableDates}
             settings={settings}
             onUpdateRental={handleUpdateRentalWithPayoutSync}
             onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
+            onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             onDeleteRental={handleDeleteRental}
             onBackToRentals={() => handleSelectSection('reservas')}
             onOpenContracts={() => handleSelectSection('contratos')}
@@ -1549,6 +1711,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            partners={partners}
             unavailableDates={unavailableDates}
             defaultDepositPercentage={settings.default_deposit_percentage}
             onCreateRental={async (payload) => {
@@ -1559,6 +1722,7 @@ export default function App() {
               void updateRentalStatus(id, status);
             }}
             onEditRentalContract={handleOpenRentalContractEdit}
+            onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             externalCreateOpen={rentalCreateOpen}
             onCloseExternalCreate={() => setRentalCreateOpen(false)}
           />
@@ -1572,6 +1736,7 @@ export default function App() {
             settings={settings}
             deliveries={deliveries}
             profiles={teamProfiles}
+            partners={partners}
             currentOperator={teamUser ?? adminUser}
             onOpenPublicSign={handleOpenPublicSign}
             onEditRentalContract={handleOpenRentalContractEdit}
@@ -1579,6 +1744,7 @@ export default function App() {
             onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={handleUpdateRentalWithPayoutSync}
             onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
+            onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             onDeleteRental={handleDeleteRental}
           />
         )}
@@ -1602,6 +1768,7 @@ export default function App() {
             rentals={rentals}
             customers={customers}
             toys={toys}
+            partners={partners}
             transactions={transactions}
             isTransactionsLoading={isTransactionsLoading}
             isSavingTransaction={isTransactionsSaving}
@@ -1613,6 +1780,7 @@ export default function App() {
               void handleUpdatePaymentStatusWithSync(id, status);
             }}
             onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
+            onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             onCreateTransaction={createTransaction}
             onUpdateTransaction={updateTransaction}
             onUpdateTransactionStatus={updateTransactionStatus}

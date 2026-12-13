@@ -132,6 +132,7 @@ export interface ToyAvailabilityCalendarPanelProps {
   submitLabel?: string;
   defaultReasonValue?: string;
   showBodyPadding?: boolean;
+  isPartnerPortal?: boolean;
 }
 
 export function ToyAvailabilityCalendarPanel({
@@ -145,6 +146,7 @@ export function ToyAvailabilityCalendarPanel({
   submitLabel = 'Salvar Disponibilidade',
   defaultReasonValue = 'Locado por parceiro',
   showBodyPadding = true,
+  isPartnerPortal = false,
 }: ToyAvailabilityCalendarPanelProps) {
   const todayYmd = getTodayLocalDateStr();
   const [viewYear, setViewYear] = useState<number>(() =>
@@ -520,7 +522,10 @@ export function ToyAvailabilityCalendarPanel({
                     onClick={() => handleToggleDay(cell.ymd)}
                     title={
                       isManualBlocked
-                        ? `Bloqueado (${manualBlock.blocked_quantity} un.) · ${manualBlock.reason}. Clique para desbloquear.`
+                        ? manualBlock.reason.trim().toLowerCase() ===
+                            'reservado pelo parceiro' && !isPartnerPortal
+                          ? `Brinquedo reservado pelo parceiro para a data ${formatShortDate(cell.ymd)}. Clique para desbloquear.`
+                          : `Bloqueado (${manualBlock.blocked_quantity} un.) · ${manualBlock.reason}. Clique para desbloquear.`
                         : isFullyReservedBySite
                           ? `Reservado via contrato no site (${reservedQty} un.)`
                           : `Livre: ${freeUnits} de ${totalStock} un. Clique para bloquear.`
@@ -590,6 +595,9 @@ export function ToyAvailabilityCalendarPanel({
                   const entry = draftBlocks[ymd];
                   const reservedQty = reservedByYmd.get(ymd) ?? 0;
                   const maxAllowed = Math.max(1, totalStock - reservedQty);
+                  const isPartnerReservedBlock =
+                    entry.reason.trim().toLowerCase() ===
+                    'reservado pelo parceiro';
                   return (
                     <div
                       key={ymd}
@@ -599,16 +607,23 @@ export function ToyAvailabilityCalendarPanel({
                         <span className="rounded bg-[#ef4444]/10 px-2 py-0.5 font-mono font-bold text-[#b91c1c] tabular-nums">
                           {formatShortDate(ymd)}
                         </span>
-                        <input
-                          type="text"
-                          value={entry.reason}
-                          maxLength={150}
-                          onChange={(e) =>
-                            handleUpdateBlockedDayReason(ymd, e.target.value)
-                          }
-                          aria-label={`Motivo do bloqueio em ${formatShortDate(ymd)}`}
-                          className="h-7 min-w-0 flex-1 rounded border border-slate-200 px-2 text-xs text-slate-800 focus:border-[#2563eb] focus:outline-none"
-                        />
+                        {isPartnerReservedBlock && !isPartnerPortal ? (
+                          <span className="min-w-0 flex-1 truncate font-medium text-slate-700">
+                            Brinquedo reservado pelo parceiro para a data{' '}
+                            {formatShortDate(ymd)}
+                          </span>
+                        ) : (
+                          <input
+                            type="text"
+                            value={entry.reason}
+                            maxLength={150}
+                            onChange={(e) =>
+                              handleUpdateBlockedDayReason(ymd, e.target.value)
+                            }
+                            aria-label={`Motivo do bloqueio em ${formatShortDate(ymd)}`}
+                            className="h-7 min-w-0 flex-1 rounded border border-slate-200 px-2 text-xs text-slate-800 focus:border-[#2563eb] focus:outline-none"
+                          />
+                        )}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2">

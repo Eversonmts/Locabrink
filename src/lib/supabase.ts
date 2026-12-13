@@ -1144,4 +1144,65 @@ export async function uploadPaymentReceiptToStorage(
   return publicUrl;
 }
 
+export async function uploadPartnerPayoutReceiptToStorage(
+  file: File,
+  rentalId: string,
+): Promise<string> {
+  const mime = (file.type || '').toLowerCase();
+  const ext = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
+  const isImage = mime.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'].includes(ext);
+  const isPdf = mime === 'application/pdf' || ext === 'pdf';
+
+  if (!isImage && !isPdf) {
+    throw new Error(
+      'Formato inválido. Envie uma imagem (JPG, PNG, WEBP) ou arquivo PDF do comprovante.',
+    );
+  }
+
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error(
+      'O arquivo do comprovante excede o limite de 10 MB. Envie um arquivo menor.',
+    );
+  }
+
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    throw new Error(
+      'Supabase Storage não configurado neste ambiente. Não foi possível enviar o comprovante.',
+    );
+  }
+
+  const safeRentalId =
+    rentalId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'rental';
+  const safeExt = isPdf ? 'pdf' : ext === 'jpeg' || !ext ? 'jpg' : ext;
+  const contentType = isPdf ? 'application/pdf' : mime || 'image/jpeg';
+  const filePath = `repasse_${safeRentalId}_${Date.now()}.${safeExt}`;
+
+  const { error: uploadError } = await client.storage
+    .from(PAYMENT_RECEIPTS_BUCKET)
+    .upload(filePath, file, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType,
+    });
+
+  if (uploadError) {
+    throw new Error(
+      `Erro ao enviar o comprovante de repasse para o Storage (payment-receipts): ${uploadError.message}`,
+    );
+  }
+
+  const { data } = client.storage
+    .from(PAYMENT_RECEIPTS_BUCKET)
+    .getPublicUrl(filePath);
+  const publicUrl = data?.publicUrl?.trim() ?? '';
+
+  if (!publicUrl || !publicUrl.startsWith('http')) {
+    throw new Error(
+      'Não foi possível obter a URL pública do comprovante de repasse.',
+    );
+  }
+
+  return publicUrl;
+}
 

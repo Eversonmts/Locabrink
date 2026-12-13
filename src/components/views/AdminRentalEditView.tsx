@@ -44,9 +44,11 @@ import type {
   Rental,
   RentalStatus,
   Settings,
+  TeamPartner,
   Toy,
   ToyUnavailableDate,
 } from '../../types/database';
+import { PartnerPayoutModal } from '../finance/PartnerPayoutModal';
 import { ToyMedia } from '../ui/ToyMedia';
 
 interface AdminRentalEditViewProps {
@@ -56,6 +58,7 @@ interface AdminRentalEditViewProps {
   toys: Toy[];
   unavailableDates?: ToyUnavailableDate[];
   settings?: Settings;
+  partners?: TeamPartner[];
   onUpdateRental: (
     rentalId: string,
     payload: Omit<Rental, 'id' | 'created_at'>,
@@ -64,6 +67,11 @@ interface AdminRentalEditViewProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onMarkPartnerPayoutPaid?: (params: {
+    rentalId: string;
+    file?: File | null;
+    existingReceiptUrl?: string | null;
+  }) => Promise<void>;
   onDeleteRental?: (rentalId: string) => Promise<void>;
   onBackToRentals: () => void;
   onOpenContracts: () => void;
@@ -86,12 +94,15 @@ export function AdminRentalEditView({
   toys,
   unavailableDates = [],
   settings,
+  partners = [],
   onUpdateRental,
   onApproveDepositReceipt,
+  onMarkPartnerPayoutPaid,
   onDeleteRental,
   onBackToRentals,
   onOpenContracts,
 }: AdminRentalEditViewProps) {
+  const [payoutModalOpen, setPayoutModalOpen] = useState(false);
   const rental = useMemo(
     () => rentals.find((r) => r.id === rentalId) ?? null,
     [rentals, rentalId],
@@ -939,6 +950,63 @@ export function AdminRentalEditView({
                     </span>
                   </button>
                 )}
+
+              {rental.sale_origin !== 'partner_direct' &&
+                Number(rental.partner_payout_amount ?? 0) > 0 && (
+                  <div className="mt-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-900">
+                          Repasse ao Parceiro ({rental.partner_payout_percentage ?? 0}%)
+                        </span>
+                        <span
+                          className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                            rental.partner_payout_status === 'paid'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {rental.partner_payout_status === 'paid'
+                            ? 'Pago'
+                            : 'Pendente'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 font-mono text-xs font-semibold text-[#2563eb] tabular-nums">
+                        {formatBRL(Number(rental.partner_payout_amount ?? 0))}
+                        {rental.partner_id
+                          ? ` · ${partners.find((p) => p.id === rental.partner_id)?.name ?? 'Parceiro'}`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isSafeHttpOrHttpsUrl(rental.partner_payout_receipt_url) && (
+                        <a
+                          href={rental.partner_payout_receipt_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>Ver Recibo</span>
+                        </a>
+                      )}
+                      {onMarkPartnerPayoutPaid && (
+                        <button
+                          type="button"
+                          onClick={() => setPayoutModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1d4ed8]"
+                        >
+                          <Receipt className="h-3.5 w-3.5" />
+                          <span>
+                            {rental.partner_payout_status === 'paid'
+                              ? 'Editar Comprovante'
+                              : 'Marcar Repasse como Pago'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
             </div>
           </section>
         </div>
@@ -1168,6 +1236,20 @@ export function AdminRentalEditView({
           )}
         </aside>
       </form>
+
+      {onMarkPartnerPayoutPaid && (
+        <PartnerPayoutModal
+          isOpen={payoutModalOpen}
+          rental={rental}
+          partner={
+            rental.partner_id
+              ? partners.find((p) => p.id === rental.partner_id) ?? null
+              : null
+          }
+          onClose={() => setPayoutModalOpen(false)}
+          onConfirm={onMarkPartnerPayoutPaid}
+        />
+      )}
     </div>
   );
 }

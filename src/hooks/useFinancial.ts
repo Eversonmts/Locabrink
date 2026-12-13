@@ -278,6 +278,10 @@ function normalizeRentalRow(row: Rental): Rental {
     sale_origin: row.sale_origin === 'partner_direct' ? 'partner_direct' : 'matrix',
     partner_payout_percentage: Number(row.partner_payout_percentage ?? 0) || 0,
     partner_payout_amount: Number(row.partner_payout_amount ?? 0) || 0,
+    partner_payout_status:
+      row.partner_payout_status === 'paid' ? 'paid' : 'pending',
+    partner_payout_paid_at: row.partner_payout_paid_at ?? null,
+    partner_payout_receipt_url: row.partner_payout_receipt_url ?? null,
   };
 }
 
@@ -895,6 +899,61 @@ export function useFinancialData() {
     [rentals],
   );
 
+  const markPartnerPayoutPaid = useCallback(
+    async (params: {
+      rentalId: string;
+      receiptUrl?: string | null;
+      paidAt?: string;
+    }): Promise<Rental | null> => {
+      const paidAt = params.paidAt || new Date().toISOString();
+      const targetRental = rentals.find((r) => r.id === params.rentalId) ?? null;
+      const nextReceiptUrl =
+        params.receiptUrl !== undefined
+          ? params.receiptUrl
+          : targetRental?.partner_payout_receipt_url ?? null;
+
+      const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
+      if (supabase) {
+        const { error: updateError } = await supabase
+          .from('rentals')
+          .update({
+            partner_payout_status: 'paid',
+            partner_payout_paid_at: paidAt,
+            partner_payout_receipt_url: nextReceiptUrl,
+          })
+          .eq('id', params.rentalId);
+        if (updateError) {
+          setError(updateError.message);
+          throw updateError;
+        }
+      }
+
+      const updated = targetRental
+        ? {
+            ...targetRental,
+            partner_payout_status: 'paid' as const,
+            partner_payout_paid_at: paidAt,
+            partner_payout_receipt_url: nextReceiptUrl,
+          }
+        : null;
+
+      setRentals((prev) =>
+        prev.map((r) =>
+          r.id === params.rentalId
+            ? {
+                ...r,
+                partner_payout_status: 'paid',
+                partner_payout_paid_at: paidAt,
+                partner_payout_receipt_url: nextReceiptUrl,
+              }
+            : r,
+        ),
+      );
+      return updated;
+    },
+    [rentals],
+  );
+
   const saveSettings = useCallback(
     async (updated: Settings) => {
       setIsSavingGateways(true);
@@ -1206,6 +1265,7 @@ export function useFinancialData() {
     markContractSigned,
     submitPaymentReceipt,
     approveDepositReceipt,
+    markPartnerPayoutPaid,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,

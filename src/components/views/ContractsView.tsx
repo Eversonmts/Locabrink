@@ -21,6 +21,7 @@ import type {
   Rental,
   RentalStatus,
   Settings,
+  TeamPartner,
   TeamProfile,
   Toy,
 } from '../../types/database';
@@ -33,6 +34,7 @@ interface ContractsViewProps {
   settings: Settings;
   deliveries?: DeliveryRecord[];
   profiles?: TeamProfile[];
+  partners?: TeamPartner[];
   currentOperator?: AdminSessionUser | null;
   onOpenPublicSign: (rentalId: string) => void;
   onEditRentalContract?: (rentalId: string) => void;
@@ -51,6 +53,11 @@ interface ContractsViewProps {
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
   ) => Promise<void>;
+  onMarkPartnerPayoutPaid?: (params: {
+    rentalId: string;
+    file?: File | null;
+    existingReceiptUrl?: string | null;
+  }) => Promise<void>;
   onDeleteRental?: (rentalId: string) => Promise<void>;
 }
 
@@ -81,6 +88,7 @@ export function ContractsView({
   settings,
   deliveries = [],
   profiles = [],
+  partners = [],
   currentOperator = null,
   onOpenPublicSign,
   onEditRentalContract,
@@ -88,6 +96,7 @@ export function ContractsView({
   onSaveDeliveryChecklist,
   onUpdateRental,
   onApproveDepositReceipt,
+  onMarkPartnerPayoutPaid,
   onDeleteRental,
 }: ContractsViewProps) {
   const [search, setSearch] = useState('');
@@ -378,6 +387,7 @@ export function ContractsView({
           settings={settings}
           deliveries={deliveries}
           profiles={profiles}
+          partners={partners}
           currentOperator={currentOperator}
           onClose={() => setOpenDossierRentalId(null)}
           onOpenPublicSign={onOpenPublicSign}
@@ -388,6 +398,7 @@ export function ContractsView({
           onSaveDeliveryChecklist={onSaveDeliveryChecklist}
           onUpdateRental={onUpdateRental}
           onApproveDepositReceipt={onApproveDepositReceipt}
+          onMarkPartnerPayoutPaid={onMarkPartnerPayoutPaid}
           onDeleteRental={
             onDeleteRental ? handleDeleteRentalFromDossier : undefined
           }

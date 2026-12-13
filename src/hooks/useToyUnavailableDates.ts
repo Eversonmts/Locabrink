@@ -11,7 +11,11 @@ export interface DesiredToyUnavailableBlock {
   blocked_date: string;
   blocked_quantity: number;
   reason?: string | null;
+  partner_private_note?: string | null;
 }
+
+const SELECT_COLUMNS =
+  'id, toy_id, blocked_date, blocked_quantity, reason, partner_private_note, created_at';
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message;
@@ -57,6 +61,11 @@ function normalizeRow(raw: unknown): ToyUnavailableDate | null {
       typeof row.reason === 'string' && row.reason.trim()
         ? row.reason.trim()
         : 'Locação Externa / Indisponível',
+    partner_private_note:
+      typeof row.partner_private_note === 'string' &&
+      row.partner_private_note.trim()
+        ? row.partner_private_note.trim()
+        : null,
     created_at:
       typeof row.created_at === 'string'
         ? row.created_at
@@ -107,7 +116,7 @@ export async function fetchToyUnavailableDatesFromSupabase(
 
   let query = client
     .from('toy_unavailable_dates')
-    .select('id, toy_id, blocked_date, blocked_quantity, reason, created_at')
+    .select(SELECT_COLUMNS)
     .order('blocked_date', { ascending: true });
 
   if (toyIds && toyIds.length > 0) {
@@ -153,7 +162,7 @@ export function useToyUnavailableDates() {
 
       const fetchPromise = client
         .from('toy_unavailable_dates')
-        .select('id, toy_id, blocked_date, blocked_quantity, reason, created_at')
+        .select(SELECT_COLUMNS)
         .order('blocked_date', { ascending: true });
 
       const timeoutPromise = new Promise<never>((_, reject) => {
@@ -267,18 +276,30 @@ export function useToyUnavailableDates() {
 
         let savedRows: ToyUnavailableDate[] = [];
 
-        if (desiredList.length > 0) {
-          const upsertPayload = desiredList.map((item) => ({
+        const desiredWithNotes = desiredList.map((item) => {
+          const existing = existingByDate.get(item.blocked_date);
+          return {
+            ...item,
+            partner_private_note:
+              item.partner_private_note !== undefined
+                ? item.partner_private_note
+                : (existing?.partner_private_note ?? null),
+          };
+        });
+
+        if (desiredWithNotes.length > 0) {
+          const upsertPayload = desiredWithNotes.map((item) => ({
             toy_id: toyId,
             blocked_date: item.blocked_date,
             blocked_quantity: item.blocked_quantity,
             reason: item.reason ?? 'Locação Externa / Indisponível',
+            partner_private_note: item.partner_private_note ?? null,
           }));
 
           const { data: upsertedData, error: upsertErr } = await client
             .from('toy_unavailable_dates')
             .upsert(upsertPayload, { onConflict: 'toy_id,blocked_date' })
-            .select('id, toy_id, blocked_date, blocked_quantity, reason, created_at');
+            .select(SELECT_COLUMNS);
 
           if (upsertErr) {
             // Fallback seguro caso o banco não possua índice UNIQUE(toy_id, blocked_date)
@@ -294,15 +315,17 @@ export function useToyUnavailableDates() {
                 id: string;
                 blocked_quantity: number;
                 reason: string;
+                partner_private_note: string | null;
               }> = [];
               const toInsert: Array<{
                 toy_id: string;
                 blocked_date: string;
                 blocked_quantity: number;
                 reason: string;
+                partner_private_note: string | null;
               }> = [];
 
-              for (const item of desiredList) {
+              for (const item of desiredWithNotes) {
                 const existing = existingByDate.get(item.blocked_date);
                 const reasonText =
                   item.reason ?? 'Locação Externa / Indisponível';
@@ -311,6 +334,7 @@ export function useToyUnavailableDates() {
                     id: existing.id,
                     blocked_quantity: item.blocked_quantity,
                     reason: reasonText,
+                    partner_private_note: item.partner_private_note ?? null,
                   });
                 } else {
                   toInsert.push({
@@ -318,6 +342,7 @@ export function useToyUnavailableDates() {
                     blocked_date: item.blocked_date,
                     blocked_quantity: item.blocked_quantity,
                     reason: reasonText,
+                    partner_private_note: item.partner_private_note ?? null,
                   });
                 }
               }
@@ -328,9 +353,10 @@ export function useToyUnavailableDates() {
                   .update({
                     blocked_quantity: upd.blocked_quantity,
                     reason: upd.reason,
+                    partner_private_note: upd.partner_private_note,
                   })
                   .eq('id', upd.id)
-                  .select('id, toy_id, blocked_date, blocked_quantity, reason, created_at')
+                  .select(SELECT_COLUMNS)
                   .single();
                 if (uErr) throw uErr;
                 const norm = normalizeRow(uRow);
@@ -341,7 +367,7 @@ export function useToyUnavailableDates() {
                 const { data: iRows, error: iErr } = await client
                   .from('toy_unavailable_dates')
                   .insert(toInsert)
-                  .select('id, toy_id, blocked_date, blocked_quantity, reason, created_at');
+                  .select(SELECT_COLUMNS);
                 if (iErr) throw iErr;
                 if (Array.isArray(iRows)) {
                   savedRows.push(
@@ -381,6 +407,154 @@ export function useToyUnavailableDates() {
     [unavailableDates, commitState],
   );
 
+  const addPartnerDirectDateBlocks = useCallback(
+    async (params: {
+      toyId: string;
+      dates: string[];
+      partnerPrivateNote?: string | null;
+    }): Promise<ToyUnavailableDate[]> => {
+      setIsSaving(true);
+      setError(null);
+
+      const uniqueDates = Array.from(
+        new Set(
+          params.dates
+            .map((d) => normalizeYmd(d))
+            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)),
+        ),
+      ).sort();
+
+      if (uniqueDates.length === 0) {
+        setIsSaving(false);
+        return [];
+      }
+
+      const cleanedNote = params.partnerPrivateNote?.trim() || null;
+      const existingForToy = unavailableDates.filter(
+        (row) => row.toy_id === params.toyId,
+      );
+      const existingByDate = new Map(
+        existingForToy.map((row) => [row.blocked_date, row]),
+      );
+
+      try {
+        const client = await ensureSupabaseClient();
+        if (!client) {
+          const localRows: ToyUnavailableDate[] = uniqueDates.map((ymd) => {
+            const existing = existingByDate.get(ymd);
+            return {
+              id: existing?.id ?? generateLocalId(),
+              toy_id: params.toyId,
+              blocked_date: ymd,
+              blocked_quantity: existing ? existing.blocked_quantity + 1 : 1,
+              reason: 'Reservado pelo parceiro',
+              partner_private_note: cleanedNote ?? existing?.partner_private_note ?? null,
+              created_at: existing?.created_at ?? new Date().toISOString(),
+            };
+          });
+          const merged = [
+            ...unavailableDates.filter(
+              (r) =>
+                r.toy_id !== params.toyId || !uniqueDates.includes(r.blocked_date),
+            ),
+            ...localRows,
+          ];
+          commitState(merged);
+          return localRows;
+        }
+
+        const savedRows: ToyUnavailableDate[] = [];
+        for (const ymd of uniqueDates) {
+          const existing = existingByDate.get(ymd);
+          if (existing) {
+            const nextQty = existing.blocked_quantity + 1;
+            const mergedNote = cleanedNote
+              ? existing.partner_private_note
+                ? `${existing.partner_private_note} | ${cleanedNote}`
+                : cleanedNote
+              : existing.partner_private_note ?? null;
+            const { data: uRow, error: uErr } = await client
+              .from('toy_unavailable_dates')
+              .update({
+                blocked_quantity: nextQty,
+                reason: 'Reservado pelo parceiro',
+                partner_private_note: mergedNote,
+              })
+              .eq('id', existing.id)
+              .select(SELECT_COLUMNS)
+              .single();
+            if (uErr) throw uErr;
+            const norm = normalizeRow(uRow);
+            if (norm) savedRows.push(norm);
+          } else {
+            const { data: iRow, error: iErr } = await client
+              .from('toy_unavailable_dates')
+              .insert({
+                toy_id: params.toyId,
+                blocked_date: ymd,
+                blocked_quantity: 1,
+                reason: 'Reservado pelo parceiro',
+                partner_private_note: cleanedNote,
+              })
+              .select(SELECT_COLUMNS)
+              .single();
+            if (iErr) throw iErr;
+            const norm = normalizeRow(iRow);
+            if (norm) savedRows.push(norm);
+          }
+        }
+
+        const savedDateSet = new Set(savedRows.map((r) => r.blocked_date));
+        const merged = [
+          ...unavailableDates.filter(
+            (r) => r.toy_id !== params.toyId || !savedDateSet.has(r.blocked_date),
+          ),
+          ...savedRows,
+        ];
+        commitState(merged);
+        return savedRows;
+      } catch (err) {
+        const msg = extractErrorMessage(
+          err,
+          'Não foi possível registrar a reserva do parceiro nas datas selecionadas.',
+        );
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [unavailableDates, commitState],
+  );
+
+  const removeToyUnavailableDateBlock = useCallback(
+    async (blockId: string): Promise<void> => {
+      setIsSaving(true);
+      setError(null);
+      try {
+        const client = await ensureSupabaseClient();
+        if (client) {
+          const { error: deleteErr } = await client
+            .from('toy_unavailable_dates')
+            .delete()
+            .eq('id', blockId);
+          if (deleteErr) throw deleteErr;
+        }
+        commitState(unavailableDates.filter((row) => row.id !== blockId));
+      } catch (err) {
+        const msg = extractErrorMessage(
+          err,
+          'Não foi possível liberar a data selecionada.',
+        );
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [unavailableDates, commitState],
+  );
+
   const futureBlocksCountByToyId = useMemo(() => {
     const today = getTodayLocalDateStr();
     const map = new Map<string, number>();
@@ -402,6 +576,8 @@ export function useToyUnavailableDates() {
     futureBlocksCountByToyId,
     refreshUnavailableDates,
     syncToyUnavailableDates,
+    addPartnerDirectDateBlocks,
+    removeToyUnavailableDateBlock,
     clearError,
   };
 }
