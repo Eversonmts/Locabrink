@@ -135,6 +135,26 @@ export function useFinancialTransactions() {
     [],
   );
 
+  const fetchTransactionsSilent = useCallback(async () => {
+    const supabase = getSupabaseClient() ?? (await ensureSupabaseClient());
+    if (!supabase) return;
+    try {
+      const res = await supabase
+        .from('financial_transactions')
+        .select('*')
+        .order('due_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .returns<FinancialTransaction[]>();
+      if (!res.error && res.data) {
+        const normalized = sortTransactions(res.data.map(normalizeTransactionRow));
+        setTransactions(normalized);
+        writeLocalTransactions(normalized);
+      }
+    } catch {
+      // ignore silent sync error
+    }
+  }, []);
+
   const refreshTransactions = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
     if (!supabase) {
@@ -178,6 +198,48 @@ export function useFinancialTransactions() {
   useEffect(() => {
     void refreshTransactions();
   }, [refreshTransactions]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let channel: ReturnType<
+      NonNullable<ReturnType<typeof getSupabaseClient>>['channel']
+    > | null = null;
+
+    const setupRealtime = async () => {
+      const supabase = await ensureSupabaseClient();
+      if (!supabase || cancelled) return;
+      channel = supabase
+        .channel('financial-transactions-realtime-sync')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'financial_transactions' },
+          () => {
+            void fetchTransactionsSilent();
+          },
+        )
+        .subscribe();
+    };
+
+    void setupRealtime();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchTransactionsSilent();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      const client = getSupabaseClient();
+      if (channel && client) {
+        void client.removeChannel(channel);
+      }
+    };
+  }, [fetchTransactionsSilent]);
 
   const createTransaction = useCallback(
     async (

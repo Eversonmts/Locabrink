@@ -26,6 +26,7 @@ import {
 import type {
   ActivePaymentMethods,
   Customer,
+  PartnerPayoutStatus,
   PaymentGatewaysConfig,
   PaymentStatus,
   Rental,
@@ -292,6 +293,23 @@ export function useFinancialData() {
   const [isSavingGateways, setIsSavingGateways] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const fetchRentalsSilent = useCallback(async () => {
+    const supabase = getSupabaseClient() ?? (await ensureSupabaseClient());
+    if (!supabase) return;
+    try {
+      const { data, error: fetchErr } = await supabase
+        .from('rentals')
+        .select('*')
+        .order('start_date', { ascending: false })
+        .returns<Rental[]>();
+      if (!fetchErr && data) {
+        setRentals(data.map(normalizeRentalRow));
+      }
+    } catch {
+      // ignore background polling errors
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     const supabase = await ensureSupabaseClient();
     if (!supabase) {
@@ -371,6 +389,48 @@ export function useFinancialData() {
   }, [refreshAll]);
 
   useEffect(() => {
+    let cancelled = false;
+    let channel: ReturnType<
+      NonNullable<ReturnType<typeof getSupabaseClient>>['channel']
+    > | null = null;
+
+    const setupRealtime = async () => {
+      const supabase = await ensureSupabaseClient();
+      if (!supabase || cancelled) return;
+      channel = supabase
+        .channel('rentals-realtime-sync')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'rentals' },
+          () => {
+            void fetchRentalsSilent();
+          },
+        )
+        .subscribe();
+    };
+
+    void setupRealtime();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchRentalsSilent();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      const client = getSupabaseClient();
+      if (channel && client) {
+        void client.removeChannel(channel);
+      }
+    };
+  }, [fetchRentalsSilent]);
+
+  useEffect(() => {
     void preloadBrandPdfImages(settings);
   }, [settings]);
 
@@ -411,6 +471,9 @@ export function useFinancialData() {
           ? 0
           : Number(payload.partner_payout_amount ?? 0) || 0;
 
+      const resolvedPayoutStatus: PartnerPayoutStatus =
+        payload.partner_payout_status === 'paid' ? 'paid' : 'pending';
+
       const normalizedPayload = {
         ...payload,
         ...(cleanedDates ? { event_dates: cleanedDates } : {}),
@@ -425,6 +488,7 @@ export function useFinancialData() {
         sale_origin: resolvedSaleOrigin,
         partner_payout_percentage: Number(resolvedPayoutPct.toFixed(2)),
         partner_payout_amount: Number(resolvedPayoutAmt.toFixed(2)),
+        partner_payout_status: resolvedPayoutStatus,
       };
       const supabase = getSupabaseClient();
       if (supabase) {
@@ -438,7 +502,7 @@ export function useFinancialData() {
 
         if (
           insertError &&
-          /(event_dates|items_quantities|deposit_percentage|deposit_amount|partner_id|sale_origin|partner_payout_percentage|partner_payout_amount)/i.test(
+          /(event_dates|items_quantities|deposit_percentage|deposit_amount|partner_id|sale_origin|partner_payout_percentage|partner_payout_amount|partner_payout_status)/i.test(
             insertError.message || '',
           )
         ) {
@@ -458,6 +522,9 @@ export function useFinancialData() {
           }
           if (/partner_payout_amount/i.test(msg)) {
             delete fallbackPayload.partner_payout_amount;
+          }
+          if (/partner_payout_status/i.test(msg)) {
+            delete fallbackPayload.partner_payout_status;
           }
           const retryRes = await supabase
             .from('rentals')
@@ -1049,6 +1116,9 @@ export function useFinancialData() {
       rentalId: string;
       receiptUrl?: string | null;
       paidAt?: string;
+      partnerId?: string | null;
+      payoutPercentage?: number;
+      payoutAmount?: number;
     }): Promise<Rental | null> => {
       const paidAt = params.paidAt || new Date().toISOString();
       const targetRental = rentals.find((r) => r.id === params.rentalId) ?? null;
@@ -1056,16 +1126,33 @@ export function useFinancialData() {
         params.receiptUrl !== undefined
           ? params.receiptUrl
           : targetRental?.partner_payout_receipt_url ?? null;
+      const nextPartnerId =
+        params.partnerId !== undefined
+          ? params.partnerId
+          : targetRental?.partner_id ?? null;
+      const nextPayoutPct =
+        params.payoutPercentage !== undefined && params.payoutPercentage > 0
+          ? Number(params.payoutPercentage.toFixed(2))
+          : Number(targetRental?.partner_payout_percentage ?? 0) || 0;
+      const nextPayoutAmt =
+        params.payoutAmount !== undefined && params.payoutAmount > 0
+          ? Number(params.payoutAmount.toFixed(2))
+          : Number(targetRental?.partner_payout_amount ?? 0) || 0;
 
       const supabase = (await ensureSupabaseClient()) ?? getSupabaseClient();
       if (supabase) {
+        const updateBody: Record<string, unknown> = {
+          partner_payout_status: 'paid',
+          partner_payout_paid_at: paidAt,
+          partner_payout_receipt_url: nextReceiptUrl,
+        };
+        if (nextPartnerId) updateBody.partner_id = nextPartnerId;
+        if (nextPayoutPct > 0) updateBody.partner_payout_percentage = nextPayoutPct;
+        if (nextPayoutAmt > 0) updateBody.partner_payout_amount = nextPayoutAmt;
+
         const { error: updateError } = await supabase
           .from('rentals')
-          .update({
-            partner_payout_status: 'paid',
-            partner_payout_paid_at: paidAt,
-            partner_payout_receipt_url: nextReceiptUrl,
-          })
+          .update(updateBody)
           .eq('id', params.rentalId);
         if (updateError) {
           setError(updateError.message);
@@ -1076,6 +1163,9 @@ export function useFinancialData() {
       const updated = targetRental
         ? {
             ...targetRental,
+            ...(nextPartnerId ? { partner_id: nextPartnerId } : {}),
+            ...(nextPayoutPct > 0 ? { partner_payout_percentage: nextPayoutPct } : {}),
+            ...(nextPayoutAmt > 0 ? { partner_payout_amount: nextPayoutAmt } : {}),
             partner_payout_status: 'paid' as const,
             partner_payout_paid_at: paidAt,
             partner_payout_receipt_url: nextReceiptUrl,
@@ -1087,6 +1177,13 @@ export function useFinancialData() {
           r.id === params.rentalId
             ? {
                 ...r,
+                ...(nextPartnerId ? { partner_id: nextPartnerId } : {}),
+                ...(nextPayoutPct > 0
+                  ? { partner_payout_percentage: nextPayoutPct }
+                  : {}),
+                ...(nextPayoutAmt > 0
+                  ? { partner_payout_amount: nextPayoutAmt }
+                  : {}),
                 partner_payout_status: 'paid',
                 partner_payout_paid_at: paidAt,
                 partner_payout_receipt_url: nextReceiptUrl,
@@ -1095,6 +1192,67 @@ export function useFinancialData() {
         ),
       );
       return updated;
+    },
+    [rentals],
+  );
+
+  const backfillRentalPartnerPayout = useCallback(
+    async (params: {
+      rentalId: string;
+      partnerId: string;
+      payoutPercentage: number;
+      payoutAmount: number;
+    }): Promise<Rental | null> => {
+      const targetRental = rentals.find((r) => r.id === params.rentalId) ?? null;
+      const nextStatus =
+        targetRental?.partner_payout_status === 'paid' ? 'paid' : 'pending';
+      const roundedPct = Number(params.payoutPercentage.toFixed(2));
+      const roundedAmt = Number(params.payoutAmount.toFixed(2));
+
+      const supabase = getSupabaseClient() ?? (await ensureSupabaseClient());
+      if (supabase) {
+        const { error: updateError } = await supabase
+          .from('rentals')
+          .update({
+            partner_id: params.partnerId,
+            sale_origin: 'matrix',
+            partner_payout_percentage: roundedPct,
+            partner_payout_amount: roundedAmt,
+            partner_payout_status: nextStatus,
+          })
+          .eq('id', params.rentalId);
+        if (updateError) {
+          return null;
+        }
+      }
+
+      const patched = targetRental
+        ? {
+            ...targetRental,
+            partner_id: params.partnerId,
+            sale_origin: 'matrix' as const,
+            partner_payout_percentage: roundedPct,
+            partner_payout_amount: roundedAmt,
+            partner_payout_status: nextStatus as 'pending' | 'paid',
+          }
+        : null;
+
+      setRentals((prev) =>
+        prev.map((r) =>
+          r.id === params.rentalId
+            ? {
+                ...r,
+                partner_id: params.partnerId,
+                sale_origin: 'matrix',
+                partner_payout_percentage: roundedPct,
+                partner_payout_amount: roundedAmt,
+                partner_payout_status: nextStatus,
+              }
+            : r,
+        ),
+      );
+
+      return patched;
     },
     [rentals],
   );
@@ -1415,6 +1573,7 @@ export function useFinancialData() {
     submitPaymentReceipt,
     approveDepositReceipt,
     markPartnerPayoutPaid,
+    backfillRentalPartnerPayout,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,

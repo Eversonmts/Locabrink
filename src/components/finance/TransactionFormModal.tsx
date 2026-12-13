@@ -331,6 +331,49 @@ export function TransactionFormModal({
             </button>
           </div>
 
+          {type === 'expense' && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-[#f8fafc] px-3 py-2">
+              <span className="text-[11px] font-semibold text-slate-500">
+                Atalhos de custo operacional:
+              </span>
+              {(
+                [
+                  {
+                    label: 'Mão de obra / Monitor',
+                    nature: 'variable_cost' as FinancialTransactionNature,
+                    category: 'Monitor / Equipe',
+                  },
+                  {
+                    label: 'Combustível / Frete',
+                    nature: 'variable_cost' as FinancialTransactionNature,
+                    category: 'Combustível / Frete',
+                  },
+                  {
+                    label: 'Manutenção',
+                    nature: 'asset_maintenance' as FinancialTransactionNature,
+                    category: 'Manutenção de Brinquedo',
+                  },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.category}
+                  type="button"
+                  onClick={() => {
+                    setNature(preset.nature);
+                    setCategory(preset.category);
+                  }}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    category === preset.category
+                      ? 'border-[#2563eb] bg-blue-50 text-[#2563eb]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label

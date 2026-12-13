@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { AdminShell } from './components/layout/AdminShell';
 import { RentalBookingModal } from './components/rentals/RentalBookingModal';
@@ -39,10 +39,15 @@ import { useToys } from './hooks/useToys';
 import { useToyUnavailableDates } from './hooks/useToyUnavailableDates';
 import {
   formatShortDate,
+  isRentalDepositConfirmed,
   normalizeDepositPercentage,
   resolveRentalDepositBreakdown,
 } from './lib/formatters';
-import { calculateAsymmetricPartnerPayout } from './lib/partnerPayouts';
+import {
+  calculateAsymmetricPartnerPayout,
+  isPartnerDirectRental,
+  resolveRentalAccountingSplit,
+} from './lib/partnerPayouts';
 import {
   areDatesSequential,
   checkToyAvailabilitySupabase,
@@ -261,6 +266,7 @@ export default function App() {
     submitPaymentReceipt,
     approveDepositReceipt,
     markPartnerPayoutPaid,
+    backfillRentalPartnerPayout,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,
@@ -683,6 +689,7 @@ export default function App() {
       sale_origin: 'matrix',
       partner_payout_percentage: payout.payoutPercentage,
       partner_payout_amount: payout.payoutAmount,
+      partner_payout_status: 'pending',
     });
 
     const firstToyName =
@@ -1019,6 +1026,8 @@ export default function App() {
       sale_origin: payout.saleOrigin,
       partner_payout_percentage: payout.payoutPercentage,
       partner_payout_amount: payout.payoutAmount,
+      partner_payout_status:
+        payload.partner_payout_status === 'paid' ? 'paid' : 'pending',
     });
 
     if (
@@ -1115,6 +1124,73 @@ export default function App() {
     }
   };
 
+  const backfilledPartnerRentalKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (
+      activeSection !== 'financeiro' &&
+      publicRoute.kind !== 'partner_portal'
+    ) {
+      return;
+    }
+    if (rentals.length === 0 || toys.length === 0) return;
+
+    let cancelled = false;
+    const runBackfill = async () => {
+      for (const rental of rentals) {
+        if (cancelled) break;
+        if (
+          isPartnerDirectRental(rental) ||
+          rental.status === 'cancelled' ||
+          rental.payment_status === 'refunded'
+        ) {
+          continue;
+        }
+        if (
+          !isRentalDepositConfirmed(rental) &&
+          rental.partner_payout_status !== 'paid'
+        ) {
+          continue;
+        }
+
+        const split = resolveRentalAccountingSplit({
+          rental,
+          toys,
+          partners,
+        });
+        if (
+          !split.isPartnerRental ||
+          !split.needsBackfill ||
+          !split.partnerId ||
+          split.payoutAmount <= 0
+        ) {
+          continue;
+        }
+
+        const key = `${rental.id}:${split.partnerId}:${split.payoutPercentage}:${split.payoutAmount}`;
+        if (backfilledPartnerRentalKeysRef.current.has(key)) {
+          continue;
+        }
+        backfilledPartnerRentalKeysRef.current.add(key);
+
+        const patched = await backfillRentalPartnerPayout({
+          rentalId: rental.id,
+          partnerId: split.partnerId,
+          payoutPercentage: split.payoutPercentage,
+          payoutAmount: split.payoutAmount,
+        });
+        if (patched && isRentalDepositConfirmed(patched)) {
+          await syncPartnerPayoutExpenseForRental(patched);
+        }
+      }
+    };
+
+    void runBackfill();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, publicRoute.kind, rentals, toys, partners]);
+
   const handleMarkPartnerPayoutPaid = async (params: {
     rentalId: string;
     file?: File | null;
@@ -1124,6 +1200,12 @@ export default function App() {
     if (!targetRental) {
       throw new Error('Reserva não encontrada para marcar repasse como pago.');
     }
+
+    const split = resolveRentalAccountingSplit({
+      rental: targetRental,
+      toys,
+      partners,
+    });
 
     let receiptUrl =
       params.existingReceiptUrl ??
@@ -1143,7 +1225,13 @@ export default function App() {
       rentalId: params.rentalId,
       receiptUrl,
       paidAt,
+      partnerId: split.partnerId,
+      payoutPercentage: split.payoutPercentage,
+      payoutAmount: split.payoutAmount,
     });
+
+    const resolvedAmount = split.payoutAmount;
+    const resolvedPct = split.payoutPercentage;
 
     const matchingTx = transactions.find(
       (tx) =>
@@ -1154,7 +1242,29 @@ export default function App() {
     );
 
     if (matchingTx) {
-      if (matchingTx.status !== 'paid') {
+      if (
+        resolvedAmount > 0 &&
+        Math.abs(matchingTx.net_amount - resolvedAmount) > 0.009
+      ) {
+        await updateTransaction(matchingTx.id, {
+          type: 'expense',
+          nature: 'variable_cost',
+          category: 'Repasse Parceiro',
+          description: matchingTx.description,
+          gross_amount: resolvedAmount,
+          fee_amount: 0,
+          net_amount: resolvedAmount,
+          payment_method: matchingTx.payment_method,
+          status: 'paid',
+          due_date: matchingTx.due_date,
+          paid_date: paidYmd,
+          rental_id: targetRental.id,
+          toy_id: split.primaryPartnerToyId ?? matchingTx.toy_id,
+          responsible_person:
+            split.partnerName ?? matchingTx.responsible_person,
+          notes: matchingTx.notes,
+        });
+      } else if (matchingTx.status !== 'paid') {
         await updateTransactionStatus(matchingTx.id, 'paid', paidYmd);
       }
       return;
@@ -1182,25 +1292,7 @@ export default function App() {
       }
     }
 
-    const payoutAmount = Number(targetRental.partner_payout_amount ?? 0);
-    if (payoutAmount > 0) {
-      const payout = calculateAsymmetricPartnerPayout({
-        saleOrigin: 'matrix',
-        toyIds: targetRental.toy_ids,
-        itemsQuantities: targetRental.items_quantities ?? null,
-        totalPrice: targetRental.total_price,
-        startDate: targetRental.start_date,
-        endDate: targetRental.end_date,
-        eventDates: targetRental.event_dates ?? null,
-        toys,
-        partners,
-        explicitPartnerId: targetRental.partner_id ?? null,
-      });
-      const resolvedAmount =
-        payoutAmount > 0 ? payoutAmount : payout.payoutAmount;
-      const resolvedPct =
-        Number(targetRental.partner_payout_percentage ?? 0) ||
-        payout.payoutPercentage;
+    if (resolvedAmount > 0) {
       const customerName =
         customers.find((c) => c.id === targetRental.customer_id)?.full_name ??
         'Cliente';
@@ -1220,9 +1312,10 @@ export default function App() {
         due_date: dueDate,
         paid_date: paidYmd,
         rental_id: targetRental.id,
-        toy_id: payout.primaryPartnerToyId,
-        responsible_person: payout.partnerName,
-        notes: 'Baixa automática ao marcar repasse de parceiro como pago.',
+        toy_id: split.primaryPartnerToyId,
+        responsible_person: split.partnerName,
+        notes:
+          'Baixa automática ao enviar comprovante e confirmar pagamento ao parceiro.',
       });
     }
   };
@@ -1368,6 +1461,7 @@ export default function App() {
       sale_origin: payout.saleOrigin,
       partner_payout_percentage: payout.payoutPercentage,
       partner_payout_amount: payout.payoutAmount,
+      partner_payout_status: 'pending',
     });
 
     void emitNotification({

@@ -42,7 +42,12 @@ import {
   testInfinitePayConnection,
   type InfinitePayServerStatus,
 } from '../../lib/infinitepay';
-import { isPartnerDirectRental } from '../../lib/partnerPayouts';
+import {
+  isPartnerDirectRental,
+  rentalMatchesYearMonth,
+  resolveRentalAccountingSplit,
+  type RentalAccountingSplit,
+} from '../../lib/partnerPayouts';
 import type {
   Customer,
   FinancialTransaction,
@@ -116,6 +121,13 @@ function todayYmd(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getCurrentYearMonth(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
 function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
   if (!rawUrl) return false;
   try {
@@ -151,6 +163,9 @@ export function FinanceView({
   const [activeTab, setActiveTab] = useState<FinanceTab>('ledger');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [search, setSearch] = useState('');
+  const [partnerMonthFilter, setPartnerMonthFilter] = useState<string>(() =>
+    getCurrentYearMonth(),
+  );
   const [payoutModalRentalId, setPayoutModalRentalId] = useState<string | null>(
     null,
   );
@@ -279,6 +294,63 @@ export function FinanceView({
     [matrixRentals],
   );
 
+  const rentalAccountingMap = useMemo(() => {
+    const expenseByRental = new Map<string, number>();
+    const paidFeeByRental = new Map<string, number>();
+
+    transactions.forEach((tx) => {
+      if (!tx.rental_id || tx.status === 'cancelled') return;
+      if (tx.type === 'expense') {
+        if (tx.category !== 'Repasse Parceiro' && tx.nature !== 'owner_draw') {
+          expenseByRental.set(
+            tx.rental_id,
+            (expenseByRental.get(tx.rental_id) ?? 0) + Number(tx.net_amount ?? 0),
+          );
+        }
+      } else if (tx.type === 'income' && tx.status === 'paid') {
+        paidFeeByRental.set(
+          tx.rental_id,
+          (paidFeeByRental.get(tx.rental_id) ?? 0) + Number(tx.fee_amount ?? 0),
+        );
+      }
+    });
+
+    const map = new Map<
+      string,
+      {
+        split: RentalAccountingSplit;
+        eventExpenses: number;
+        eventPaidFees: number;
+        eventNetProfit: number;
+      }
+    >();
+
+    matrixRentals.forEach((rental) => {
+      const split = resolveRentalAccountingSplit({
+        rental,
+        toys,
+        partners,
+      });
+      const eventExpenses = Number(
+        (expenseByRental.get(rental.id) ?? 0).toFixed(2),
+      );
+      const eventPaidFees = Number(
+        (paidFeeByRental.get(rental.id) ?? 0).toFixed(2),
+      );
+      const eventNetProfit = Number(
+        (split.locabrinkGrossShare - eventPaidFees - eventExpenses).toFixed(2),
+      );
+      map.set(rental.id, {
+        split,
+        eventExpenses,
+        eventPaidFees,
+        eventNetProfit,
+      });
+    });
+
+    return map;
+  }, [matrixRentals, toys, partners, transactions]);
+
   const summary = useMemo(() => {
     let totalBilled = 0;
     let rentalRealizedGross = 0;
@@ -377,8 +449,11 @@ export function FinanceView({
       rentalRealizedGross += confirmedForRental;
       pendingReceivables += remainingForRental;
 
-      // Garante contabilização do repasse de parceiro mesmo se ainda não houver linha em financial_transactions
-      const payoutAmt = Number(r.partner_payout_amount ?? 0);
+      // Garante contabilização do repasse de parceiro mesmo se o vínculo do brinquedo foi feito após a reserva
+      const split = rentalAccountingMap.get(r.id)?.split;
+      const payoutAmt = split?.isPartnerRental
+        ? split.payoutAmount
+        : Number(r.partner_payout_amount ?? 0);
       if (payoutAmt > 0 && !partnerTxRentalIds.has(r.id)) {
         if (r.partner_payout_status === 'paid') {
           paidPartnerPayouts += payoutAmt;
@@ -450,7 +525,13 @@ export function FinanceView({
       netProfit,
       cashAfterDraws,
     };
-  }, [matrixRentals, matrixRentalMap, transactions, defaultDepositPercentage]);
+  }, [
+    matrixRentals,
+    matrixRentalMap,
+    rentalAccountingMap,
+    transactions,
+    defaultDepositPercentage,
+  ]);
 
   const rentalTxTotals = useMemo(() => {
     const map = new Map<string, { count: number; paidNet: number }>();
@@ -744,6 +825,31 @@ export function FinanceView({
     });
   };
 
+  const handleLaunchExpenseForRental = (rental: Rental) => {
+    const customer = customerMap.get(rental.customer_id);
+    const singleToyId = rental.toy_ids.length === 1 ? rental.toy_ids[0] : null;
+    const dueMatch = /^\d{4}-\d{2}-\d{2}/.exec(
+      rental.event_dates?.[0] || rental.start_date,
+    );
+    const dueDate = dueMatch ? dueMatch[0] : todayYmd();
+
+    openNewTransactionModal({
+      type: 'expense',
+      nature: 'variable_cost',
+      category: 'Monitor / Equipe',
+      description: `Despesa Evento #${rental.id.slice(0, 8)} · ${customer?.full_name ?? 'Cliente'}`,
+      gross_amount: 0,
+      fee_amount: 0,
+      net_amount: 0,
+      payment_method: 'pix',
+      status: 'paid',
+      due_date: dueDate,
+      paid_date: todayYmd(),
+      rental_id: rental.id,
+      toy_id: singleToyId,
+    });
+  };
+
   const handleSubmitTransaction = async (
     values: FinancialTransactionFormValues,
   ) => {
@@ -804,11 +910,23 @@ export function FinanceView({
   const partnerContractRentals = useMemo(() => {
     return matrixRentals
       .filter((r) => {
-        if (r.status === 'cancelled' || r.payment_status === 'refunded') {
+        if (
+          r.status === 'cancelled' ||
+          r.status === 'pendente_analise' ||
+          r.payment_status === 'refunded'
+        ) {
           return false;
         }
-        if (Number(r.partner_payout_amount ?? 0) <= 0) return false;
-        return isRentalDepositConfirmed(r) || (rentalTxTotals.get(r.id)?.paidNet ?? 0) > 0;
+        const accounting = rentalAccountingMap.get(r.id);
+        if (!accounting || !accounting.split.isPartnerRental || accounting.split.payoutAmount <= 0) {
+          return false;
+        }
+        const isConfirmed =
+          isRentalDepositConfirmed(r) ||
+          (rentalTxTotals.get(r.id)?.paidNet ?? 0) > 0 ||
+          r.partner_payout_status === 'paid';
+        if (!isConfirmed) return false;
+        return rentalMatchesYearMonth(r, partnerMonthFilter);
       })
       .sort((a, b) => {
         const aPaid = a.partner_payout_status === 'paid' ? 1 : 0;
@@ -816,7 +934,37 @@ export function FinanceView({
         if (aPaid !== bPaid) return aPaid - bPaid;
         return b.start_date.localeCompare(a.start_date);
       });
-  }, [matrixRentals, rentalTxTotals]);
+  }, [matrixRentals, rentalAccountingMap, rentalTxTotals, partnerMonthFilter]);
+
+  const partnerPeriodTotals = useMemo(() => {
+    let totalGross = 0;
+    let totalPending = 0;
+    let totalPaid = 0;
+    let totalLocaBrinkNet = 0;
+    let totalEventExpenses = 0;
+
+    partnerContractRentals.forEach((rental) => {
+      const accounting = rentalAccountingMap.get(rental.id);
+      if (!accounting) return;
+      const gross = Number(rental.total_price ?? 0);
+      totalGross += gross;
+      if (rental.partner_payout_status === 'paid') {
+        totalPaid += accounting.split.payoutAmount;
+      } else {
+        totalPending += accounting.split.payoutAmount;
+      }
+      totalLocaBrinkNet += accounting.eventNetProfit;
+      totalEventExpenses += accounting.eventExpenses;
+    });
+
+    return {
+      totalGross: Number(totalGross.toFixed(2)),
+      totalPending: Number(totalPending.toFixed(2)),
+      totalPaid: Number(totalPaid.toFixed(2)),
+      totalLocaBrinkNet: Number(totalLocaBrinkNet.toFixed(2)),
+      totalEventExpenses: Number(totalEventExpenses.toFixed(2)),
+    };
+  }, [partnerContractRentals, rentalAccountingMap]);
 
   const filteredRentals = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1134,33 +1282,97 @@ export function FinanceView({
             </div>
           </section>
 
-          {/* Separação de Rendimentos: Contratos com Parceiros & Repasses */}
+          {/* Bloco Destacado: Repasses a Parceiros (Filtro por Período + 4 Indicadores + Pagar Parceiro) */}
           <section
-            aria-label="Contratos com Parceiros e Repasses"
+            aria-label="Repasses a Parceiros"
             className="overflow-hidden rounded-xl border border-slate-200 bg-white"
           >
-            <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900">
-                  Contratos com Parceiros & Repasses
+                  Repasses a Parceiros
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Separação automática entre a cota devida ao parceiro dono do brinquedo e o saldo líquido real da LocaBrink.
+                  Divisão automática (50/50 ou percentual do brinquedo) preservando intacta a parte do parceiro e abatendo custos operacionais apenas da parte da LocaBrink.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
-                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
-                  A Pagar: {formatBRL(summary.pendingPartnerPayouts)}
-                </span>
-                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
-                  Pago: {formatBRL(summary.paidPartnerPayouts)}
-                </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="month"
+                  aria-label="Filtrar repasses a parceiros por mês"
+                  value={partnerMonthFilter}
+                  onChange={(e) => setPartnerMonthFilter(e.target.value)}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs font-semibold text-slate-800 focus:border-[#2563eb] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPartnerMonthFilter((cur) =>
+                      cur ? '' : getCurrentYearMonth(),
+                    )
+                  }
+                  className={`h-9 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                    partnerMonthFilter === ''
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {partnerMonthFilter === '' ? 'Todos os períodos' : 'Ver todos'}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 border-b border-slate-200 bg-[#f8fafc] p-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+                <p className="text-[11px] font-medium text-slate-500">
+                  Total Bruto das Locações de Parceiros
+                </p>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                  {formatBRL(partnerPeriodTotals.totalGross)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5">
+                <p className="text-[11px] font-semibold text-amber-900">
+                  Total a Pagar a Parceiros (Pendente)
+                </p>
+                <p className="mt-1 font-mono text-lg font-bold text-amber-800 tabular-nums">
+                  {formatBRL(partnerPeriodTotals.totalPending)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <p className="text-[11px] font-semibold text-emerald-900">
+                  Total Já Pago a Parceiros
+                </p>
+                <p className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums">
+                  {formatBRL(partnerPeriodTotals.totalPaid)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3.5">
+                <p className="text-[11px] font-semibold text-slate-700">
+                  Saldo Líquido da LocaBrink (Sua Parte - Custos Op.)
+                </p>
+                <p
+                  className={`mt-1 font-mono text-lg font-bold tabular-nums ${
+                    partnerPeriodTotals.totalLocaBrinkNet >= 0
+                      ? 'text-[#2563eb]'
+                      : 'text-[#ef4444]'
+                  }`}
+                >
+                  {formatBRL(partnerPeriodTotals.totalLocaBrinkNet)}
+                </p>
+                {partnerPeriodTotals.totalEventExpenses > 0 && (
+                  <p className="mt-0.5 font-mono text-[10px] text-slate-500 tabular-nums">
+                    Custos op. abatidos: {formatBRL(partnerPeriodTotals.totalEventExpenses)}
+                  </p>
+                )}
               </div>
             </div>
 
             {partnerContractRentals.length === 0 ? (
               <div className="px-6 py-8 text-center text-xs text-slate-500">
-                Nenhum contrato confirmado com brinquedo de parceiro no momento.
+                {partnerMonthFilter
+                  ? 'Nenhum contrato com brinquedo de parceiro no mês selecionado.'
+                  : 'Nenhum contrato confirmado com brinquedo de parceiro no momento.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1170,8 +1382,8 @@ export function FinanceView({
                       <th className="px-5 py-3">Contrato / Brinquedo</th>
                       <th className="px-4 py-3">Parceiro</th>
                       <th className="px-4 py-3 text-right">Valor Total</th>
-                      <th className="px-4 py-3 text-right">Parte do Parceiro</th>
-                      <th className="px-4 py-3 text-right">Saldo Líquido LocaBrink</th>
+                      <th className="px-4 py-3 text-right">A Pagar / Repasse</th>
+                      <th className="px-4 py-3 text-right">Líquido LocaBrink</th>
                       <th className="px-4 py-3">Status Repasse</th>
                       <th className="px-5 py-3 text-right">Ação</th>
                     </tr>
@@ -1179,22 +1391,20 @@ export function FinanceView({
                   <tbody className="divide-y divide-slate-100">
                     {partnerContractRentals.map((rental) => {
                       const customer = customerMap.get(rental.customer_id);
-                      const partner = rental.partner_id
-                        ? partnerMap.get(rental.partner_id)
-                        : undefined;
+                      const accounting = rentalAccountingMap.get(rental.id);
+                      const split = accounting?.split;
+                      const partner = split?.partnerId
+                        ? partnerMap.get(split.partnerId)
+                        : rental.partner_id
+                          ? partnerMap.get(rental.partner_id)
+                          : undefined;
                       const toyNames = rental.toy_ids
                         .map((tid) => toyMap.get(tid)?.name ?? 'Brinquedo')
                         .join(', ');
-                      const partnerAmt = Number(
-                        rental.partner_payout_amount ?? 0,
-                      );
-                      const partnerPct = Number(
-                        rental.partner_payout_percentage ?? 0,
-                      );
-                      const locabrinkNet = Math.max(
-                        0,
-                        Number(rental.total_price ?? 0) - partnerAmt,
-                      );
+                      const partnerAmt = split?.payoutAmount ?? Number(rental.partner_payout_amount ?? 0);
+                      const partnerPct = split?.payoutPercentage ?? Number(rental.partner_payout_percentage ?? 0);
+                      const locabrinkNet = accounting?.eventNetProfit ?? Math.max(0, Number(rental.total_price ?? 0) - partnerAmt);
+                      const eventExpenses = accounting?.eventExpenses ?? 0;
                       const isPaid = rental.partner_payout_status === 'paid';
 
                       return (
@@ -1211,7 +1421,7 @@ export function FinanceView({
                             </div>
                           </td>
                           <td className="px-4 py-3 text-xs font-medium text-slate-700 whitespace-nowrap">
-                            {partner?.name ?? 'Parceiro vinculado'}
+                            {partner?.name ?? split?.partnerName ?? 'Parceiro vinculado'}
                           </td>
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                             {formatBRL(rental.total_price)}
@@ -1219,8 +1429,19 @@ export function FinanceView({
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-amber-800 tabular-nums whitespace-nowrap">
                             {formatBRL(partnerAmt)} ({partnerPct}%)
                           </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs font-bold text-[#2563eb] tabular-nums whitespace-nowrap">
-                            {formatBRL(locabrinkNet)}
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                            <div
+                              className={`font-bold ${
+                                locabrinkNet >= 0 ? 'text-[#2563eb]' : 'text-[#ef4444]'
+                              }`}
+                            >
+                              {formatBRL(locabrinkNet)}
+                            </div>
+                            {eventExpenses > 0 && (
+                              <div className="text-[10px] text-slate-500">
+                                -{formatBRL(eventExpenses)} custos op.
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             <span
@@ -1252,17 +1473,17 @@ export function FinanceView({
                                 <button
                                   type="button"
                                   onClick={() => setPayoutModalRentalId(rental.id)}
-                                  className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                                     isPaid
                                       ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                      : 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
+                                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
                                   }`}
                                 >
                                   <Receipt className="h-3.5 w-3.5" />
                                   <span>
                                     {isPaid
                                       ? 'Editar Comprovante'
-                                      : 'Efetuar Pagamento ao Parceiro'}
+                                      : 'Pagar Parceiro'}
                                   </span>
                                 </button>
                               )}
@@ -1369,12 +1590,35 @@ export function FinanceView({
                       const toyNames = rental.toy_ids
                         .map((tid) => toyMap.get(tid)?.name ?? 'Item')
                         .join(', ');
+                      const accounting = rentalAccountingMap.get(rental.id);
+                      const split = accounting?.split;
+                      const isPartnerToy = Boolean(
+                        split?.isPartnerRental && split.payoutAmount > 0,
+                      );
+                      const partnerAmt = split?.payoutAmount ?? 0;
+                      const partnerPct = split?.payoutPercentage ?? 0;
+                      const eventExpenses = accounting?.eventExpenses ?? 0;
+                      const eventNetProfit =
+                        accounting?.eventNetProfit ?? rental.total_price;
 
                       return (
                         <tr key={rental.id} className="h-12 hover:bg-slate-50">
                           <td className="px-5 py-3">
-                            <div className="font-medium text-slate-900">
-                              {customer?.full_name ?? 'Cliente'}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-slate-900">
+                                {customer?.full_name ?? 'Cliente'}
+                              </span>
+                              <span
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  isPartnerToy
+                                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                                }`}
+                              >
+                                {isPartnerToy
+                                  ? `Parceiro (${partnerPct}/${Math.max(0, 100 - partnerPct)})`
+                                  : 'Próprio (100%)'}
+                              </span>
                             </div>
                             <div className="font-mono text-[11px] text-slate-400">
                               #{rental.id.slice(0, 8)}
@@ -1413,44 +1657,52 @@ export function FinanceView({
                           </td>
                           <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                             <div>{formatBRL(rental.total_price)}</div>
-                            {Number(rental.partner_payout_amount ?? 0) > 0 && (
-                              <div className="mt-0.5 space-y-0.5 text-[10px]">
-                                <div className="font-medium text-[#2563eb]">
-                                  Repasse ({rental.partner_payout_percentage ?? 0}%):{' '}
-                                  {formatBRL(Number(rental.partner_payout_amount ?? 0))}
+                            <div className="mt-0.5 space-y-0.5 text-[10px]">
+                              {isPartnerToy && (
+                                <>
+                                  <div className="font-medium text-amber-800">
+                                    Repasse ({partnerPct}%):{' '}
+                                    {formatBRL(partnerAmt)} ·{' '}
+                                    {rental.partner_payout_status === 'paid'
+                                      ? 'Pago'
+                                      : 'Pendente'}
+                                  </div>
+                                </>
+                              )}
+                              {eventExpenses > 0 && (
+                                <div className="font-medium text-[#ef4444]">
+                                  Despesas op.: -{formatBRL(eventExpenses)}
                                 </div>
-                                <div
-                                  className={
-                                    rental.partner_payout_status === 'paid'
-                                      ? 'font-semibold text-emerald-700'
-                                      : 'font-semibold text-amber-700'
-                                  }
-                                >
-                                  {rental.partner_payout_status === 'paid'
-                                    ? 'Repasse Pago'
-                                    : 'Repasse Pendente'}
-                                </div>
+                              )}
+                              <div
+                                className={`font-semibold ${
+                                  eventNetProfit >= 0
+                                    ? 'text-[#2563eb]'
+                                    : 'text-[#ef4444]'
+                                }`}
+                              >
+                                Líq. LocaBrink: {formatBRL(eventNetProfit)}
                               </div>
-                            )}
+                            </div>
                           </td>
                           <td className="px-5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                              {Number(rental.partner_payout_amount ?? 0) > 0 &&
+                              {isPartnerToy &&
                                 onMarkPartnerPayoutPaid && (
                                   <button
                                     type="button"
                                     onClick={() => setPayoutModalRentalId(rental.id)}
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
                                       rental.partner_payout_status === 'paid'
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                        : 'border-blue-200 bg-blue-50 text-[#2563eb] hover:bg-blue-100'
+                                        ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
                                     }`}
                                   >
                                     <Receipt className="h-3.5 w-3.5" />
                                     <span>
                                       {rental.partner_payout_status === 'paid'
                                         ? 'Editar Comprovante'
-                                        : 'Marcar Repasse como Pago'}
+                                        : 'Pagar Parceiro'}
                                     </span>
                                   </button>
                                 )}
@@ -1469,17 +1721,30 @@ export function FinanceView({
                                 </a>
                               )}
                               {rental.status !== 'cancelled' && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleLaunchRentalToCashFlow(rental)
-                                  }
-                                  title="Registrar entrada desta locação no Fluxo de Caixa"
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                                >
-                                  <Wallet className="h-3.5 w-3.5 text-[#2563eb]" />
-                                  <span>Lançar Caixa</span>
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleLaunchRentalToCashFlow(rental)
+                                    }
+                                    title="Registrar entrada desta locação no Fluxo de Caixa"
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                  >
+                                    <Wallet className="h-3.5 w-3.5 text-[#2563eb]" />
+                                    <span>Lançar Caixa</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleLaunchExpenseForRental(rental)
+                                    }
+                                    title="Lançar despesa operacional (monitor, combustível/frete ou manutenção) abatida apenas da LocaBrink"
+                                    className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50/70 px-2.5 py-1 text-xs font-medium text-[#b91c1c] hover:bg-red-100"
+                                  >
+                                    <ArrowUpRight className="h-3.5 w-3.5" />
+                                    <span>+ Despesa</span>
+                                  </button>
+                                </>
                               )}
                               {isSafeHttpOrHttpsUrl(rental.payment_receipt_url) && (
                                 <a
@@ -2653,16 +2918,19 @@ export function FinanceView({
           isOpen={Boolean(payoutModalRental)}
           rental={payoutModalRental}
           toys={toys}
-          partner={
-            payoutModalRental?.partner_id
-              ? partnerMap.get(payoutModalRental.partner_id) ?? null
-              : null
-          }
+          partners={partners}
+          partner={(() => {
+            if (!payoutModalRental) return null;
+            const resolvedId =
+              rentalAccountingMap.get(payoutModalRental.id)?.split.partnerId ??
+              payoutModalRental.partner_id;
+            return resolvedId ? partnerMap.get(resolvedId) ?? null : null;
+          })()}
           onClose={() => setPayoutModalRentalId(null)}
           onConfirm={async (params) => {
             await onMarkPartnerPayoutPaid(params);
             setLedgerNotice(
-              'Repasse marcado como pago e comprovante atualizado com sucesso.',
+              'Comprovante enviado, repasse pago ao parceiro e saldo líquido atualizado.',
             );
             setTimeout(() => setLedgerNotice(null), 4000);
           }}

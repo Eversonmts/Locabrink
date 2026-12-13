@@ -32,11 +32,13 @@ import {
   formatRentalDatesLabel,
   formatShortDate,
   formatTimeRange,
+  isRentalDepositConfirmed,
   maskWhatsAppPhone,
   RENTAL_STATUS_META,
 } from '../../lib/formatters';
 import {
   isPartnerDirectRental,
+  rentalMatchesYearMonth,
   resolveEffectivePartnerSharePercentage,
 } from '../../lib/partnerPayouts';
 import {
@@ -132,6 +134,7 @@ function getCurrentYearMonth(): string {
 }
 
 function formatMonthLabel(ym: string): string {
+  if (!ym.trim()) return 'Todos os períodos';
   const [yStr, mStr] = ym.split('-');
   const y = Number(yStr);
   const m = Number(mStr);
@@ -205,18 +208,6 @@ function isSafeHttpOrHttpsUrl(rawUrl?: string | null): rawUrl is string {
   } catch {
     return false;
   }
-}
-
-function rentalMatchesYearMonth(rental: Rental, yearMonth: string): boolean {
-  if (!yearMonth) return true;
-  if (
-    Array.isArray(rental.event_dates) &&
-    rental.event_dates.some((d) => String(d).trim().startsWith(yearMonth))
-  ) {
-    return true;
-  }
-  const startYmd = String(rental.start_date ?? '').trim().slice(0, 7);
-  return startYmd === yearMonth;
 }
 
 export function PartnerPortalView({
@@ -417,12 +408,15 @@ export function PartnerPortalView({
     };
   };
 
-  // Reservas da matriz no mês selecionado (exclusivo para o financeiro do parceiro)
+  // Reservas confirmadas da matriz no período selecionado (exclusivo para o financeiro do parceiro)
   const monthlyMatrixRentals = useMemo(() => {
     return myRentals.filter(
       (r) =>
         r.status !== 'cancelled' &&
+        r.status !== 'pendente_analise' &&
+        r.payment_status !== 'refunded' &&
         !isPartnerDirectRental(r) &&
+        (isRentalDepositConfirmed(r) || r.partner_payout_status === 'paid') &&
         rentalMatchesYearMonth(r, selectedMonth),
     );
   }, [myRentals, selectedMonth]);
@@ -1237,34 +1231,49 @@ export function PartnerPortalView({
                   Financeiro — Rendimentos com o Site LocaBrink
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  Acompanhe apenas os repasses das locações fechadas pela matriz LocaBrink para seus brinquedos e consulte seus comprovantes.
+                  Acompanhe os repasses das locações fechadas pela matriz LocaBrink para seus brinquedos e baixe seus comprovantes em tempo real.
                 </p>
               </div>
-              <div className="shrink-0">
-                <label
-                  htmlFor="pp-earnings-month"
-                  className="block text-[11px] font-semibold text-slate-500"
+              <div className="flex shrink-0 flex-wrap items-end gap-2">
+                <div>
+                  <label
+                    htmlFor="pp-earnings-month"
+                    className="block text-[11px] font-semibold text-slate-500"
+                  >
+                    Período
+                  </label>
+                  <input
+                    id="pp-earnings-month"
+                    type="month"
+                    value={selectedMonth}
+                    onChange={(e) => setSelectedMonth(e.target.value)}
+                    className="mt-1 h-10 rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm font-semibold text-slate-900 focus:border-[#2563eb] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedMonth((cur) =>
+                      cur ? '' : getCurrentYearMonth(),
+                    )
+                  }
+                  className={`h-10 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                    selectedMonth === ''
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  Mês selecionado
-                </label>
-                <input
-                  id="pp-earnings-month"
-                  type="month"
-                  value={selectedMonth}
-                  onChange={(e) => {
-                    if (e.target.value) setSelectedMonth(e.target.value);
-                  }}
-                  className="mt-1 h-10 rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm font-semibold text-slate-900 focus:border-[#2563eb] focus:outline-none"
-                />
+                  {selectedMonth === '' ? 'Todos os períodos' : 'Ver todos'}
+                </button>
               </div>
             </div>
 
-            {/* 3 Cards Destacados do Mês Selecionado */}
+            {/* 3 Cards Sincronizados Diretamente com rentals */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="rounded-2xl border border-blue-200 bg-white p-5">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold text-slate-600">
-                    Rendimento do Mês com o Site LocaBrink
+                    Ganhos no Período (Total)
                   </p>
                   <Wallet className="h-4 w-4 text-[#2563eb]" />
                 </div>
@@ -1276,32 +1285,14 @@ export function PartnerPortalView({
                   {monthlyEarnings.count === 1
                     ? 'locação da matriz'
                     : 'locações da matriz'}{' '}
-                  em {formatMonthLabel(selectedMonth)}
-                </p>
-              </div>
-
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold text-emerald-800">
-                    Saldo Recebido (Pago)
-                  </p>
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                </div>
-                <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
-                  {formatBRL(monthlyEarnings.paidPayout)}
-                </p>
-                <p className="mt-1.5 text-xs text-emerald-800 tabular-nums">
-                  {monthlyEarnings.paidCount}{' '}
-                  {monthlyEarnings.paidCount === 1
-                    ? 'repasse quitado'
-                    : 'repasse(s) quitados'}
+                  · {formatMonthLabel(selectedMonth)}
                 </p>
               </div>
 
               <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold text-amber-900">
-                    Saldo a Receber (Pendente)
+                    Saldo a Receber
                   </p>
                   <Clock className="h-4 w-4 text-amber-600" />
                 </div>
@@ -1315,6 +1306,24 @@ export function PartnerPortalView({
                     : 'repasses aguardando pagamento'}
                 </p>
               </div>
+
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-emerald-800">
+                    Saldo Recebido
+                  </p>
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                </div>
+                <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                  {formatBRL(monthlyEarnings.paidPayout)}
+                </p>
+                <p className="mt-1.5 text-xs text-emerald-800 tabular-nums">
+                  {monthlyEarnings.paidCount}{' '}
+                  {monthlyEarnings.paidCount === 1
+                    ? 'repasse quitado'
+                    : 'repasse(s) quitados'}
+                </p>
+              </div>
             </div>
 
             {/* Extrato Detalhado dos Repasses */}
@@ -1324,8 +1333,7 @@ export function PartnerPortalView({
                   Extrato Detalhado dos Repasses ({monthlyMatrixRentals.length})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Somente locações da matriz LocaBrink em{' '}
-                  {formatMonthLabel(selectedMonth)}. Itens pagos com recibo anexado exibem o botão &ldquo;Ver Comprovante&rdquo;.
+                  Somente locações da matriz LocaBrink ({formatMonthLabel(selectedMonth)}). Itens pagos com comprovante anexado liberam o botão &ldquo;Ver Comprovante&rdquo;.
                 </p>
               </div>
 

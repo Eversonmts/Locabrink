@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatBRL } from '../../lib/formatters';
+import { resolveRentalAccountingSplit } from '../../lib/partnerPayouts';
 import type { Rental, TeamPartner, Toy } from '../../types/database';
 
 interface PartnerPayoutModalProps {
@@ -15,6 +16,7 @@ interface PartnerPayoutModalProps {
   rental: Rental | null;
   partner?: TeamPartner | null;
   toys?: Toy[];
+  partners?: TeamPartner[];
   onClose: () => void;
   onConfirm: (params: {
     rentalId: string;
@@ -33,6 +35,7 @@ export function PartnerPayoutModal({
   rental,
   partner,
   toys = [],
+  partners = [],
   onClose,
   onConfirm,
 }: PartnerPayoutModalProps) {
@@ -60,9 +63,20 @@ export function PartnerPayoutModal({
 
   if (!isOpen || !rental) return null;
 
-  const payoutAmount = Number(rental.partner_payout_amount ?? 0);
-  const payoutPct = Number(rental.partner_payout_percentage ?? 0);
+  const computedSplit = resolveRentalAccountingSplit({
+    rental,
+    toys,
+    partners: partner ? [partner, ...partners.filter((p) => p.id !== partner.id)] : partners,
+  });
+  const payoutAmount = computedSplit.isPartnerRental
+    ? computedSplit.payoutAmount
+    : Number(rental.partner_payout_amount ?? 0);
+  const payoutPct = computedSplit.isPartnerRental
+    ? computedSplit.payoutPercentage
+    : Number(rental.partner_payout_percentage ?? 0);
   const locabrinkNet = Math.max(0, Number(rental.total_price ?? 0) - payoutAmount);
+  const partnerDisplayName =
+    partner?.name ?? computedSplit.partnerName ?? 'Parceiro vinculado';
   const toyNames = rental.toy_ids
     .map((tid) => toys.find((t) => t.id === tid)?.name)
     .filter((name): name is string => Boolean(name))
@@ -160,7 +174,7 @@ export function PartnerPayoutModal({
                   Parceiro Beneficiário
                 </span>
                 <span className="mt-0.5 block text-sm font-bold text-slate-900">
-                  {partner?.name ?? 'Parceiro vinculado'}
+                  {partnerDisplayName}
                 </span>
                 {toyNames && (
                   <span className="mt-0.5 block text-[11px] text-slate-600">
@@ -170,7 +184,7 @@ export function PartnerPayoutModal({
               </div>
               <div className="text-right">
                 <span className="block text-[11px] font-medium text-slate-500">
-                  Valor do Repasse ({payoutPct}%)
+                  Valor a Transferir ({payoutPct}%)
                 </span>
                 <span className="mt-0.5 block font-mono text-lg font-bold text-emerald-700 tabular-nums">
                   {formatBRL(payoutAmount)}
@@ -218,7 +232,7 @@ export function PartnerPayoutModal({
               htmlFor="partner-payout-receipt-input"
               className="block text-xs font-semibold text-slate-700"
             >
-              Anexar Comprovante de Pagamento (Imagem ou PDF)
+              Adicionar Comprovante (Imagem ou PDF)
             </label>
             <label
               htmlFor="partner-payout-receipt-input"
@@ -288,10 +302,10 @@ export function PartnerPayoutModal({
               <CheckCircle2 className="h-4 w-4" />
               <span>
                 {isSubmitting
-                  ? 'Salvando repasse...'
+                  ? 'Enviando e confirmando...'
                   : isAlreadyPaid
-                    ? 'Salvar Alterações do Repasse'
-                    : 'Confirmar Repasse como Pago'}
+                    ? 'Salvar Alterações do Comprovante'
+                    : 'Enviar Comprovante e Confirmar Pagamento'}
               </span>
             </button>
           </div>
