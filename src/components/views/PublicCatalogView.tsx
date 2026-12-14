@@ -1,9 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Calendar,
-  ChevronDown,
-  ChevronUp,
   FileText,
   Instagram,
   MapPin,
@@ -47,7 +44,10 @@ import { CartDrawer } from '../storefront/CartDrawer';
 import { FloatingWhatsAppButton } from '../storefront/FloatingWhatsAppButton';
 import { MultiDateSelector } from '../storefront/MultiDateSelector';
 import { PublicBookingModal } from '../storefront/PublicBookingModal';
-import { PublicCatalogCard } from '../storefront/PublicCatalogCard';
+import {
+  type CatalogDateAvailabilityStatus,
+  PublicCatalogCard,
+} from '../storefront/PublicCatalogCard';
 
 export { StorefrontBrandLogo };
 
@@ -113,14 +113,13 @@ export function PublicCatalogView({
   const [selectedSubcategory, setSelectedSubcategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const [cpfModalOpen, setCpfModalOpen] = useState(false);
   const [quickCpf, setQuickCpf] = useState('');
   const [quickCpfError, setQuickCpfError] = useState<string | null>(null);
 
   const [remoteUnavailableMap, setRemoteUnavailableMap] = useState<
-    Record<string, string>
+    Record<string, { reason: string; status: CatalogDateAvailabilityStatus }>
   >({});
 
   const brandThemeStyle = useMemo(
@@ -242,18 +241,24 @@ export function PublicCatalogView({
     })
       .then((conflicts) => {
         if (cancelled) return;
-        const map: Record<string, string> = {};
+        const map: Record<
+          string,
+          { reason: string; status: CatalogDateAvailabilityStatus }
+        > = {};
         conflicts.forEach((c) => {
-          map[c.toyId] =
-            c.reason === 'maintenance'
-              ? 'Em manutenção preventiva'
-              : c.reason === 'manual_block'
-                ? c.manualBlockReason
-                  ? `Indisponível nesta data · ${c.manualBlockReason}`
-                  : 'Indisponível nesta data'
-                : c.periodLabel
-                  ? `Alocado em ${c.periodLabel}`
-                  : `Alocado em ${formatShortDate(startIso)}`;
+          map[c.toyId] = {
+            status: c.reason === 'maintenance' ? 'maintenance' : 'allocated',
+            reason:
+              c.reason === 'maintenance'
+                ? 'Em manutenção preventiva'
+                : c.reason === 'manual_block'
+                  ? c.manualBlockReason
+                    ? `Indisponível nesta data · ${c.manualBlockReason}`
+                    : 'Indisponível nesta data'
+                  : c.periodLabel
+                    ? `Alocado em ${c.periodLabel}`
+                    : `Alocado em ${formatShortDate(startIso)}`,
+          };
         });
         setRemoteUnavailableMap(map);
       })
@@ -281,13 +286,19 @@ export function PublicCatalogView({
   const availabilityByToyId = useMemo(() => {
     const map = new Map<
       string,
-      { available: boolean; availableQuantity: number; reason?: string }
+      {
+        available: boolean;
+        availableQuantity: number;
+        status: CatalogDateAvailabilityStatus;
+        reason?: string;
+      }
     >();
     if (!isDateSelectionValid) {
       activeCatalogToys.forEach((t) =>
         map.set(t.id, {
           available: false,
           availableQuantity: 0,
+          status: t.status === 'maintenance' ? 'maintenance' : 'allocated',
           reason: 'Selecione uma data válida',
         }),
       );
@@ -302,15 +313,19 @@ export function PublicCatalogView({
         unavailableDates,
       });
       const stockInfo = catalogAvail.stockInfo;
-      const remoteReason = remoteUnavailableMap[toy.id];
-      if (catalogAvail.available && !remoteReason) {
+      const remoteConflict = remoteUnavailableMap[toy.id];
+      if (catalogAvail.available && !remoteConflict) {
         map.set(toy.id, {
           available: true,
           availableQuantity: catalogAvail.availableQuantity,
+          status: 'available',
         });
       } else {
+        const status: CatalogDateAvailabilityStatus =
+          remoteConflict?.status ??
+          (catalogAvail.status === 'maintenance' ? 'maintenance' : 'allocated');
         const reason =
-          remoteReason ??
+          remoteConflict?.reason ??
           (catalogAvail.status === 'maintenance'
             ? stockInfo.manualBlockReason
               ? `Em manutenção · ${stockInfo.manualBlockReason}`
@@ -325,6 +340,7 @@ export function PublicCatalogView({
         map.set(toy.id, {
           available: false,
           availableQuantity: 0,
+          status,
           reason,
         });
       }
@@ -370,13 +386,43 @@ export function PublicCatalogView({
     clampCartQuantities,
   ]);
 
+  const categoryCounts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const counts = new Map<string, number>();
+    let total = 0;
+
+    activeCatalogToys.forEach((toy) => {
+      const avail = availabilityByToyId.get(toy.id)?.available ?? false;
+      if (onlyAvailable && !avail) return;
+      if (
+        q &&
+        !toy.name.toLowerCase().includes(q) &&
+        !toy.category.toLowerCase().includes(q) &&
+        !(toy.subcategory ?? '').toLowerCase().includes(q) &&
+        !(toy.description ?? '').toLowerCase().includes(q) &&
+        !(toy.included_items ?? []).some((item) =>
+          item.name.toLowerCase().includes(q),
+        )
+      ) {
+        return;
+      }
+      total += 1;
+      const key = (toy.category?.trim() || 'Outros Brinquedos').toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    });
+
+    return { total, counts };
+  }, [activeCatalogToys, availabilityByToyId, onlyAvailable, searchQuery]);
+
   const displayedToys = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const selectedCatKey = selectedCategory.trim().toLowerCase();
     return activeCatalogToys.filter((toy) => {
       const avail = availabilityByToyId.get(toy.id)?.available ?? false;
       if (onlyAvailable && !avail) return false;
-      if (selectedCategory !== 'all' && toy.category !== selectedCategory) {
-        return false;
+      if (selectedCategory !== 'all') {
+        const toyCatKey = (toy.category?.trim() || 'Outros Brinquedos').toLowerCase();
+        if (toyCatKey !== selectedCatKey) return false;
       }
       if (
         selectedSubcategory !== 'all' &&
@@ -492,13 +538,13 @@ export function PublicCatalogView({
       style={brandThemeStyle}
       className="min-h-screen bg-[#f8fafc] text-slate-900"
     >
-      {/* Cabeçalho Público Enxuto (Zero referências ao /admin) */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+      {/* Cabeçalho Fixo Enxuto: Logo LocaBrink + Instagram, Meus Contratos e Carrinho */}
+      <header className="fixed inset-x-0 top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div
           className="h-1 w-full"
           style={{ backgroundColor: 'var(--brand-primary)' }}
         />
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:h-16 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <a
             href={onOpenHome ? '/' : '/catalogo'}
             onClick={(e) => {
@@ -507,10 +553,11 @@ export function PublicCatalogView({
                 onOpenHome();
               } else {
                 setSelectedCategory('all');
+                setSelectedSubcategory('all');
                 setSearchQuery('');
               }
             }}
-            className="flex min-w-0 items-center gap-2 whitespace-nowrap shrink-0"
+            className="flex min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap"
           >
             <StorefrontBrandLogo
               logoUrl={settings.logo_url}
@@ -518,78 +565,32 @@ export function PublicCatalogView({
               primaryColor={settings.primary_color}
               size="sm"
             />
-            <span className="truncate max-w-[140px] sm:max-w-[220px] font-display text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+            <span className="max-w-[140px] truncate font-display text-base font-bold tracking-tight text-slate-900 sm:max-w-[220px] sm:text-lg">
               {settings.company_name}
             </span>
           </a>
 
-          <nav
-            aria-label="Categorias do catálogo"
-            className="hidden items-center gap-5 text-sm font-medium text-slate-600 lg:flex overflow-x-auto"
-          >
-            <button
-              type="button"
-              onClick={() => handleSelectCategory('all')}
-              style={
-                selectedCategory === 'all'
-                  ? {
-                      color: 'var(--brand-primary)',
-                      textDecorationColor: 'var(--brand-primary)',
-                    }
-                  : undefined
-              }
-              className={`whitespace-nowrap shrink-0 transition-colors ${
-                selectedCategory === 'all'
-                  ? 'font-semibold underline decoration-2 underline-offset-8'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              Todos
-            </button>
-            {availableCategories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => handleSelectCategory(cat)}
-                style={
-                  selectedCategory === cat
-                    ? {
-                        color: 'var(--brand-primary)',
-                        textDecorationColor: 'var(--brand-primary)',
-                      }
-                    : undefined
-                }
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  selectedCategory === cat
-                    ? 'font-semibold underline decoration-2 underline-offset-8'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </nav>
-
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             {instagramMeta && (
               <a
                 href={instagramMeta.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Instagram ${instagramMeta.handle}`}
-                title={`Seguir ${instagramMeta.handle}`}
-                className="hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 sm:inline-flex"
+                title={instagramMeta.handle}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 sm:h-10 sm:px-3"
               >
-                <Instagram className="h-4 w-4" />
+                <Instagram className="h-4 w-4 shrink-0 text-pink-600" />
+                <span className="hidden md:inline">{instagramMeta.handle}</span>
               </a>
             )}
 
             <button
               type="button"
               onClick={() => setCpfModalOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap sm:h-10 sm:px-3.5"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap sm:h-10 sm:px-3.5"
             >
-              <FileText className="h-4 w-4 text-slate-500" />
+              <FileText className="h-4 w-4 shrink-0 text-slate-500" />
               <span className="hidden sm:inline">Meus Contratos</span>
               <span className="sm:hidden">Contratos</span>
             </button>
@@ -602,9 +603,9 @@ export function PublicCatalogView({
                 backgroundColor: 'var(--brand-primary)',
                 color: 'var(--brand-primary-contrast)',
               }}
-              className="relative inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-opacity hover:opacity-95 whitespace-nowrap sm:h-10 sm:gap-2 sm:px-3.5"
+              className="relative inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold shadow-xs transition-opacity hover:opacity-95 whitespace-nowrap sm:h-10 sm:gap-2 sm:px-4"
             >
-              <ShoppingCart className="h-4 w-4" />
+              <ShoppingCart className="h-4 w-4 shrink-0" />
               <span className="hidden sm:inline">Carrinho</span>
               <span
                 style={{ color: 'var(--brand-primary)' }}
@@ -617,85 +618,30 @@ export function PublicCatalogView({
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-4 sm:space-y-6 sm:px-6 sm:py-6 lg:px-8">
-        {/* Seção Superior Compacta (Mobile-First): Título + Barra Enxuta de Data, Busca e Categorias */}
-        <section className="space-y-3 sm:space-y-4">
+      <main className="mx-auto max-w-6xl space-y-5 px-4 pt-24 pb-12 sm:space-y-6 sm:px-6 sm:pt-28 lg:px-8">
+        {/* Cabeçalho da Página + Barra de Filtros Integrada + Pills de Categoria */}
+        <section className="space-y-4">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h1
-                className="font-display text-xl font-bold tracking-tight text-slate-900 sm:text-2xl lg:text-[28px]"
+                className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl"
                 style={{ textWrap: 'balance' }}
               >
                 Catálogo de Brinquedos para Festas
               </h1>
-              <p className="hidden text-sm text-slate-600 sm:mt-0.5 sm:block">
-                Confira os valores, selecione a data do evento e monte seu combo no carrinho.
+              <p className="mt-1 text-sm text-slate-600">
+                Selecione a data do evento, confira a disponibilidade em tempo real e monte seu combo.
               </p>
             </div>
-            <span className="text-xs font-medium text-slate-500 tabular-nums">
-              {availableCount} de {activeCatalogToys.length} disponíveis{' '}
-              {sortedDates.length > 1
-                ? `nas ${sortedDates.length} datas`
-                : 'em '}
-              {sortedDates.length === 1 && (
-                <strong className="font-mono text-slate-800">
-                  {formatShortDate(sortedDates[0])}
-                </strong>
-              )}
-            </span>
           </div>
 
-          {/* Barra Compacta Mobile: Resumo da Data + Toggle Expansível + Busca em Tempo Real */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
-            {/* Linha Compacta Mobile: Toda a linha clicável para abrir/fechar seleção de data */}
-            <button
-              type="button"
-              aria-expanded={mobileFiltersOpen}
-              onClick={() => setMobileFiltersOpen((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 rounded-xl px-1 py-0.5 text-left md:hidden"
-            >
-              <div className="flex min-w-0 items-center gap-2 text-xs">
-                <Calendar
-                  className="h-4 w-4 shrink-0"
-                  style={{ color: 'var(--brand-primary)' }}
-                />
-                <span className="truncate font-medium text-slate-700">
-                  {sortedDates.length > 1 ? 'Datas: ' : 'Evento: '}
-                  <strong className="font-mono text-slate-900 tabular-nums">
-                    {formatShortDate(sortedDates[0] ?? startDate)}
-                    {sortedDates.length > 1
-                      ? ` (+${sortedDates.length - 1} com OFF)`
-                      : ''}
-                  </strong>
-                </span>
-              </div>
-
-              <span
-                style={{
-                  color: 'var(--brand-primary)',
-                  backgroundColor: 'var(--brand-primary-soft)',
-                }}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-semibold"
-              >
-                <span>{mobileFiltersOpen ? 'Fechar' : 'Alterar data'}</span>
-                {mobileFiltersOpen ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </span>
-            </button>
-
-            {/* Painel de Datas do Evento & Local (Sempre visível em md+, expansível no celular) */}
-            <div
-              className={`${
-                mobileFiltersOpen
-                  ? 'mt-3 grid border-t border-slate-100 pt-3'
-                  : 'hidden md:grid'
-              } grid-cols-1 gap-4 md:grid-cols-12 md:items-start`}
-            >
-              <div className="md:col-span-6">
+          {/* Barra de Filtros Compacta em Grid de 12 Colunas (1 linha no desktop, empilhada no mobile) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-12 md:items-start md:gap-3">
+              {/* Coluna 1 (4 cols): Data do Evento */}
+              <div className="sm:col-span-2 md:col-span-4">
                 <MultiDateSelector
+                  inlineFilter
                   idPrefix="store-event-date"
                   constrainedToys={cartToys}
                   toyQuantities={cartQuantities}
@@ -704,198 +650,237 @@ export function PublicCatalogView({
                 />
               </div>
 
+              {/* Coluna 2 (3 cols): Bairro / Cidade */}
               <div className="md:col-span-3">
                 <label
                   htmlFor="store-location"
-                  className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
+                  className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
                 >
-                  <MapPin className="h-3.5 w-3.5 text-[#ef4444]" />
-                  <span>Bairro / Cidade (opcional)</span>
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-[#ef4444]" />
+                  <span>Bairro / Cidade</span>
                 </label>
-                <input
-                  id="store-location"
-                  type="text"
-                  value={eventLocation}
-                  onChange={(e) => setEventLocation(e.target.value)}
-                  placeholder="Ex: Pinhais / Curitiba"
-                  className="mt-1 h-11 w-full rounded-2xl border border-slate-200 px-3.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none sm:text-sm"
-                />
-              </div>
-
-              <div className="hidden md:col-span-3 md:block">
-                <label
-                  htmlFor="store-search-desktop"
-                  className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
-                >
-                  <Search className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Buscar por nome ou tipo</span>
-                </label>
-                <div className="relative mt-1">
+                <div className="relative">
+                  <MapPin className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
-                    id="store-search-desktop"
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Ex: Castelo, Tobogã..."
-                    className="h-11 w-full rounded-2xl border border-slate-200 px-3.5 pr-7 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:outline-none"
+                    id="store-location"
+                    type="text"
+                    value={eventLocation}
+                    onChange={(e) => setEventLocation(e.target.value)}
+                    placeholder="Ex: Pinhais / Curitiba"
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/15 focus:outline-none"
                   />
                 </div>
               </div>
-            </div>
 
-            {/* Busca em Tempo Real no Mobile + Opção Ocultar Indisponíveis */}
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 md:mt-3 md:border-t md:border-slate-100 md:pt-2.5">
-              <div className="relative w-full md:hidden">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="store-search-mobile"
-                  type="search"
-                  aria-label="Buscar brinquedo por nome ou tipo"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar brinquedo por nome ou tipo..."
-                  className="h-10 w-full rounded-lg border border-slate-200 bg-[#f8fafc] pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:bg-white focus:outline-none"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    aria-label="Limpar busca"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
+              {/* Coluna 3 (3 cols): Buscar Brinquedo */}
+              <div className="md:col-span-3">
+                <label
+                  htmlFor="store-search"
+                  className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>Buscar Brinquedo</span>
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="store-search"
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Nome ou tipo..."
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/15 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Limpar busca"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {/* Filtro por Categoria (Mobile + Tablet, sempre iniciado em "Todos") */}
-              <div
-                role="tablist"
-                aria-label="Filtrar por categoria"
-                className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 lg:hidden"
+              {/* Coluna 4 (2 cols): Disponibilidade (Toggle Switch + Contador Discreto) */}
+              <div className="sm:col-span-2 md:col-span-2">
+                <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Disponibilidade
+                </span>
+                <div className="flex h-10 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3">
+                  <label
+                    htmlFor="store-only-available"
+                    className="cursor-pointer truncate text-xs font-medium text-slate-700 select-none"
+                  >
+                    Ocultar indisponíveis
+                  </label>
+                  <button
+                    id="store-only-available"
+                    type="button"
+                    role="switch"
+                    aria-checked={onlyAvailable}
+                    onClick={() => setOnlyAvailable((v) => !v)}
+                    style={
+                      onlyAvailable
+                        ? { backgroundColor: 'var(--brand-primary, #2563eb)' }
+                        : undefined
+                    }
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      onlyAvailable ? '' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        onlyAvailable ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] font-medium text-slate-500 tabular-nums">
+                  {availableCount} de {activeCatalogToys.length} disponíveis
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Navegação Rápida de Categorias (Pills Interativas com Rolagem Horizontal Suave) */}
+          <div className="space-y-2">
+            <div
+              role="tablist"
+              aria-label="Categorias do catálogo"
+              className="flex items-center gap-2 overflow-x-auto pb-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedCategory === 'all'}
+                onClick={() => handleSelectCategory('all')}
+                style={
+                  selectedCategory === 'all'
+                    ? {
+                        backgroundColor: 'var(--brand-primary, #2563eb)',
+                        color: 'var(--brand-primary-contrast, #ffffff)',
+                      }
+                    : undefined
+                }
+                className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-semibold transition-all whitespace-nowrap ${
+                  selectedCategory === 'all'
+                    ? 'shadow-xs'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                }`}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={selectedCategory === 'all'}
-                  onClick={() => handleSelectCategory('all')}
-                  style={
+                <span>Todos</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
                     selectedCategory === 'all'
-                      ? {
-                          backgroundColor: 'var(--brand-primary)',
-                          color: 'var(--brand-primary-contrast)',
-                        }
-                      : undefined
-                  }
-                  className={`h-9 shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    selectedCategory === 'all'
-                      ? ''
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-500'
                   }`}
                 >
-                  Todos
-                </button>
-                {availableCategories.map((cat) => (
+                  {categoryCounts.total}
+                </span>
+              </button>
+
+              {availableCategories.map((cat) => {
+                const isActive =
+                  selectedCategory.trim().toLowerCase() === cat.trim().toLowerCase();
+                const catCount =
+                  categoryCounts.counts.get(cat.trim().toLowerCase()) ?? 0;
+
+                return (
                   <button
                     key={cat}
                     type="button"
                     role="tab"
-                    aria-selected={selectedCategory === cat}
+                    aria-selected={isActive}
                     onClick={() => handleSelectCategory(cat)}
                     style={
-                      selectedCategory === cat
+                      isActive
                         ? {
-                            backgroundColor: 'var(--brand-primary)',
-                            color: 'var(--brand-primary-contrast)',
+                            backgroundColor: 'var(--brand-primary, #2563eb)',
+                            color: 'var(--brand-primary-contrast, #ffffff)',
                           }
                         : undefined
                     }
-                    className={`h-9 shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      selectedCategory === cat
+                    className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-semibold transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'shadow-xs'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{cat}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {catCount}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {availableSubcategories.length > 0 && (
+              <div
+                role="tablist"
+                aria-label="Filtrar por subcategoria"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+              >
+                <span className="mr-1 shrink-0 text-[11px] font-semibold text-slate-500">
+                  Subcategoria:
+                </span>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedSubcategory === 'all'}
+                  onClick={() => setSelectedSubcategory('all')}
+                  style={
+                    selectedSubcategory === 'all'
+                      ? {
+                          backgroundColor: 'var(--brand-primary, #2563eb)',
+                          color: 'var(--brand-primary-contrast, #ffffff)',
+                        }
+                      : undefined
+                  }
+                  className={`h-7 shrink-0 rounded-full px-3 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    selectedSubcategory === 'all'
+                      ? ''
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  Todas
+                </button>
+                {availableSubcategories.map((sub) => (
+                  <button
+                    key={sub}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedSubcategory === sub}
+                    onClick={() => setSelectedSubcategory(sub)}
+                    style={
+                      selectedSubcategory === sub
+                        ? {
+                            backgroundColor: 'var(--brand-primary, #2563eb)',
+                            color: 'var(--brand-primary-contrast, #ffffff)',
+                          }
+                        : undefined
+                    }
+                    className={`h-7 shrink-0 rounded-full px-3 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      selectedSubcategory === sub
                         ? ''
                         : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    {cat}
+                    {sub}
                   </button>
                 ))}
               </div>
-
-              {/* Filtro dinâmico de Subcategorias (aparece quando a categoria selecionada possui subcategorias) */}
-              {availableSubcategories.length > 0 && (
-                <div
-                  role="tablist"
-                  aria-label="Filtrar por subcategoria"
-                  className="flex w-full flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5"
-                >
-                  <span className="mr-1 text-[11px] font-semibold text-slate-500">
-                    Subcategoria:
-                  </span>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={selectedSubcategory === 'all'}
-                    onClick={() => setSelectedSubcategory('all')}
-                    style={
-                      selectedSubcategory === 'all'
-                        ? {
-                            backgroundColor: 'var(--brand-primary)',
-                            color: 'var(--brand-primary-contrast)',
-                          }
-                        : undefined
-                    }
-                    className={`h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      selectedSubcategory === 'all'
-                        ? ''
-                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    Todas
-                  </button>
-                  {availableSubcategories.map((sub) => (
-                    <button
-                      key={sub}
-                      type="button"
-                      role="tab"
-                      aria-selected={selectedSubcategory === sub}
-                      onClick={() => setSelectedSubcategory(sub)}
-                      style={
-                        selectedSubcategory === sub
-                          ? {
-                              backgroundColor: 'var(--brand-primary)',
-                              color: 'var(--brand-primary-contrast)',
-                            }
-                          : undefined
-                      }
-                      className={`h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        selectedSubcategory === sub
-                          ? ''
-                          : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      {sub}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex w-full items-center justify-between gap-3 text-xs text-slate-600">
-                <label className="inline-flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={onlyAvailable}
-                    onChange={(e) => setOnlyAvailable(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300"
-                    style={{ accentColor: 'var(--brand-primary)' }}
-                  />
-                  <span>Ocultar indisponíveis na data</span>
-                </label>
-
-                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                  {displayedToys.length} item(ns) exibido(s)
-                </span>
-              </div>
-            </div>
+            )}
           </div>
         </section>
 
@@ -978,36 +963,6 @@ export function PublicCatalogView({
             </div>
           ) : (
             <div className="space-y-8">
-              {/* Barra rápida para pular diretamente para a seção desejada */}
-              {groupedSections.length > 1 && (
-                <nav
-                  aria-label="Navegação rápida entre seções de categorias"
-                  className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3"
-                >
-                  <span className="text-xs font-semibold text-slate-500">
-                    Ir para seção:
-                  </span>
-                  {groupedSections.map((sec) => (
-                    <button
-                      key={sec.domId}
-                      type="button"
-                      onClick={() => {
-                        document.getElementById(sec.domId)?.scrollIntoView({
-                          behavior: 'smooth',
-                          block: 'start',
-                        });
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-[#f8fafc] px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--brand-primary-border)] hover:bg-[var(--brand-primary-soft)] hover:text-[var(--brand-primary)]"
-                    >
-                      <span>{sec.categoryName}</span>
-                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                        {sec.toys.length}
-                      </span>
-                    </button>
-                  ))}
-                </nav>
-              )}
-
               {groupedSections.map((section) => (
                 <section
                   key={section.domId}
@@ -1033,6 +988,7 @@ export function PublicCatalogView({
                       const avail = availabilityByToyId.get(toy.id) ?? {
                         available: false,
                         availableQuantity: 0,
+                        status: 'allocated' as CatalogDateAvailabilityStatus,
                       };
 
                       return (
@@ -1040,6 +996,7 @@ export function PublicCatalogView({
                           key={toy.id}
                           toy={toy}
                           sortedDates={sortedDates}
+                          availabilityStatus={avail.status}
                           isAvailable={avail.available}
                           availableQuantity={avail.availableQuantity}
                           unavailableReason={avail.reason}

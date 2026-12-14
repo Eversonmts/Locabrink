@@ -19,6 +19,7 @@ import type { Rental, Toy, ToyUnavailableDate } from '../../types/database';
 
 interface MultiDateSelectorProps {
   compact?: boolean;
+  inlineFilter?: boolean;
   idPrefix?: string;
   constrainedToys?: Toy[];
   toyQuantities?: Record<string, number>;
@@ -28,6 +29,7 @@ interface MultiDateSelectorProps {
 
 export function MultiDateSelector({
   compact = false,
+  inlineFilter = false,
   idPrefix = 'event-date',
   constrainedToys = [],
   toyQuantities,
@@ -130,6 +132,148 @@ export function MultiDateSelector({
     }
     inputEl.focus();
   };
+
+  if (inlineFilter) {
+    return (
+      <div className="space-y-1.5">
+        <div className="space-y-1.5">
+          {eventDates.map((dateStr, idx) => {
+            const isPrimary = idx === 0;
+            const badgeLabel = getProgressiveDiscountBadge(idx);
+            const hasDiscount = idx > 0;
+            const inputId = `${idPrefix}-${idx}`;
+            const dateIssues = dateIssuesByDateStr.get(dateStr);
+            const hasDateIssue = Boolean(dateIssues && dateIssues.length > 0);
+
+            return (
+              <div key={`${idx}-${dateStr}`}>
+                {isPrimary && (
+                  <label
+                    htmlFor={inputId}
+                    className="mb-1 inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-slate-600"
+                  >
+                    <Calendar
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{
+                        color: hasDateIssue
+                          ? '#ef4444'
+                          : 'var(--brand-primary, #2563eb)',
+                      }}
+                    />
+                    <span>Data do Evento</span>
+                  </label>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <div
+                    className={`group relative flex h-10 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 transition-colors ${
+                      hasDateIssue
+                        ? 'border-[#ef4444] bg-[#ef4444]/5 hover:border-[#ef4444]'
+                        : `border-slate-200 hover:border-[var(--brand-primary,#2563eb)] focus-within:border-[var(--brand-primary,#2563eb)] focus-within:ring-2 focus-within:ring-[var(--brand-primary,#2563eb)]/15 ${
+                            isPrimary ? 'bg-white' : 'bg-slate-50'
+                          }`
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {!isPrimary && (
+                        <span className="shrink-0 text-[10px] font-semibold text-emerald-700">
+                          {idx + 1}º dia
+                        </span>
+                      )}
+                      <span
+                        className={`truncate font-mono text-sm font-semibold tabular-nums ${
+                          hasDateIssue ? 'text-[#ef4444]' : 'text-slate-900'
+                        }`}
+                      >
+                        {formatShortDate(dateStr)}
+                      </span>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {hasDateIssue ? (
+                        <span className="text-[11px] font-semibold text-[#ef4444] whitespace-nowrap">
+                          Indisponível
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-[11px] font-medium whitespace-nowrap ${
+                            hasDiscount ? 'text-emerald-700 font-semibold' : 'text-slate-400'
+                          }`}
+                        >
+                          {badgeLabel}
+                        </span>
+                      )}
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-slate-700" />
+                    </div>
+
+                    <input
+                      id={inputId}
+                      type="date"
+                      min={isPrimary ? today : dateStr}
+                      max={isPrimary ? undefined : dateStr}
+                      value={dateStr}
+                      onClick={(e) => handleOpenPicker(e.currentTarget)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        if (isPrimary) {
+                          setPrimaryEventDate(val);
+                        } else {
+                          updateEventDateAt(idx, val);
+                        }
+                      }}
+                      aria-label={
+                        isPrimary ? 'Data do Evento' : `${idx + 1}ª Data (Sequencial)`
+                      }
+                      className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 [&::-webkit-calendar-picker-indicator]:hidden"
+                    />
+                  </div>
+
+                  {!isPrimary && (
+                    <button
+                      type="button"
+                      onClick={() => removeEventDateAt(idx)}
+                      aria-label={`Remover ${idx + 1}ª data`}
+                      className="flex h-10 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-400 transition-colors hover:border-[#ef4444]/40 hover:bg-[#ef4444]/5 hover:text-[#ef4444]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {hasDateIssue && dateIssues && (
+                  <p
+                    role="alert"
+                    className="mt-1 flex items-center gap-1 text-[11px] font-medium text-[#ef4444]"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{dateIssues.join(', ')}</span>
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {dateFeedbackError && (
+          <p role="alert" className="text-[11px] font-medium text-[#ef4444]">
+            {dateFeedbackError}
+          </p>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={() => addExtraEventDate()}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:text-emerald-800 hover:underline"
+          >
+            <Plus className="h-3 w-3 shrink-0" />
+            <span>Adicionar diária extra (até 50% OFF)</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={compact ? 'space-y-2.5' : 'space-y-3'}>

@@ -18,10 +18,17 @@ interface ToyMediaProps {
   src?: string;
   alt: string;
   category: string;
+  fit?: 'cover' | 'contain';
   className?: string;
 }
 
-export function ToyMedia({ src, alt, category, className = '' }: ToyMediaProps) {
+export function ToyMedia({
+  src,
+  alt,
+  category,
+  fit = 'cover',
+  className = '',
+}: ToyMediaProps) {
   const [hasError, setHasError] = useState(false);
   const resolvedSrc = src ? (BUNDLED_TOY_PHOTOS[src] ?? src) : undefined;
 
@@ -46,7 +53,7 @@ export function ToyMedia({ src, alt, category, className = '' }: ToyMediaProps) 
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
-      className={`object-cover ${className}`}
+      className={`${fit === 'contain' ? 'object-contain' : 'object-cover'} ${className}`}
     />
   );
 }
