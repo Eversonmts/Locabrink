@@ -1038,5 +1038,62 @@ AS $$
     AND tstzrange(r.start_date, r.end_date, '[)') && tstzrange(p_start_date, p_end_date, '[)');
 $$;
 
+-- ----------------------------------------------------------------------------
+-- 26. ESTEIRA OPERACIONAL EM 4 ETAPAS E BUCKET operational-proofs
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.rentals
+  ADD COLUMN IF NOT EXISTS warehouse_checklist jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS warehouse_responsible text,
+  ADD COLUMN IF NOT EXISTS warehouse_signature text,
+  ADD COLUMN IF NOT EXISTS warehouse_signed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS assigned_driver_name text,
+  ADD COLUMN IF NOT EXISTS delivery_payment_receipt_url text,
+  ADD COLUMN IF NOT EXISTS delivery_payment_method varchar(20),
+  ADD COLUMN IF NOT EXISTS delivery_extra_notes text,
+  ADD COLUMN IF NOT EXISTS setup_photo_url text,
+  ADD COLUMN IF NOT EXISTS scheduled_pickup_time text,
+  ADD COLUMN IF NOT EXISTS delivery_client_signature text,
+  ADD COLUMN IF NOT EXISTS delivery_signed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS pickup_checklist jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS damage_status varchar(30) DEFAULT 'none',
+  ADD COLUMN IF NOT EXISTS damage_notes text,
+  ADD COLUMN IF NOT EXISTS damage_photo_url text,
+  ADD COLUMN IF NOT EXISTS pickup_staff_name text,
+  ADD COLUMN IF NOT EXISTS pickup_staff_signature text,
+  ADD COLUMN IF NOT EXISTS pickup_client_signature text,
+  ADD COLUMN IF NOT EXISTS pickup_signed_at timestamptz;
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'operational-proofs',
+  'operational-proofs',
+  true,
+  10485760,
+  ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/gif', 'application/pdf']
+)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for operational-proofs" ON storage.objects;
+CREATE POLICY "Public read access for operational-proofs"
+  ON storage.objects
+  FOR SELECT
+  TO public
+  USING (bucket_id = 'operational-proofs');
+
+DROP POLICY IF EXISTS "Public upload access for operational-proofs" ON storage.objects;
+CREATE POLICY "Public upload access for operational-proofs"
+  ON storage.objects
+  FOR INSERT
+  TO public
+  WITH CHECK (bucket_id = 'operational-proofs');
+
+DROP POLICY IF EXISTS "Public update access for operational-proofs" ON storage.objects;
+CREATE POLICY "Public update access for operational-proofs"
+  ON storage.objects
+  FOR UPDATE
+  TO public
+  USING (bucket_id = 'operational-proofs');
+
 NOTIFY pgrst, 'reload schema';
+
 

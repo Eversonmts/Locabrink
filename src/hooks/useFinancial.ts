@@ -30,6 +30,8 @@ import type {
   PaymentGatewaysConfig,
   PaymentStatus,
   Rental,
+  RentalDamageStatus,
+  RentalOperationalChecklistItem,
   RentalSaleOrigin,
   RentalStatus,
   Settings,
@@ -234,6 +236,80 @@ function normalizeItemsQuantities(raw: unknown): Record<string, number> | null {
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
+const OPERATIONAL_CACHE_KEY = 'locabrink_operational_dossier_v1';
+
+function normalizeOperationalChecklist(
+  raw: unknown,
+): RentalOperationalChecklistItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const result: RentalOperationalChecklistItem[] = [];
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const label = entry.trim();
+      if (!label) continue;
+      result.push({
+        id: `op-${result.length}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        label,
+        checked: true,
+        source: 'custom',
+      });
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    if (!label) continue;
+    const source =
+      obj.source === 'quick' || obj.source === 'kit' || obj.source === 'custom'
+        ? obj.source
+        : undefined;
+    result.push({
+      id:
+        typeof obj.id === 'string' && obj.id.trim()
+          ? obj.id.trim()
+          : `op-${result.length}`,
+      label,
+      checked: obj.checked !== false,
+      ...(source ? { source } : {}),
+    });
+  }
+  return result;
+}
+
+function normalizeDamageStatus(raw: unknown): RentalDamageStatus | null {
+  if (raw === 'none' || raw === 'normal_wear' || raw === 'client_misuse') {
+    return raw;
+  }
+  return null;
+}
+
+function readOperationalCache(rentalId: string): Partial<Rental> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(OPERATIONAL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, Partial<Rental>>;
+    return parsed?.[rentalId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeOperationalCache(rentalId: string, fields: Partial<Rental>) {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(OPERATIONAL_CACHE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, Partial<Rental>>) : {};
+    parsed[rentalId] = {
+      ...(parsed[rentalId] ?? {}),
+      ...fields,
+    };
+    window.localStorage.setItem(OPERATIONAL_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function normalizeRentalRow(row: Rental): Rental {
   const rate = Number(row.extra_hour_rate ?? row.extra_hour_price ?? 0);
   const rawDates = Array.isArray(row.event_dates)
@@ -256,6 +332,16 @@ function normalizeRentalRow(row: Rental): Rental {
         ? Number(((total * depositPct) / 100).toFixed(2))
         : 0;
 
+  const cached = row.id ? readOperationalCache(row.id) : null;
+  const dbWarehouseChecklist = normalizeOperationalChecklist(row.warehouse_checklist);
+  const cachedWarehouseChecklist = normalizeOperationalChecklist(
+    cached?.warehouse_checklist,
+  );
+  const dbPickupChecklist = normalizeOperationalChecklist(row.pickup_checklist);
+  const cachedPickupChecklist = normalizeOperationalChecklist(
+    cached?.pickup_checklist,
+  );
+
   return {
     ...row,
     toy_ids: Array.isArray(row.toy_ids) ? row.toy_ids : [],
@@ -275,7 +361,7 @@ function normalizeRentalRow(row: Rental): Rental {
     discount_amount: Number(row.discount_amount ?? 0),
     partner_id: row.partner_id ?? null,
     seller_id: row.seller_id ?? null,
-    driver_id: row.driver_id ?? null,
+    driver_id: row.driver_id ?? cached?.driver_id ?? null,
     sale_origin: row.sale_origin === 'partner_direct' ? 'partner_direct' : 'matrix',
     partner_payout_percentage: Number(row.partner_payout_percentage ?? 0) || 0,
     partner_payout_amount: Number(row.partner_payout_amount ?? 0) || 0,
@@ -283,6 +369,55 @@ function normalizeRentalRow(row: Rental): Rental {
       row.partner_payout_status === 'paid' ? 'paid' : 'pending',
     partner_payout_paid_at: row.partner_payout_paid_at ?? null,
     partner_payout_receipt_url: row.partner_payout_receipt_url ?? null,
+    warehouse_checklist:
+      dbWarehouseChecklist && dbWarehouseChecklist.length > 0
+        ? dbWarehouseChecklist
+        : cachedWarehouseChecklist ?? dbWarehouseChecklist ?? null,
+    warehouse_responsible:
+      row.warehouse_responsible ?? cached?.warehouse_responsible ?? null,
+    warehouse_signature:
+      row.warehouse_signature ?? cached?.warehouse_signature ?? null,
+    warehouse_signed_at:
+      row.warehouse_signed_at ?? cached?.warehouse_signed_at ?? null,
+    assigned_driver_name:
+      row.assigned_driver_name ?? cached?.assigned_driver_name ?? null,
+    delivery_payment_receipt_url:
+      row.delivery_payment_receipt_url ??
+      cached?.delivery_payment_receipt_url ??
+      null,
+    delivery_payment_method:
+      row.delivery_payment_method === 'pix' ||
+      row.delivery_payment_method === 'cash'
+        ? row.delivery_payment_method
+        : cached?.delivery_payment_method ?? null,
+    delivery_extra_notes:
+      row.delivery_extra_notes ?? cached?.delivery_extra_notes ?? null,
+    setup_photo_url: row.setup_photo_url ?? cached?.setup_photo_url ?? null,
+    scheduled_pickup_time:
+      row.scheduled_pickup_time ?? cached?.scheduled_pickup_time ?? null,
+    delivery_client_signature:
+      row.delivery_client_signature ??
+      cached?.delivery_client_signature ??
+      null,
+    delivery_signed_at:
+      row.delivery_signed_at ?? cached?.delivery_signed_at ?? null,
+    pickup_checklist:
+      dbPickupChecklist && dbPickupChecklist.length > 0
+        ? dbPickupChecklist
+        : cachedPickupChecklist ?? dbPickupChecklist ?? null,
+    damage_status:
+      normalizeDamageStatus(row.damage_status) ??
+      normalizeDamageStatus(cached?.damage_status) ??
+      null,
+    damage_notes: row.damage_notes ?? cached?.damage_notes ?? null,
+    damage_photo_url: row.damage_photo_url ?? cached?.damage_photo_url ?? null,
+    pickup_staff_name:
+      row.pickup_staff_name ?? cached?.pickup_staff_name ?? null,
+    pickup_staff_signature:
+      row.pickup_staff_signature ?? cached?.pickup_staff_signature ?? null,
+    pickup_client_signature:
+      row.pickup_client_signature ?? cached?.pickup_client_signature ?? null,
+    pickup_signed_at: row.pickup_signed_at ?? cached?.pickup_signed_at ?? null,
   };
 }
 
@@ -1257,6 +1392,66 @@ export function useFinancialData() {
     [rentals],
   );
 
+  const updateRentalOperationalFields = useCallback(
+    async (
+      rentalId: string,
+      fields: Partial<Rental>,
+    ): Promise<Rental | null> => {
+      writeOperationalCache(rentalId, fields);
+      const targetRental = rentals.find((r) => r.id === rentalId) ?? null;
+
+      let savedRow: Rental | null = null;
+      const supabase = getSupabaseClient() ?? (await ensureSupabaseClient());
+      if (supabase) {
+        const candidatePayload: Record<string, unknown> = { ...fields };
+        for (let attempt = 0; attempt < 22; attempt += 1) {
+          if (Object.keys(candidatePayload).length === 0) break;
+          const res = await supabase
+            .from('rentals')
+            .update(candidatePayload)
+            .eq('id', rentalId)
+            .select()
+            .returns<Rental[]>();
+
+          if (!res.error) {
+            savedRow = res.data?.[0] ?? null;
+            break;
+          }
+
+          const errMsg = res.error.message || '';
+          const colMatch =
+            /Could not find the '([^']+)' column/i.exec(errMsg) ||
+            /column "([^"]+)" of relation/i.exec(errMsg) ||
+            /column rentals\.([a-zA-Z0-9_]+) does not exist/i.exec(errMsg);
+
+          if (colMatch?.[1] && colMatch[1] in candidatePayload) {
+            delete candidatePayload[colMatch[1]];
+            continue;
+          }
+
+          setError(errMsg);
+          throw res.error;
+        }
+      }
+
+      const merged = normalizeRentalRow({
+        ...(targetRental ??
+          ({
+            id: rentalId,
+            created_at: new Date().toISOString(),
+          } as Rental)),
+        ...(savedRow ?? {}),
+        ...fields,
+      } as Rental);
+
+      setRentals((prev) =>
+        prev.map((r) => (r.id === rentalId ? merged : r)),
+      );
+      return merged;
+    },
+    [rentals],
+  );
+
   const saveSettings = useCallback(
     async (updated: Settings) => {
       setIsSavingGateways(true);
@@ -1574,6 +1769,7 @@ export function useFinancialData() {
     approveDepositReceipt,
     markPartnerPayoutPaid,
     backfillRentalPartnerPayout,
+    updateRentalOperationalFields,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,

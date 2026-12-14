@@ -5,6 +5,7 @@ export const TOY_PHOTOS_BUCKET = 'toy-photos';
 export const SIGNATURES_BUCKET = 'signatures';
 export const BRAND_ASSETS_BUCKET = 'brand-assets';
 export const DELIVERY_PROOFS_BUCKET = 'delivery-proofs';
+export const OPERATIONAL_PROOFS_BUCKET = 'operational-proofs';
 export const PAYMENT_RECEIPTS_BUCKET = 'payment-receipts';
 export const SITE_ASSETS_BUCKET = 'site-assets';
 
@@ -1205,4 +1206,102 @@ export async function uploadPartnerPayoutReceiptToStorage(
 
   return publicUrl;
 }
+
+export async function uploadOperationalSignatureToStorage(
+  dataUrl: string,
+  rentalId: string,
+  stageRole: string,
+): Promise<string> {
+  if (!dataUrl.startsWith('data:image/')) {
+    throw new Error('Formato de assinatura inválido.');
+  }
+
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    return dataUrl;
+  }
+
+  const safeRentalId =
+    rentalId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'rental';
+  const safeRole = stageRole.replace(/[^a-zA-Z0-9_-]/g, '') || 'sig';
+  const filePath = `${safeRentalId}/${safeRole}-${Date.now()}.png`;
+  const blob = dataUrlToBlob(dataUrl);
+
+  for (const bucket of [OPERATIONAL_PROOFS_BUCKET, DELIVERY_PROOFS_BUCKET]) {
+    const { error: uploadError } = await client.storage
+      .from(bucket)
+      .upload(filePath, blob, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: 'image/png',
+      });
+    if (!uploadError) {
+      const { data } = client.storage.from(bucket).getPublicUrl(filePath);
+      if (data?.publicUrl) return data.publicUrl;
+    }
+  }
+
+  return dataUrl;
+}
+
+export async function uploadOperationalProofPhotoToStorage(
+  file: File,
+  rentalId: string,
+  kind: 'setup' | 'damage' | 'receipt',
+): Promise<string> {
+  const mime = (file.type || '').toLowerCase();
+  const ext =
+    file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
+  const isPdf = mime === 'application/pdf' || ext === 'pdf';
+  const isImage =
+    mime.startsWith('image/') ||
+    ['jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'].includes(ext);
+
+  if (!isImage && !(kind === 'receipt' && isPdf)) {
+    throw new Error(
+      kind === 'receipt'
+        ? 'Formato inválido. Envie uma imagem (JPG, PNG, WEBP) ou PDF.'
+        : 'Formato inválido. Envie uma imagem (JPG, PNG ou WEBP).',
+    );
+  }
+
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('O arquivo excede o limite de 10 MB.');
+  }
+
+  const client = await ensureSupabaseClient();
+  if (!client) {
+    return readFileAsDataUrl(file);
+  }
+
+  const safeRentalId =
+    rentalId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'rental';
+  const safeExt = isPdf ? 'pdf' : ext === 'jpeg' || !ext ? 'jpg' : ext;
+  const contentType = isPdf ? 'application/pdf' : mime || 'image/jpeg';
+  const filePath = `${safeRentalId}/${kind}_${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 6)}.${safeExt}`;
+
+  const fallbackBuckets =
+    kind === 'receipt'
+      ? [OPERATIONAL_PROOFS_BUCKET, PAYMENT_RECEIPTS_BUCKET]
+      : [OPERATIONAL_PROOFS_BUCKET, DELIVERY_PROOFS_BUCKET];
+
+  for (const bucket of fallbackBuckets) {
+    const { error: uploadError } = await client.storage
+      .from(bucket)
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType,
+      });
+    if (!uploadError) {
+      const { data } = client.storage.from(bucket).getPublicUrl(filePath);
+      if (data?.publicUrl) return data.publicUrl;
+    }
+  }
+
+  return readFileAsDataUrl(file);
+}
+
 

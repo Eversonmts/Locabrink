@@ -58,6 +58,7 @@ import { applyDynamicSeoMetadata } from './lib/seo';
 import {
   ensureSupabaseClient,
   getSupabaseClient,
+  uploadOperationalProofPhotoToStorage,
   uploadPartnerPayoutReceiptToStorage,
   verifyTeamSession,
   type AdminSessionUser,
@@ -69,6 +70,7 @@ import type {
   PartnerSession,
   PaymentStatus,
   Rental,
+  RentalStatus,
   TeamProfile,
 } from './types/database';
 
@@ -267,6 +269,7 @@ export default function App() {
     approveDepositReceipt,
     markPartnerPayoutPaid,
     backfillRentalPartnerPayout,
+    updateRentalOperationalFields,
     saveSettings,
     savePaymentGateways,
     generateInfinitePayLink,
@@ -1124,6 +1127,130 @@ export default function App() {
     }
   };
 
+  const handleConfirmDeliverySettlement = async (params: {
+    rentalId: string;
+    paymentMethod: 'pix' | 'cash';
+    receiptFile?: File | null;
+    driverName: string;
+    driverId?: string | null;
+  }) => {
+    const targetRental = rentals.find((r) => r.id === params.rentalId);
+    if (!targetRental) {
+      throw new Error(
+        'Reserva não encontrada para confirmar quitação na entrega.',
+      );
+    }
+
+    let receiptUrl = targetRental.delivery_payment_receipt_url ?? null;
+    if (params.receiptFile) {
+      receiptUrl = await uploadOperationalProofPhotoToStorage(
+        params.receiptFile,
+        params.rentalId,
+        'receipt',
+      );
+    }
+
+    const nextStatus: RentalStatus =
+      targetRental.status === 'pending' ||
+      targetRental.status === 'pendente_analise' ||
+      targetRental.status === 'approved_awaiting_payment'
+        ? 'confirmed'
+        : targetRental.status;
+
+    const updated = await updateRentalOperationalFields(params.rentalId, {
+      payment_status: 'paid',
+      status: nextStatus,
+      delivery_payment_method: params.paymentMethod,
+      delivery_payment_receipt_url: receiptUrl,
+      ...(params.driverName.trim()
+        ? { assigned_driver_name: params.driverName.trim() }
+        : {}),
+      ...(params.driverId !== undefined ? { driver_id: params.driverId } : {}),
+    });
+
+    if (updated && updated.sale_origin !== 'partner_direct') {
+      const todayYmd = new Date().toISOString().slice(0, 10);
+      const pendingIncomes = transactions.filter(
+        (tx) =>
+          tx.rental_id === updated.id &&
+          tx.type === 'income' &&
+          tx.status !== 'paid' &&
+          tx.status !== 'cancelled',
+      );
+
+      for (const tx of pendingIncomes) {
+        await updateTransaction(tx.id, {
+          type: 'income',
+          nature: tx.nature,
+          category: tx.category,
+          description: `${tx.description} (Quitado na entrega)`,
+          gross_amount: tx.gross_amount,
+          fee_amount: tx.fee_amount,
+          net_amount: tx.net_amount,
+          payment_method: params.paymentMethod,
+          status: 'paid',
+          due_date: tx.due_date,
+          paid_date: todayYmd,
+          rental_id: updated.id,
+          toy_id: tx.toy_id,
+          responsible_person:
+            params.driverName.trim() || tx.responsible_person || null,
+          notes: `Saldo quitado na entrega via ${
+            params.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'
+          }${receiptUrl ? ` · Comprovante: ${receiptUrl}` : ''}`,
+        });
+      }
+
+      if (pendingIncomes.length === 0) {
+        const paidSum = transactions
+          .filter(
+            (tx) =>
+              tx.rental_id === updated.id &&
+              tx.type === 'income' &&
+              tx.status === 'paid',
+          )
+          .reduce(
+            (acc, tx) => acc + Math.max(0, Number(tx.gross_amount ?? 0)),
+            0,
+          );
+        const remaining = Number(
+          Math.max(0, updated.total_price - paidSum).toFixed(2),
+        );
+        if (remaining > 0.01) {
+          const customerName =
+            customers.find((c) => c.id === updated.customer_id)?.full_name ??
+            'Cliente';
+          const contractTag =
+            updated.contract_number || `#${updated.id.slice(0, 8)}`;
+          await createTransaction({
+            type: 'income',
+            nature: 'rental_balance',
+            category: 'Saldo de Locação',
+            description: `Quitação na Entrega ${contractTag} · ${customerName}`,
+            gross_amount: remaining,
+            fee_amount: 0,
+            net_amount: remaining,
+            payment_method: params.paymentMethod,
+            status: 'paid',
+            due_date: todayYmd,
+            paid_date: todayYmd,
+            rental_id: updated.id,
+            toy_id: updated.toy_ids.length === 1 ? updated.toy_ids[0] : null,
+            responsible_person: params.driverName.trim() || customerName,
+            notes: `Recebido pelo entregador na montagem via ${
+              params.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'
+            }${receiptUrl ? ` · Comprovante: ${receiptUrl}` : ''}`,
+          });
+        }
+      }
+
+      await syncPartnerPayoutExpenseForRental({
+        ...updated,
+        payment_status: 'paid',
+      });
+    }
+  };
+
   const backfilledPartnerRentalKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -1847,9 +1974,15 @@ export default function App() {
         settings={settings}
         deliveries={deliveries}
         profiles={teamProfiles}
+        partners={partners}
+        transactions={transactions}
         currentOperator={activeDriverUser}
         onSaveDeliveryChecklist={saveDeliveryChecklist}
         onUpdateRental={handleUpdateRentalWithPayoutSync}
+        onUpdateRentalStatus={updateRentalStatus}
+        onUpdateOperationalFields={updateRentalOperationalFields}
+        onConfirmDeliverySettlement={handleConfirmDeliverySettlement}
+        onOpenPublicSign={handleOpenPublicSign}
         isStandalone
         teamUser={activeDriverUser}
         onSignOut={() => {
@@ -2025,6 +2158,7 @@ export default function App() {
             deliveries={deliveries}
             profiles={teamProfiles}
             partners={partners}
+            transactions={transactions}
             currentOperator={teamUser ?? adminUser}
             onOpenPublicSign={handleOpenPublicSign}
             onEditRentalContract={handleOpenRentalContractEdit}
@@ -2032,6 +2166,8 @@ export default function App() {
             onAcceptRequest={handleAcceptRequestAndReleaseContract}
             onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={handleUpdateRentalWithPayoutSync}
+            onUpdateOperationalFields={updateRentalOperationalFields}
+            onConfirmDeliverySettlement={handleConfirmDeliverySettlement}
             onApproveDepositReceipt={handleApproveDepositReceiptWithSync}
             onMarkPartnerPayoutPaid={handleMarkPartnerPayoutPaid}
             onDeleteRental={handleDeleteRental}
@@ -2046,9 +2182,15 @@ export default function App() {
             settings={settings}
             deliveries={deliveries}
             profiles={teamProfiles}
+            partners={partners}
+            transactions={transactions}
             currentOperator={teamUser ?? adminUser}
             onSaveDeliveryChecklist={saveDeliveryChecklist}
             onUpdateRental={handleUpdateRentalWithPayoutSync}
+            onUpdateRentalStatus={updateRentalStatus}
+            onUpdateOperationalFields={updateRentalOperationalFields}
+            onConfirmDeliverySettlement={handleConfirmDeliverySettlement}
+            onOpenPublicSign={handleOpenPublicSign}
           />
         )}
 

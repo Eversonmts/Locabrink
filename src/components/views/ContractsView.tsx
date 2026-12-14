@@ -20,6 +20,7 @@ import type { AdminSessionUser } from '../../lib/supabase';
 import type {
   Customer,
   DeliveryRecord,
+  FinancialTransaction,
   Rental,
   RentalStatus,
   Settings,
@@ -37,6 +38,7 @@ interface ContractsViewProps {
   deliveries?: DeliveryRecord[];
   profiles?: TeamProfile[];
   partners?: TeamPartner[];
+  transactions?: FinancialTransaction[];
   currentOperator?: AdminSessionUser | null;
   onOpenPublicSign: (rentalId: string) => void;
   onEditRentalContract?: (rentalId: string) => void;
@@ -52,6 +54,17 @@ interface ContractsViewProps {
     rentalId: string,
     payload: Omit<Rental, 'id' | 'created_at'>,
   ) => Promise<void>;
+  onUpdateOperationalFields?: (
+    rentalId: string,
+    fields: Partial<Rental>,
+  ) => Promise<Rental | null>;
+  onConfirmDeliverySettlement?: (params: {
+    rentalId: string;
+    paymentMethod: 'pix' | 'cash';
+    receiptFile?: File | null;
+    driverName: string;
+    driverId?: string | null;
+  }) => Promise<void>;
   onApproveDepositReceipt?: (
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
@@ -101,6 +114,7 @@ export function ContractsView({
   deliveries = [],
   profiles = [],
   partners = [],
+  transactions = [],
   currentOperator = null,
   onOpenPublicSign,
   onEditRentalContract,
@@ -108,6 +122,8 @@ export function ContractsView({
   onAcceptRequest,
   onSaveDeliveryChecklist,
   onUpdateRental,
+  onUpdateOperationalFields,
+  onConfirmDeliverySettlement,
   onApproveDepositReceipt,
   onMarkPartnerPayoutPaid,
   onDeleteRental,
@@ -453,7 +469,7 @@ export function ContractsView({
         </div>
       )}
 
-      {/* Dossiê Individual do Contrato */}
+      {/* Dossiê Individual do Contrato (Esteira Operacional em 4 Etapas) */}
       {dossierRental && (
         <ContractDossierModal
           rental={dossierRental}
@@ -463,6 +479,7 @@ export function ContractsView({
           deliveries={deliveries}
           profiles={profiles}
           partners={partners}
+          transactions={transactions}
           currentOperator={currentOperator}
           onClose={() => setOpenDossierRentalId(null)}
           onOpenPublicSign={onOpenPublicSign}
@@ -473,6 +490,8 @@ export function ContractsView({
           onAcceptRequest={onAcceptRequest}
           onSaveDeliveryChecklist={onSaveDeliveryChecklist}
           onUpdateRental={onUpdateRental}
+          onUpdateOperationalFields={onUpdateOperationalFields}
+          onConfirmDeliverySettlement={onConfirmDeliverySettlement}
           onApproveDepositReceipt={onApproveDepositReceipt}
           onMarkPartnerPayoutPaid={onMarkPartnerPayoutPaid}
           onDeleteRental={

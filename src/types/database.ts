@@ -162,12 +162,40 @@ export interface Rental {
   partner_payout_status?: PartnerPayoutStatus | null;
   partner_payout_paid_at?: string | null;
   partner_payout_receipt_url?: string | null;
+  warehouse_checklist?: RentalOperationalChecklistItem[] | null;
+  warehouse_responsible?: string | null;
+  warehouse_signature?: string | null;
+  warehouse_signed_at?: string | null;
+  assigned_driver_name?: string | null;
+  delivery_payment_receipt_url?: string | null;
+  delivery_payment_method?: 'pix' | 'cash' | null;
+  delivery_extra_notes?: string | null;
+  setup_photo_url?: string | null;
+  scheduled_pickup_time?: string | null;
+  delivery_client_signature?: string | null;
+  delivery_signed_at?: string | null;
+  pickup_checklist?: RentalOperationalChecklistItem[] | null;
+  damage_status?: RentalDamageStatus | null;
+  damage_notes?: string | null;
+  damage_photo_url?: string | null;
+  pickup_staff_name?: string | null;
+  pickup_staff_signature?: string | null;
+  pickup_client_signature?: string | null;
+  pickup_signed_at?: string | null;
   tenant_id?: string | null;
   created_at: string;
 }
 
 export type RentalSaleOrigin = 'matrix' | 'partner_direct';
 export type PartnerPayoutStatus = 'pending' | 'paid';
+export type RentalDamageStatus = 'none' | 'normal_wear' | 'client_misuse';
+
+export interface RentalOperationalChecklistItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  source?: 'quick' | 'kit' | 'custom';
+}
 
 export interface CustomerFormValues {
   full_name: string;

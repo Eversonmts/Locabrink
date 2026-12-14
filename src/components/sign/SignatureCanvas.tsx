@@ -16,27 +16,43 @@ export function SignatureCanvas({
 }: SignatureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
+  const hasDrawnRef = useRef(false);
   const [hasSignature, setHasSignature] = useState(false);
 
   const setupCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(300, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(130, Math.floor(rect.height * dpr));
+    const targetW = Math.max(300, Math.floor(rect.width * dpr));
+    const targetH = Math.max(110, Math.floor(rect.height * dpr));
+    if (canvas.width === targetW && canvas.height === targetH) return;
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.scale(dpr, dpr);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = '#0f172a';
+      ctx.fillStyle = '#0f172a';
       ctx.lineWidth = 2.4;
     }
   }, []);
 
   useEffect(() => {
     setupCanvas();
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!hasDrawnRef.current) {
+        setupCanvas();
+      }
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [setupCanvas]);
 
   const getPoint = (
@@ -52,6 +68,7 @@ export function SignatureCanvas({
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (disabled) return;
+    setupCanvas();
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
@@ -60,7 +77,13 @@ export function SignatureCanvas({
     const { x, y } = getPoint(event);
     ctx.beginPath();
     ctx.moveTo(x, y);
+    ctx.lineTo(x + 0.01, y + 0.01);
+    ctx.stroke();
     isDrawingRef.current = true;
+    hasDrawnRef.current = true;
+    if (!hasSignature) {
+      setHasSignature(true);
+    }
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -72,6 +95,7 @@ export function SignatureCanvas({
     ctx.lineTo(x, y);
     ctx.stroke();
 
+    hasDrawnRef.current = true;
     if (!hasSignature) {
       setHasSignature(true);
     }
@@ -85,7 +109,7 @@ export function SignatureCanvas({
       if (canvas.hasPointerCapture(event.pointerId)) {
         canvas.releasePointerCapture(event.pointerId);
       }
-      if (hasSignature) {
+      if (hasDrawnRef.current) {
         onChange(canvas.toDataURL('image/png'));
       }
     }
@@ -97,6 +121,7 @@ export function SignatureCanvas({
     if (!canvas || !ctx) return;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    hasDrawnRef.current = false;
     setHasSignature(false);
     onChange(null);
   };
