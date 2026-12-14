@@ -283,6 +283,107 @@ function normalizeDamageStatus(raw: unknown): RentalDamageStatus | null {
   return null;
 }
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeUuidField(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || !UUID_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
+function sanitizeNullableText(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sanitizeOperationalFields(fields: Partial<Rental>): Partial<Rental> {
+  const clean: Record<string, unknown> = {};
+  const entries = Object.entries(fields) as Array<[string, unknown]>;
+
+  const uuidKeys = new Set([
+    'driver_id',
+    'assigned_driver_id',
+    'partner_id',
+    'seller_id',
+  ]);
+  const timestampOrDateKeys = new Set([
+    'warehouse_signed_at',
+    'delivery_signed_at',
+    'pickup_signed_at',
+    'partner_payout_paid_at',
+    'contract_signed_at',
+    'signed_at',
+    'contract_approved_at',
+    'payment_informed_at',
+  ]);
+  const nullableTextKeys = new Set([
+    'warehouse_responsible',
+    'warehouse_signature',
+    'assigned_driver_name',
+    'delivery_payment_receipt_url',
+    'delivery_extra_notes',
+    'setup_photo_url',
+    'scheduled_pickup_time',
+    'delivery_client_signature',
+    'damage_notes',
+    'damage_photo_url',
+    'pickup_staff_name',
+    'pickup_staff_signature',
+    'pickup_client_signature',
+  ]);
+
+  for (const [key, value] of entries) {
+    if (value === undefined) continue;
+
+    if (uuidKeys.has(key)) {
+      clean[key] = sanitizeUuidField(value);
+      continue;
+    }
+
+    if (timestampOrDateKeys.has(key)) {
+      clean[key] = sanitizeNullableText(value);
+      continue;
+    }
+
+    if (nullableTextKeys.has(key)) {
+      clean[key] = value === null ? null : sanitizeNullableText(value);
+      continue;
+    }
+
+    if (key === 'warehouse_checklist' || key === 'pickup_checklist') {
+      const list = Array.isArray(value) ? value : [];
+      clean[key] = list.map((item, idx) => {
+        const obj = (item && typeof item === 'object' ? item : {}) as Record<
+          string,
+          unknown
+        >;
+        const cleanItem: RentalOperationalChecklistItem = {
+          id:
+            typeof obj.id === 'string' && obj.id.trim()
+              ? obj.id.trim()
+              : `op-${idx}`,
+          label: typeof obj.label === 'string' ? obj.label.trim() : '',
+          checked: obj.checked !== false,
+          ...(obj.source === 'quick' ||
+          obj.source === 'kit' ||
+          obj.source === 'custom'
+            ? { source: obj.source }
+            : {}),
+        };
+        return cleanItem;
+      });
+      continue;
+    }
+
+    clean[key] = value;
+  }
+
+  return clean as Partial<Rental>;
+}
+
 function readOperationalCache(rentalId: string): Partial<Rental> | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -361,7 +462,18 @@ function normalizeRentalRow(row: Rental): Rental {
     discount_amount: Number(row.discount_amount ?? 0),
     partner_id: row.partner_id ?? null,
     seller_id: row.seller_id ?? null,
-    driver_id: row.driver_id ?? cached?.driver_id ?? null,
+    driver_id:
+      row.driver_id ??
+      row.assigned_driver_id ??
+      cached?.driver_id ??
+      cached?.assigned_driver_id ??
+      null,
+    assigned_driver_id:
+      row.assigned_driver_id ??
+      row.driver_id ??
+      cached?.assigned_driver_id ??
+      cached?.driver_id ??
+      null,
     sale_origin: row.sale_origin === 'partner_direct' ? 'partner_direct' : 'matrix',
     partner_payout_percentage: Number(row.partner_payout_percentage ?? 0) || 0,
     partner_payout_amount: Number(row.partner_payout_amount ?? 0) || 0,
@@ -1397,14 +1509,17 @@ export function useFinancialData() {
       rentalId: string,
       fields: Partial<Rental>,
     ): Promise<Rental | null> => {
-      writeOperationalCache(rentalId, fields);
+      const sanitizedFields = sanitizeOperationalFields(fields);
+      writeOperationalCache(rentalId, sanitizedFields);
       const targetRental = rentals.find((r) => r.id === rentalId) ?? null;
 
       let savedRow: Rental | null = null;
       const supabase = getSupabaseClient() ?? (await ensureSupabaseClient());
       if (supabase) {
-        const candidatePayload: Record<string, unknown> = { ...fields };
-        for (let attempt = 0; attempt < 22; attempt += 1) {
+        const candidatePayload: Record<string, unknown> = {
+          ...sanitizedFields,
+        };
+        for (let attempt = 0; attempt < 25; attempt += 1) {
           if (Object.keys(candidatePayload).length === 0) break;
           const res = await supabase
             .from('rentals')
@@ -1422,7 +1537,8 @@ export function useFinancialData() {
           const colMatch =
             /Could not find the '([^']+)' column/i.exec(errMsg) ||
             /column "([^"]+)" of relation/i.exec(errMsg) ||
-            /column rentals\.([a-zA-Z0-9_]+) does not exist/i.exec(errMsg);
+            /column rentals\.([a-zA-Z0-9_]+) does not exist/i.exec(errMsg) ||
+            /column "([^"]+)" does not exist/i.exec(errMsg);
 
           if (colMatch?.[1] && colMatch[1] in candidatePayload) {
             delete candidatePayload[colMatch[1]];
@@ -1441,7 +1557,7 @@ export function useFinancialData() {
             created_at: new Date().toISOString(),
           } as Rental)),
         ...(savedRow ?? {}),
-        ...fields,
+        ...sanitizedFields,
       } as Rental);
 
       setRentals((prev) =>

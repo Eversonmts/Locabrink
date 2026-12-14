@@ -1046,6 +1046,7 @@ ALTER TABLE public.rentals
   ADD COLUMN IF NOT EXISTS warehouse_responsible text,
   ADD COLUMN IF NOT EXISTS warehouse_signature text,
   ADD COLUMN IF NOT EXISTS warehouse_signed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS assigned_driver_id uuid,
   ADD COLUMN IF NOT EXISTS assigned_driver_name text,
   ADD COLUMN IF NOT EXISTS delivery_payment_receipt_url text,
   ADD COLUMN IF NOT EXISTS delivery_payment_method varchar(20),

@@ -167,37 +167,64 @@ export function useDeliveries() {
 
         const supabase = getSupabaseClient();
         if (supabase) {
-          if (input.existingId) {
-            const { data, error: updateError } = await supabase
+          const executeDeliveryWrite = async (
+            body: Record<string, unknown>,
+          ): Promise<{ data: DeliveryRecord[] | null; error: { message?: string; code?: string } | null }> => {
+            if (input.existingId) {
+              const res = await supabase
+                .from('deliveries')
+                .update(body)
+                .eq('id', input.existingId)
+                .select()
+                .returns<DeliveryRecord[]>();
+              return { data: res.data, error: res.error };
+            }
+            const res = await supabase
               .from('deliveries')
-              .update(payload)
-              .eq('id', input.existingId)
+              .insert(body)
               .select()
               .returns<DeliveryRecord[]>();
-            if (updateError) throw updateError;
-            const updated = data?.[0];
-            if (updated) {
-              const normalized = normalizeDeliveryRow(updated);
-              setDeliveries((prev) =>
-                prev.map((d) => (d.id === normalized.id ? normalized : d)),
-              );
-              return normalized;
+            return { data: res.data, error: res.error };
+          };
+
+          const candidateBody: Record<string, unknown> = { ...payload };
+          let writeRes = await executeDeliveryWrite(candidateBody);
+
+          for (let attempt = 0; attempt < 6 && writeRes.error; attempt += 1) {
+            const msg = writeRes.error.message || '';
+            const code = writeRes.error.code || '';
+            if (
+              (code === '23503' ||
+                /deliveries_operator_id_fkey|operator_id|foreign key/i.test(msg)) &&
+              candidateBody.operator_id !== null
+            ) {
+              candidateBody.operator_id = null;
+              writeRes = await executeDeliveryWrite(candidateBody);
+              continue;
             }
+            const colMatch =
+              /Could not find the '([^']+)' column/i.exec(msg) ||
+              /column "([^"]+)" of relation/i.exec(msg) ||
+              /column deliveries\.([a-zA-Z0-9_]+) does not exist/i.exec(msg);
+            if (colMatch?.[1] && colMatch[1] in candidateBody) {
+              delete candidateBody[colMatch[1]];
+              writeRes = await executeDeliveryWrite(candidateBody);
+              continue;
+            }
+            break;
           }
 
-          const { data, error: insertError } = await supabase
-            .from('deliveries')
-            .insert(payload)
-            .select()
-            .returns<DeliveryRecord[]>();
-
-          if (insertError) throw insertError;
-          const saved = data?.[0];
+          if (writeRes.error) throw writeRes.error;
+          const saved = writeRes.data?.[0];
           if (!saved) {
             throw new Error('Não foi possível confirmar o salvamento do checklist.');
           }
           const normalized = normalizeDeliveryRow(saved);
-          setDeliveries((prev) => [normalized, ...prev]);
+          setDeliveries((prev) =>
+            input.existingId && prev.some((d) => d.id === normalized.id)
+              ? prev.map((d) => (d.id === normalized.id ? normalized : d))
+              : [normalized, ...prev],
+          );
           return normalized;
         }
 

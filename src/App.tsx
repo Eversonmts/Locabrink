@@ -1162,10 +1162,9 @@ export default function App() {
       status: nextStatus,
       delivery_payment_method: params.paymentMethod,
       delivery_payment_receipt_url: receiptUrl,
-      ...(params.driverName.trim()
-        ? { assigned_driver_name: params.driverName.trim() }
-        : {}),
-      ...(params.driverId !== undefined ? { driver_id: params.driverId } : {}),
+      assigned_driver_name: params.driverName.trim() || null,
+      driver_id: params.driverId || null,
+      assigned_driver_id: params.driverId || null,
     });
 
     if (updated && updated.sale_origin !== 'partner_direct') {
@@ -1249,6 +1248,8 @@ export default function App() {
         payment_status: 'paid',
       });
     }
+
+    return updated;
   };
 
   const backfilledPartnerRentalKeysRef = useRef<Set<string>>(new Set());
@@ -1877,9 +1878,15 @@ export default function App() {
           settings={settings}
           deliveries={deliveries}
           profiles={teamProfiles}
+          partners={partners}
+          transactions={transactions}
           currentOperator={driverOperator}
           onSaveDeliveryChecklist={saveDeliveryChecklist}
           onUpdateRental={handleUpdateRentalWithPayoutSync}
+          onUpdateRentalStatus={updateRentalStatus}
+          onUpdateOperationalFields={updateRentalOperationalFields}
+          onConfirmDeliverySettlement={handleConfirmDeliverySettlement}
+          onOpenPublicSign={handleOpenPublicSign}
           isStandalone
           teamUser={driverOperator}
           onSignOut={handlePartnerSignOut}

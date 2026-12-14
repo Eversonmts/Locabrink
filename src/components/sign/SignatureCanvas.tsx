@@ -33,6 +33,8 @@ export function SignatureCanvas({
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.scale(dpr, dpr);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -110,7 +112,12 @@ export function SignatureCanvas({
         canvas.releasePointerCapture(event.pointerId);
       }
       if (hasDrawnRef.current) {
-        onChange(canvas.toDataURL('image/png'));
+        const compressed = canvas.toDataURL('image/jpeg', 0.6);
+        onChange(
+          compressed.startsWith('data:image/jpeg')
+            ? compressed
+            : canvas.toDataURL('image/png', 0.7),
+        );
       }
     }
   };
@@ -120,7 +127,11 @@ export function SignatureCanvas({
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
     hasDrawnRef.current = false;
     setHasSignature(false);
     onChange(null);

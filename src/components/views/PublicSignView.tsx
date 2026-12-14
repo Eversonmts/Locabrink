@@ -772,7 +772,7 @@ export function PublicSignView({
               </button>
             </div>
 
-            {rental.signature_url?.startsWith('data:image/png;base64,') ||
+            {rental.signature_url?.startsWith('data:image/') ||
             rental.signature_url?.startsWith('http') ? (
               <div className="mt-4 rounded-lg border border-slate-200 bg-[#f8fafc] p-3">
                 <span className="block text-[11px] font-medium text-slate-500">

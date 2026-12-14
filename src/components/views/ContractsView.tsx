@@ -64,7 +64,7 @@ interface ContractsViewProps {
     receiptFile?: File | null;
     driverName: string;
     driverId?: string | null;
-  }) => Promise<void>;
+  }) => Promise<Rental | null | void>;
   onApproveDepositReceipt?: (
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',

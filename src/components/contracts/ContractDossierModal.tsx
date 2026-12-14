@@ -118,7 +118,7 @@ interface ContractDossierModalProps {
     receiptFile?: File | null;
     driverName: string;
     driverId?: string | null;
-  }) => Promise<void>;
+  }) => Promise<Rental | null | void>;
   onApproveDepositReceipt?: (
     rentalId: string,
     targetStatus?: 'deposit_paid' | 'paid',
@@ -284,8 +284,40 @@ function getDamageLabel(status?: RentalDamageStatus | null): string {
   return 'Tudo certo (Sem avarias)';
 }
 
+function extractSupabaseErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (err && typeof err === 'object') {
+    const record = err as Record<string, unknown>;
+    const msg =
+      (typeof record.message === 'string' && record.message.trim()) ||
+      (typeof record.details === 'string' && record.details.trim()) ||
+      (typeof record.hint === 'string' && record.hint.trim()) ||
+      (typeof record.error_description === 'string' &&
+        record.error_description.trim());
+    if (msg) return msg;
+  }
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  return 'Falha desconhecida';
+}
+
+function openExternalLinkInNewTab(url: string) {
+  if (typeof document === 'undefined' || !url) return;
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  } catch {
+    // Usuário pode usar o botão verde de WhatsApp exibido na tela
+  }
+}
+
 export function ContractDossierModal({
-  rental,
+  rental: rentalProp,
   customer,
   toys,
   settings,
@@ -309,6 +341,11 @@ export function ContractDossierModal({
   onMarkPartnerPayoutPaid,
   onDeleteRental,
 }: ContractDossierModalProps) {
+  const [rental, setRental] = useState<Rental>(rentalProp);
+  useEffect(() => {
+    setRental(rentalProp);
+  }, [rentalProp]);
+
   const [activeStep, setActiveStep] = useState<ContractDossierStep>(initialStep);
   const [payoutModalOpen, setPayoutModalOpen] = useState(false);
 
@@ -364,12 +401,14 @@ export function ContractDossierModal({
     [partners],
   );
   const [selectedDriverId, setSelectedDriverId] = useState<string>(
-    rental.driver_id || '',
+    rental.assigned_driver_id || rental.driver_id || '',
   );
   const [assignedDriverName, setAssignedDriverName] = useState<string>(
     rental.assigned_driver_name ||
-      (rental.driver_id
-        ? partners.find((p) => p.id === rental.driver_id)?.name ?? ''
+      (rental.assigned_driver_id || rental.driver_id
+        ? partners.find(
+            (p) => p.id === (rental.assigned_driver_id || rental.driver_id),
+          )?.name ?? ''
         : '') ||
       (currentOperator?.role === 'entregador' ? currentOperator.full_name : ''),
   );
@@ -476,10 +515,11 @@ export function ContractDossierModal({
     setWarehouseError(null);
     setWarehouseSuccess(null);
 
-    const matchedDriver = rental.driver_id
-      ? partners.find((p) => p.id === rental.driver_id)
+    const effectiveDriverId = rental.assigned_driver_id || rental.driver_id || '';
+    const matchedDriver = effectiveDriverId
+      ? partners.find((p) => p.id === effectiveDriverId)
       : undefined;
-    setSelectedDriverId(rental.driver_id || '');
+    setSelectedDriverId(effectiveDriverId);
     setAssignedDriverName(
       rental.assigned_driver_name ||
         matchedDriver?.name ||
@@ -737,6 +777,47 @@ export function ContractDossierModal({
     return `${baseHref}?text=${encodeURIComponent(text)}`;
   }, [fallbackCustomer.full_name, fallbackCustomer.phone, rental.pickup_signed_at, rental.damage_status, damageStatus]);
 
+  const buildSetupWhatsAppHref = (pickupTimeOverride?: string | null): string | null => {
+    const baseHref = fallbackCustomer.phone
+      ? buildWhatsAppHref(fallbackCustomer.phone)
+      : null;
+    if (!baseHref) return null;
+
+    const pickupTimeLabel =
+      (pickupTimeOverride ?? scheduledPickupTime).trim() ||
+      rental.scheduled_pickup_time ||
+      extractTimeHHMM(null, rental.end_date);
+    const toyNamesList = toys.map((t) => t.name.trim()).filter(Boolean);
+    const toysText =
+      toyNamesList.length > 0 ? toyNamesList.join(', ') : 'brinquedos';
+
+    const text = [
+      `Olá, ${fallbackCustomer.full_name}! 🎉`,
+      '',
+      `Confirmamos que a entrega e montagem (${toysText}) da *${settings.company_name}* foram concluídas e conferidas com sucesso!`,
+      `⏰ *Horário combinado para a retirada:* ${pickupTimeLabel}`,
+      '',
+      'Desejamos um excelente evento e muita diversão a todos! 🎈✨',
+      '',
+      `Equipe *${settings.company_name}*`,
+    ].join('\n');
+
+    return `${baseHref}?text=${encodeURIComponent(text)}`;
+  };
+
+  const setupWhatsAppHref = useMemo(
+    () => buildSetupWhatsAppHref(scheduledPickupTime),
+    [
+      fallbackCustomer.full_name,
+      fallbackCustomer.phone,
+      scheduledPickupTime,
+      rental.scheduled_pickup_time,
+      rental.end_date,
+      toys,
+      settings.company_name,
+    ],
+  );
+
   const handleCopySignLink = async () => {
     try {
       await navigator.clipboard.writeText(getPublicSignUrl(rental.id));
@@ -923,6 +1004,11 @@ export function ContractDossierModal({
     }
   };
 
+  const profileOperatorId =
+    currentOperator?.id && profiles.some((p) => p.id === currentOperator.id)
+      ? currentOperator.id
+      : null;
+
   const handleValidateWarehouseStage = async () => {
     setWarehouseError(null);
     setWarehouseSuccess(null);
@@ -933,7 +1019,8 @@ export function ContractDossierModal({
       );
       return;
     }
-    if (!warehouseResponsible.trim()) {
+    const cleanResponsible = warehouseResponsible.trim();
+    if (!cleanResponsible) {
       setWarehouseError('Informe o nome do responsável pela separação no galpão.');
       return;
     }
@@ -957,32 +1044,49 @@ export function ContractDossierModal({
           )
         : rawSignature;
       const signedAt = new Date().toISOString();
+      const safeChecklist = Array.isArray(checkedItems) ? checkedItems : [];
+
+      const operationalPatch: Partial<Rental> = {
+        warehouse_checklist: safeChecklist,
+        warehouse_responsible: cleanResponsible,
+        warehouse_signature: signatureUrl,
+        warehouse_signed_at: signedAt,
+      };
 
       if (onUpdateOperationalFields) {
-        await onUpdateOperationalFields(rental.id, {
-          warehouse_checklist: checkedItems,
-          warehouse_responsible: warehouseResponsible.trim(),
-          warehouse_signature: signatureUrl,
-          warehouse_signed_at: signedAt,
-        });
+        const updatedRental = await onUpdateOperationalFields(
+          rental.id,
+          operationalPatch,
+        );
+        setRental((prev) => updatedRental ?? { ...prev, ...operationalPatch });
+      } else {
+        setRental((prev) => ({ ...prev, ...operationalPatch }));
       }
 
       if (onSaveDeliveryChecklist) {
-        await onSaveDeliveryChecklist({
-          existingId: prepDelivery?.id ?? null,
-          rentalId: rental.id,
-          type: 'preparation',
-          checkedItems: checkedItems.map((i) => ({
-            id: i.id,
-            label: i.label,
-            checked: i.checked,
-            source: i.source === 'kit' ? 'kit' : 'template',
-          })),
-          notes: `Separação validada no galpão (${checkedItems.length} itens).`,
-          operatorId: currentOperator?.id ?? null,
-          operatorName: warehouseResponsible.trim(),
-          operatorSignatureDataUrl: signatureUrl,
-        });
+        try {
+          await onSaveDeliveryChecklist({
+            existingId: prepDelivery?.id ?? null,
+            rentalId: rental.id,
+            type: 'preparation',
+            checkedItems: safeChecklist.map((i) => ({
+              id: i.id,
+              label: i.label,
+              checked: i.checked,
+              source: i.source === 'kit' ? 'kit' : 'template',
+            })),
+            notes: `Separação validada no galpão (${safeChecklist.length} itens).`,
+            operatorId: profileOperatorId,
+            operatorName: cleanResponsible,
+            operatorSignatureDataUrl: signatureUrl,
+          });
+        } catch (mirrorErr) {
+          if (!onUpdateOperationalFields) throw mirrorErr;
+          console.warn(
+            '[LocaBrink] Sync secundário em deliveries (galpão) falhou:',
+            mirrorErr,
+          );
+        }
       }
 
       setResignWarehouse(false);
@@ -993,9 +1097,7 @@ export function ContractDossierModal({
       );
     } catch (err) {
       setWarehouseError(
-        err instanceof Error
-          ? err.message
-          : 'Erro ao validar a separação no galpão.',
+        `Erro ao validar: ${extractSupabaseErrorMessage(err)}`,
       );
     } finally {
       setIsSavingWarehouse(false);
@@ -1017,18 +1119,33 @@ export function ContractDossierModal({
       return;
     }
 
+    const cleanDriverId = selectedDriverId.trim() || null;
+    const cleanDriverName =
+      assignedDriverName.trim() ||
+      currentOperator?.full_name?.trim() ||
+      'Entregador';
+
     setIsConfirmingSettlement(true);
     try {
-      await onConfirmDeliverySettlement({
+      const maybeUpdated = await onConfirmDeliverySettlement({
         rentalId: rental.id,
         paymentMethod: settlementMethod,
         receiptFile: settlementReceiptFile,
-        driverName:
-          assignedDriverName.trim() ||
-          currentOperator?.full_name ||
-          'Entregador',
-        driverId: selectedDriverId || null,
+        driverName: cleanDriverName,
+        driverId: cleanDriverId,
       });
+      setRental((prev) =>
+        maybeUpdated && typeof maybeUpdated === 'object'
+          ? maybeUpdated
+          : {
+              ...prev,
+              payment_status: 'paid',
+              delivery_payment_method: settlementMethod,
+              assigned_driver_name: cleanDriverName,
+              driver_id: cleanDriverId,
+              assigned_driver_id: cleanDriverId,
+            },
+      );
       setSettlementReceiptFile(null);
       setSettlementConfirmedCheck(false);
       setSettlementSuccess(
@@ -1036,9 +1153,7 @@ export function ContractDossierModal({
       );
     } catch (err) {
       setSettlementError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível confirmar a quitação na entrega.',
+        `Erro ao validar: ${extractSupabaseErrorMessage(err)}`,
       );
     } finally {
       setIsConfirmingSettlement(false);
@@ -1071,6 +1186,7 @@ export function ContractDossierModal({
       setDeliveryError('Selecione ou informe o nome do entregador responsável.');
       return;
     }
+    const cleanDriverId = selectedDriverId.trim() || null;
 
     if (inheritedWarehouseItems.length === 0) {
       setDeliveryError(
@@ -1118,46 +1234,66 @@ export function ContractDossierModal({
               ...item,
               checked: false,
             }));
+      const cleanPickupTime = scheduledPickupTime.trim() || null;
+
+      const operationalPatch: Partial<Rental> = {
+        driver_id: cleanDriverId,
+        assigned_driver_id: cleanDriverId,
+        assigned_driver_name: driverName,
+        delivery_extra_notes: deliveryExtraNotes.trim() || null,
+        setup_photo_url: uploadedSetupPhoto,
+        scheduled_pickup_time: cleanPickupTime,
+        delivery_client_signature: clientSigUrl,
+        delivery_signed_at: signedAt,
+        pickup_checklist: Array.isArray(initialPickupList)
+          ? initialPickupList
+          : [],
+        status: nextStatus,
+      };
 
       if (onUpdateOperationalFields) {
-        await onUpdateOperationalFields(rental.id, {
-          driver_id: selectedDriverId || null,
-          assigned_driver_name: driverName,
-          delivery_extra_notes: deliveryExtraNotes.trim() || null,
-          setup_photo_url: uploadedSetupPhoto,
-          scheduled_pickup_time: scheduledPickupTime.trim() || null,
-          delivery_client_signature: clientSigUrl,
-          delivery_signed_at: signedAt,
-          pickup_checklist: initialPickupList,
-          status: nextStatus,
-        });
+        const updatedRental = await onUpdateOperationalFields(
+          rental.id,
+          operationalPatch,
+        );
+        setRental((prev) => updatedRental ?? { ...prev, ...operationalPatch });
+      } else {
+        setRental((prev) => ({ ...prev, ...operationalPatch }));
       }
 
       if (onSaveDeliveryChecklist) {
-        await onSaveDeliveryChecklist({
-          existingId: deliveryRecord?.id ?? null,
-          rentalId: rental.id,
-          type: 'delivery',
-          checkedItems: inheritedWarehouseItems.map((item) => ({
-            id: item.id,
-            label: item.label,
-            checked:
-              deliveryCheckedIds.length > 0
-                ? deliveryCheckedIds.includes(item.id)
-                : true,
-            source: item.source === 'kit' ? 'kit' : 'template',
-          })),
-          notes:
-            deliveryExtraNotes.trim() ||
-            `Entrega validada (${driverName}). Retirada combinada: ${scheduledPickupTime || 'a combinar'}.`,
-          operatorId: selectedDriverId || currentOperator?.id || null,
-          operatorName: driverName,
-          operatorSignatureDataUrl:
-            rental.warehouse_signature || clientSigUrl,
-          clientSignatureDataUrl: clientSigUrl,
-          proofPhotoFile: setupPhotoFile,
-          existingProofPhotoUrl: uploadedSetupPhoto,
-        });
+        try {
+          await onSaveDeliveryChecklist({
+            existingId: deliveryRecord?.id ?? null,
+            rentalId: rental.id,
+            type: 'delivery',
+            checkedItems: inheritedWarehouseItems.map((item) => ({
+              id: item.id,
+              label: item.label,
+              checked:
+                deliveryCheckedIds.length > 0
+                  ? deliveryCheckedIds.includes(item.id)
+                  : true,
+              source: item.source === 'kit' ? 'kit' : 'template',
+            })),
+            notes:
+              deliveryExtraNotes.trim() ||
+              `Entrega validada (${driverName}). Retirada combinada: ${cleanPickupTime || 'a combinar'}.`,
+            operatorId: profileOperatorId,
+            operatorName: driverName,
+            operatorSignatureDataUrl:
+              rental.warehouse_signature || clientSigUrl,
+            clientSignatureDataUrl: clientSigUrl,
+            proofPhotoFile: null,
+            existingProofPhotoUrl: uploadedSetupPhoto,
+          });
+        } catch (mirrorErr) {
+          if (!onUpdateOperationalFields) throw mirrorErr;
+          console.warn(
+            '[LocaBrink] Sync secundário em deliveries (entrega) falhou:',
+            mirrorErr,
+          );
+        }
       }
 
       setSetupPhotoFile(null);
@@ -1166,13 +1302,16 @@ export function ContractDossierModal({
       setDeliveryClientSigDataUrl(null);
       setPickupItems(initialPickupList);
       setDeliverySuccess(
-        'Entrega e montagem validadas! Assinatura do cliente e foto salvas no sistema.',
+        `Entrega e montagem validadas! Horário de retirada (${cleanPickupTime || 'a combinar'}) registrado.`,
       );
+
+      const waUrl = buildSetupWhatsAppHref(cleanPickupTime);
+      if (waUrl) {
+        openExternalLinkInNewTab(waUrl);
+      }
     } catch (err) {
       setDeliveryError(
-        err instanceof Error
-          ? err.message
-          : 'Erro ao validar a entrega e montagem.',
+        `Erro ao validar: ${extractSupabaseErrorMessage(err)}`,
       );
     } finally {
       setIsSavingDelivery(false);
@@ -1194,7 +1333,11 @@ export function ContractDossierModal({
     setPickupError(null);
     setPickupSuccess(null);
 
-    const staffName = pickupStaffName.trim() || assignedDriverName.trim() || 'Equipe LocaBrink';
+    const staffName =
+      pickupStaffName.trim() ||
+      assignedDriverName.trim() ||
+      currentOperator?.full_name?.trim() ||
+      'Equipe LocaBrink';
     const rawStaffSig = resignPickupStaff
       ? pickupStaffSigDataUrl
       : rental.pickup_staff_signature || pickupStaffSigDataUrl;
@@ -1251,40 +1394,57 @@ export function ContractDossierModal({
         : rawClientSig;
 
       const signedAt = new Date().toISOString();
+      const safePickupChecklist = Array.isArray(pickupItems) ? pickupItems : [];
+
+      const operationalPatch: Partial<Rental> = {
+        pickup_checklist: safePickupChecklist,
+        damage_status: damageStatus,
+        damage_notes: damageNotes.trim() || null,
+        damage_photo_url: uploadedDamagePhoto,
+        pickup_staff_name: staffName,
+        pickup_staff_signature: staffSigUrl,
+        pickup_client_signature: clientSigUrl,
+        pickup_signed_at: signedAt,
+        status: 'completed',
+      };
 
       if (onUpdateOperationalFields) {
-        await onUpdateOperationalFields(rental.id, {
-          pickup_checklist: pickupItems,
-          damage_status: damageStatus,
-          damage_notes: damageNotes.trim() || null,
-          damage_photo_url: uploadedDamagePhoto,
-          pickup_staff_name: staffName,
-          pickup_staff_signature: staffSigUrl,
-          pickup_client_signature: clientSigUrl,
-          pickup_signed_at: signedAt,
-          status: 'completed',
-        });
+        const updatedRental = await onUpdateOperationalFields(
+          rental.id,
+          operationalPatch,
+        );
+        setRental((prev) => updatedRental ?? { ...prev, ...operationalPatch });
+      } else {
+        setRental((prev) => ({ ...prev, ...operationalPatch }));
       }
 
       if (onSaveDeliveryChecklist) {
-        await onSaveDeliveryChecklist({
-          existingId: pickupRecord?.id ?? null,
-          rentalId: rental.id,
-          type: 'pickup',
-          checkedItems: pickupItems.map((item) => ({
-            id: item.id,
-            label: item.label,
-            checked: item.checked,
-            source: item.source === 'kit' ? 'kit' : 'template',
-          })),
-          notes: `${getDamageLabel(damageStatus)}${damageNotes.trim() ? ` — ${damageNotes.trim()}` : ''}`,
-          operatorId: selectedDriverId || currentOperator?.id || null,
-          operatorName: staffName,
-          operatorSignatureDataUrl: staffSigUrl,
-          clientSignatureDataUrl: clientSigUrl,
-          proofPhotoFile: damagePhotoFile,
-          existingProofPhotoUrl: uploadedDamagePhoto,
-        });
+        try {
+          await onSaveDeliveryChecklist({
+            existingId: pickupRecord?.id ?? null,
+            rentalId: rental.id,
+            type: 'pickup',
+            checkedItems: safePickupChecklist.map((item) => ({
+              id: item.id,
+              label: item.label,
+              checked: item.checked,
+              source: item.source === 'kit' ? 'kit' : 'template',
+            })),
+            notes: `${getDamageLabel(damageStatus)}${damageNotes.trim() ? ` — ${damageNotes.trim()}` : ''}`,
+            operatorId: profileOperatorId,
+            operatorName: staffName,
+            operatorSignatureDataUrl: staffSigUrl,
+            clientSignatureDataUrl: clientSigUrl,
+            proofPhotoFile: null,
+            existingProofPhotoUrl: uploadedDamagePhoto,
+          });
+        } catch (mirrorErr) {
+          if (!onUpdateOperationalFields) throw mirrorErr;
+          console.warn(
+            '[LocaBrink] Sync secundário em deliveries (retirada) falhou:',
+            mirrorErr,
+          );
+        }
       }
 
       setDamagePhotoFile(null);
@@ -1298,9 +1458,7 @@ export function ContractDossierModal({
       );
     } catch (err) {
       setPickupError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível concluir a retirada e validar as assinaturas.',
+        `Erro ao validar: ${extractSupabaseErrorMessage(err)}`,
       );
     } finally {
       setIsSavingPickup(false);
@@ -3013,14 +3171,65 @@ export function ContractDossierModal({
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                     <span>{deliverySuccess}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveStep(4)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    <span>Ir para Etapa 4</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {setupWhatsAppHref && (
+                      <a
+                        href={setupWhatsAppHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>Enviar Horário & Bom Evento no WhatsApp</span>
+                        <ExternalLink className="h-3 w-3 opacity-85" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(4)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <span>Ir para Etapa 4</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {stage3Done && (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="text-xs font-bold text-emerald-950">
+                        Aviso de Montagem Concluída & Horário de Retirada
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-emerald-800">
+                        Envia ao cliente no WhatsApp a confirmação da montagem, o horário combinado de retirada ({scheduledPickupTime || rental.scheduled_pickup_time || 'a combinar'}) e votos de um bom evento.
+                      </p>
+                    </div>
+                    {setupWhatsAppHref ? (
+                      <a
+                        href={setupWhatsAppHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap shrink-0"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        <span>Enviar Mensagem de Montagem no WhatsApp</span>
+                        <ExternalLink className="h-3.5 w-3.5 opacity-85" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        title="Cliente sem número de WhatsApp cadastrado"
+                        className="inline-flex cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-slate-200 px-4 py-2.5 text-xs font-bold text-slate-500"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        <span>Cliente sem WhatsApp</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

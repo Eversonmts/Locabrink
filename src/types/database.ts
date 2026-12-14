@@ -155,6 +155,7 @@ export interface Rental {
   delivery_notes?: string | null;
   seller_id?: string | null;
   driver_id?: string | null;
+  assigned_driver_id?: string | null;
   partner_id?: string | null;
   sale_origin?: RentalSaleOrigin | null;
   partner_payout_percentage?: number | null;

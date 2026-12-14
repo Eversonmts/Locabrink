@@ -74,7 +74,7 @@ interface TransportViewProps {
     receiptFile?: File | null;
     driverName: string;
     driverId?: string | null;
-  }) => Promise<void>;
+  }) => Promise<Rental | null | void>;
   onOpenPublicSign?: (rentalId: string) => void;
   isStandalone?: boolean;
   teamUser?: AdminSessionUser | null;

@@ -889,13 +889,29 @@ function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
+function getSignatureMetaFromDataUrl(dataUrl: string): {
+  ext: string;
+  contentType: string;
+} {
+  const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/i.exec(dataUrl);
+  if (!mimeMatch?.[1]) {
+    throw new Error('Formato de assinatura inválido.');
+  }
+  const contentType = mimeMatch[1].toLowerCase();
+  const ext =
+    contentType === 'image/jpeg' || contentType === 'image/jpg'
+      ? 'jpg'
+      : contentType === 'image/webp'
+        ? 'webp'
+        : 'png';
+  return { ext, contentType };
+}
+
 export async function uploadSignatureToStorage(
   dataUrl: string,
   rentalId: string,
 ): Promise<string> {
-  if (!dataUrl.startsWith('data:image/png;base64,')) {
-    throw new Error('Formato de assinatura inválido.');
-  }
+  const { ext, contentType } = getSignatureMetaFromDataUrl(dataUrl);
 
   const client = getSupabaseClient();
   if (!client) {
@@ -903,7 +919,7 @@ export async function uploadSignatureToStorage(
   }
 
   const safeRentalId = rentalId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const filePath = `${safeRentalId}/signature-${Date.now()}.png`;
+  const filePath = `${safeRentalId}/signature-${Date.now()}.${ext}`;
   const blob = dataUrlToBlob(dataUrl);
 
   const { error: uploadError } = await client.storage
@@ -911,7 +927,7 @@ export async function uploadSignatureToStorage(
     .upload(filePath, blob, {
       cacheControl: '3600',
       upsert: true,
-      contentType: 'image/png',
+      contentType,
     });
 
   if (uploadError) {
@@ -1016,9 +1032,7 @@ export async function uploadDeliverySignatureToStorage(
   rentalId: string,
   role: string,
 ): Promise<string> {
-  if (!dataUrl.startsWith('data:image/png;base64,')) {
-    throw new Error('Formato de assinatura inválido.');
-  }
+  const { ext, contentType } = getSignatureMetaFromDataUrl(dataUrl);
 
   const client = getSupabaseClient();
   if (!client) {
@@ -1027,7 +1041,7 @@ export async function uploadDeliverySignatureToStorage(
 
   const safeRentalId = rentalId.replace(/[^a-zA-Z0-9_-]/g, '');
   const safeRole = role.replace(/[^a-zA-Z0-9_-]/g, '') || 'operator';
-  const filePath = `${safeRentalId}/${safeRole}-signature-${Date.now()}.png`;
+  const filePath = `${safeRentalId}/${safeRole}-signature-${Date.now()}.${ext}`;
   const blob = dataUrlToBlob(dataUrl);
 
   const { error: uploadError } = await client.storage
@@ -1035,7 +1049,7 @@ export async function uploadDeliverySignatureToStorage(
     .upload(filePath, blob, {
       cacheControl: '3600',
       upsert: true,
-      contentType: 'image/png',
+      contentType,
     });
 
   if (uploadError) {
@@ -1212,9 +1226,7 @@ export async function uploadOperationalSignatureToStorage(
   rentalId: string,
   stageRole: string,
 ): Promise<string> {
-  if (!dataUrl.startsWith('data:image/')) {
-    throw new Error('Formato de assinatura inválido.');
-  }
+  const { ext, contentType } = getSignatureMetaFromDataUrl(dataUrl);
 
   const client = await ensureSupabaseClient();
   if (!client) {
@@ -1224,16 +1236,20 @@ export async function uploadOperationalSignatureToStorage(
   const safeRentalId =
     rentalId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'rental';
   const safeRole = stageRole.replace(/[^a-zA-Z0-9_-]/g, '') || 'sig';
-  const filePath = `${safeRentalId}/${safeRole}-${Date.now()}.png`;
+  const filePath = `${safeRentalId}/${safeRole}-${Date.now()}.${ext}`;
   const blob = dataUrlToBlob(dataUrl);
 
-  for (const bucket of [OPERATIONAL_PROOFS_BUCKET, DELIVERY_PROOFS_BUCKET]) {
+  for (const bucket of [
+    OPERATIONAL_PROOFS_BUCKET,
+    DELIVERY_PROOFS_BUCKET,
+    SIGNATURES_BUCKET,
+  ]) {
     const { error: uploadError } = await client.storage
       .from(bucket)
       .upload(filePath, blob, {
         cacheControl: '3600',
         upsert: true,
-        contentType: 'image/png',
+        contentType,
       });
     if (!uploadError) {
       const { data } = client.storage.from(bucket).getPublicUrl(filePath);
@@ -1282,26 +1298,31 @@ export async function uploadOperationalProofPhotoToStorage(
     .toString(36)
     .slice(2, 6)}.${safeExt}`;
 
-  const fallbackBuckets =
-    kind === 'receipt'
-      ? [OPERATIONAL_PROOFS_BUCKET, PAYMENT_RECEIPTS_BUCKET]
-      : [OPERATIONAL_PROOFS_BUCKET, DELIVERY_PROOFS_BUCKET];
+  const { error: uploadError } = await client.storage
+    .from(OPERATIONAL_PROOFS_BUCKET)
+    .upload(filePath, file, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType,
+    });
 
-  for (const bucket of fallbackBuckets) {
-    const { error: uploadError } = await client.storage
-      .from(bucket)
-      .upload(filePath, file, {
-        cacheControl: '3600',
-        upsert: true,
-        contentType,
-      });
-    if (!uploadError) {
-      const { data } = client.storage.from(bucket).getPublicUrl(filePath);
-      if (data?.publicUrl) return data.publicUrl;
-    }
+  if (uploadError) {
+    throw new Error(
+      `Erro no Storage (${OPERATIONAL_PROOFS_BUCKET}): ${uploadError.message}`,
+    );
   }
 
-  return readFileAsDataUrl(file);
+  const { data } = client.storage
+    .from(OPERATIONAL_PROOFS_BUCKET)
+    .getPublicUrl(filePath);
+  const publicUrl = data?.publicUrl?.trim() ?? '';
+  if (!publicUrl || !publicUrl.startsWith('http')) {
+    throw new Error(
+      `Não foi possível obter a URL pública do arquivo no bucket ${OPERATIONAL_PROOFS_BUCKET}.`,
+    );
+  }
+
+  return publicUrl;
 }
 
 
